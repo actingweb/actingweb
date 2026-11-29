@@ -19,8 +19,8 @@ import logging
 import random
 import threading
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple, NoReturn, Protocol, runtime_checkable
 
@@ -30,18 +30,24 @@ from actingweb.db.exceptions import DbError
 from actingweb.property_list_span import (
     GEN_IN_RAW_RE,
     GEN_RE,
+    HEAD_FIELDS_DEFAULT_BYTES,
     KEY_ROW_RE,
     MAX_PARTS,
     SPAN_PART_BYTES,
     SPAN_ROW_RE,
     Envelope,
     EnvelopeError,
+    HeadDraft,
     NewerFormatError,
     SpanInfo,
     carries_library_marker,
     encode_item,
+    encode_item_checked,
     encoded_size,
+    finish_head,
     gen_age_seconds,
+    head_draft,
+    head_view,
     key_prefix,
     key_row_name,
     looks_like_envelope,
@@ -153,6 +159,21 @@ class _Unresolved:
 # was not read. Its handle carries ``spanned=True`` and ``bytes``; read the
 # item with ``item_at(handle)``.
 UNRESOLVED: Any = _Unresolved()
+
+# "Look the declaration up" for _handle_for(): None is a real answer.
+_LOOKUP: Any = object()
+
+# ``, "head": `` -- what a head object adds to a span besides itself.
+_HEAD_KEY_BYTES = len(', "head": ')
+
+
+def _encodes_strictly(text: str) -> bool:
+    """Whether ``text`` encodes as UTF-8 with no lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _v2_is_rank(candidate: str) -> bool:
@@ -405,6 +426,16 @@ class ListItemHandle:
     ``__repr__`` deliberately omits the raw value -- printing it would
     invite treating this as a serializable snapshot rather than the
     single-use read receipt it is.
+
+    ``head_fields`` (4.0.0): for a spanned item whose list declares head
+    fields (``ActingWebApp.with_list_head_fields()``), the declared fields
+    its head row carries, as a read-only mapping without the names the item
+    did not have; ``None`` when the item does not span, has no head, or its
+    head does not cover a name the list declares now (read the body with
+    ``item_at()``). ``head_fields_cut`` names the declared fields left out
+    of the head for its byte bound. Hints only: not covered by the body's
+    digest, never proof that the body exists. Neither takes part in
+    equality, hashing or the repr.
     """
 
     rank: str
@@ -417,6 +448,12 @@ class ListItemHandle:
     # The keyed-append hash of an item stored by ``append_once()`` (an HMAC
     # of its key, never the key itself), else ``None``.
     key_hash: str | None = None
+    head_fields: Mapping[str, Any] | None = field(
+        default=None, compare=False, repr=False
+    )
+    head_fields_cut: frozenset[str] = field(
+        default=frozenset(), compare=False, repr=False
+    )
 
     def __repr__(self) -> str:
         return f"ListItemHandle(rank={self.rank!r})"
@@ -501,6 +538,16 @@ class ListStorage(Protocol):
     @property
     def remedy(self) -> str:
         """What an operator does about a damaged list here."""
+        ...
+
+    def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
+        """The head fields the application declares for ``list_name``, or
+        ``None``."""
+        ...
+
+    @property
+    def head_field_max_bytes(self) -> int:
+        """The bound on one item's head object, in UTF-8 bytes."""
         ...
 
     def side_key(self) -> str:
@@ -840,6 +887,30 @@ class ListCore:
         envelope key with ``ValueError``, before any write."""
         return encode_item(item)
 
+    def _encode_for_write(self, item: Any) -> tuple[str, HeadDraft | None]:
+        """``_encode_item()``, plus the item's draft head under this list's
+        declaration (``None``: no declaration, not a dict, the ``str()``
+        fallback, or a declared field that is not a JSON scalar). The draft
+        is built from the item the writer holds, never from an old head."""
+        value_str, is_json = encode_item_checked(item)
+        names = self._head_names()
+        if names is None or not is_json:
+            return value_str, None
+        if isinstance(item, dict) and any(
+            not isinstance(k, str)
+            for k in item  # pyright: ignore[reportUnknownVariableType]
+        ):
+            # The body is the JSON form (key 1 is stored as "1", True as
+            # "true"): draft the head from what is stored.
+            item = json.loads(value_str)
+        return value_str, head_draft(item, names)
+
+    def _head_names(self) -> tuple[str, ...] | None:
+        """The head fields this process declares for this list, or
+        ``None``."""
+        names = self._storage.head_field_names(self.name)
+        return tuple(names) if names else None
+
     # -- spanned items: the side partition ----------------------------
 
     def _aux(self) -> str:
@@ -966,20 +1037,28 @@ class ListCore:
         value_str: str,
         span: SpanInfo | None,
         carry: Envelope | None = None,
+        head: HeadDraft | None = None,
     ) -> str:
         """The head row's raw value for an item encoded as ``value_str``.
 
-        A spanned item is an envelope naming its bodies. An unspanned item
-        is its plain JSON, unless ``carry`` (the envelope the head held
-        before a rewrite) has fields that must survive -- a key, a writer
-        token, or fields a later version added -- in which case it is an
-        envelope with ``v``.
+        A spanned item is an envelope naming its bodies, with ``head`` (the
+        draft the caller built from the item it holds) fitted under the
+        bound as its head fields. An unspanned item is its plain JSON,
+        unless ``carry`` (the envelope the head held before a rewrite) has
+        fields that must survive -- a key, a writer token, or fields a later
+        version added -- in which case it is an envelope with ``v``.
+        ``carry``'s own span (and its head fields) is never carried.
         """
         key = carry.key if carry is not None else None
         tok = carry.tok if carry is not None else None
         extra = dict(carry.extra) if carry is not None else {}
         if span is not None:
-            return wrap(span=span, key=key, tok=tok, extra=extra)
+            return self._wrap_span(
+                self._fit_head(span, head, key=key, tok=tok, extra=extra),
+                key=key,
+                tok=tok,
+                extra=extra,
+            )
         if key is None and tok is None and not extra:
             return value_str
         try:
@@ -990,6 +1069,87 @@ class ListCore:
             item = value_str
         return wrap(value=item, key=key, tok=tok, extra=extra)
 
+    def _fit_head(
+        self,
+        span: SpanInfo,
+        head: HeadDraft | None,
+        *,
+        key: str | None,
+        tok: str | None,
+        extra: dict[str, Any],
+    ) -> SpanInfo:
+        """``span`` with ``head`` fitted as its head fields: under the
+        declaration's bound, and so the finished head row stays under the
+        span threshold. Fields that would pass either are cut in
+        declaration order, with one WARNING (names, sizes; never a value).
+        ``head`` ``None``: ``span`` without head fields."""
+        bare = replace(span, head=None, head_absent=(), head_cut=())
+        if head is None:
+            return bare
+        bound = self._storage.head_field_max_bytes
+        if not isinstance(bound, int) or isinstance(bound, bool) or bound <= 0:
+            bound = HEAD_FIELDS_DEFAULT_BYTES
+        span_threshold, _ = self._limits()
+        if span_threshold is not None:
+            # The row without a head is written ASCII-only; with one it is
+            # UTF-8, never larger, so this room is conservative.
+            base = wrap(span=bare, key=key, tok=tok, extra=extra)
+            bound = min(bound, span_threshold - encoded_size(base) - _HEAD_KEY_BYTES)
+        finished = finish_head(head, max(bound, 0))
+        if not finished.stored:
+            logger.warning(
+                "List '%s' (actor %s): a spanned item got no head: even "
+                "without its field(s) %s the head would pass its bound of %d "
+                "bytes (%d bytes with every field); a body-free read returns "
+                "head_fields None for it",
+                self.name,
+                self.actor_id,
+                ", ".join(finished.cut) or "(none present)",
+                max(bound, 0),
+                finished.full_bytes,
+            )
+            return bare
+        if finished.cut:
+            logger.warning(
+                "List '%s' (actor %s): head field(s) %s of a spanned item were "
+                "left out of its head: the head would be %d bytes, over its "
+                "bound of %d; head_fields holds the other declared fields and "
+                "head_fields_cut names these",
+                self.name,
+                self.actor_id,
+                ", ".join(finished.cut),
+                finished.full_bytes,
+                max(bound, 0),
+            )
+        return replace(
+            bare,
+            head=finished.fields,
+            head_absent=finished.absent,
+            head_cut=finished.cut,
+        )
+
+    @staticmethod
+    def _wrap_span(
+        span: SpanInfo,
+        *,
+        key: str | None,
+        tok: str | None,
+        extra: dict[str, Any],
+    ) -> str:
+        """``wrap()`` a spanned head. A head with fields is written as
+        UTF-8; if another field of the envelope holds text the backends
+        would rewrite on store (a lone surrogate), the head is written
+        without its fields instead, so the stored row is the one returned."""
+        raw = wrap(span=span, key=key, tok=tok, extra=extra)
+        if span.head is not None and not _encodes_strictly(raw):
+            return wrap(
+                span=replace(span, head=None, head_absent=(), head_cut=()),
+                key=key,
+                tok=tok,
+                extra=extra,
+            )
+        return raw
+
     def _write_spanning(
         self,
         value_str: str,
@@ -998,6 +1158,7 @@ class ListCore:
         *,
         carry: Envelope | None = None,
         head_name: str | None = None,
+        head: HeadDraft | None = None,
     ) -> tuple[bool, str]:
         """Bodies first, then the head through ``head_write`` (the caller's
         own conditional or unconditional write), once per call.
@@ -1042,14 +1203,14 @@ class ListCore:
                 spans = True
                 plain_head = None
         span = self._write_bodies(value_str) if spans else None
-        head = (
+        row = (
             plain_head
             if plain_head is not None
-            else self._make_head(value_str, span, carry)
+            else self._make_head(value_str, span, carry, head)
         )
         self._head_write_in_flight = False
         try:
-            landed = head_write(head)
+            landed = head_write(row)
         except BaseException:
             if span is not None:
                 if self._head_write_in_flight:
@@ -1071,10 +1232,10 @@ class ListCore:
             # A read-back that faults here has an unknown outcome too: the
             # raise propagates and the bodies stay (the mark is set inside
             # _landed_anyway while it reads).
-            if head_name is not None and self._landed_anyway(head_name, head):
-                return True, head
+            if head_name is not None and self._landed_anyway(head_name, row):
+                return True, row
             self._span_delete_bodies(span)
-        return landed, head
+        return landed, row
 
     @property
     def _head_write_in_flight(self) -> bool:
@@ -1188,10 +1349,23 @@ class ListCore:
         except EnvelopeError:
             return raw, None
 
-    def _handle_for(self, rank: str, raw: str) -> ListItemHandle:
+    def _handle_for(
+        self, rank: str, raw: str, names: tuple[str, ...] | None | object = _LOOKUP
+    ) -> ListItemHandle:
         """A handle for a head. A malformed envelope gets a plain handle
         (``spanned=False``), so the item can still be deleted or replaced by
-        handle -- the remedy ``ListItemSpanError`` names."""
+        handle -- the remedy ``ListItemSpanError`` names. ``names``: this
+        list's declared head fields, when the caller already looked them
+        up."""
+        return self._handle_and_slot(rank, raw, names)[0]
+
+    def _handle_and_slot(
+        self, rank: str, raw: str, names: tuple[str, ...] | None | object = _LOOKUP
+    ) -> tuple[ListItemHandle, Any]:
+        """A head's handle and its item without reading bodies, from one
+        parse: the slot is ``UNRESOLVED`` for a spanned item or a malformed
+        envelope (unreadable; ``item_at()`` raises ``ListItemSpanError``
+        for it), the item otherwise."""
         try:
             env = parse(raw)
         except NewerFormatError as e:
@@ -1199,18 +1373,26 @@ class ListCore:
                 self.name, rank, detail=f"needs {', '.join(e.needs)}"
             ) from None
         except EnvelopeError:
-            return ListItemHandle(rank=rank, raw_value=raw)
+            return ListItemHandle(rank=rank, raw_value=raw), UNRESOLVED
         if env is None:
-            return ListItemHandle(rank=rank, raw_value=raw)
-        if env.span is not None:
-            return ListItemHandle(
-                rank=rank,
-                raw_value=raw,
-                spanned=True,
-                bytes=env.span.bytes,
-                key_hash=env.key,
-            )
-        return ListItemHandle(rank=rank, raw_value=raw, key_hash=env.key)
+            return ListItemHandle(rank=rank, raw_value=raw), self._decode_item(raw)
+        if env.span is None:
+            return ListItemHandle(rank=rank, raw_value=raw, key_hash=env.key), env.value
+        declared = self._head_names() if names is _LOOKUP else names
+        fields, cut = head_view(
+            env.span,
+            declared if isinstance(declared, tuple) else None,
+        )
+        handle = ListItemHandle(
+            rank=rank,
+            raw_value=raw,
+            spanned=True,
+            bytes=env.span.bytes,
+            key_hash=env.key,
+            head_fields=fields,
+            head_fields_cut=cut,
+        )
+        return handle, UNRESOLVED
 
     def _resolve(self, raw: str, *, rank: str, consistent: bool) -> Any:
         """The item a v2 head's raw value stands for.
@@ -2201,7 +2383,7 @@ class ListCore:
             )
 
     def _v2_setitem(self, index: int, value: Any) -> None:
-        value_str = self._encode_item(value)
+        value_str, head = self._encode_for_write(value)
         # Force a fresh rank read: this is a DESTRUCTIVE positional write,
         # and a cached rank list can be arbitrarily old on a long-lived
         # instance. If another writer inserted an item earlier in the list
@@ -2240,7 +2422,7 @@ class ListCore:
                 raise RuntimeError(f"list item write failed for '{self.name}'[{index}]")
             return True
 
-        self._write_spanning(value_str, spans, head_write, carry=old_env)
+        self._write_spanning(value_str, spans, head_write, carry=old_env, head=head)
         self._cascade(old_raw)
         self._v2_touch_metadata(count=len(ranks))
 
@@ -2398,7 +2580,7 @@ class ListCore:
         ``_v2_create_meta_row()`` -- see that method's docstring for the
         full write-order diagram.
         """
-        value_str = self._encode_item(item)
+        value_str, head = self._encode_for_write(item)
         spans = self._check_item_size(value_str, can_span=True)
         if self._dispatch_saw_no_row():
             self._v2_create_meta_row()
@@ -2411,7 +2593,7 @@ class ListCore:
         # Bodies (if the item spans) are written once, before the rank loop;
         # a loop that gives up before or between writes deletes them again
         # (see _write_spanning).
-        self._write_spanning(value_str, spans, head_write)
+        self._write_spanning(value_str, spans, head_write, head=head)
         if self._v2_rank_cache is not None:
             self._v2_rank_cache.append(landed[0])
         self._v2_touch_metadata(count_delta=1)
@@ -2903,7 +3085,7 @@ class ListCore:
         replaced; anything else is another writer's win, and our head is
         deleted.
         """
-        value_str = self._encode_item(item)
+        value_str, draft = self._encode_for_write(item)
         spans = self._check_item_size(value_str, can_span=True)
         self._aux()  # key rows need the side partition: refuse a '$' actor id now
         key_hash = self._key_hash(key)
@@ -2932,6 +3114,7 @@ class ListCore:
                     spans,
                     head_write,
                     carry=Envelope(key=key_hash, tok=tok),
+                    head=draft,
                 )
                 own = (landed[0], head)
 
@@ -3034,7 +3217,8 @@ class ListCore:
         """
         # Every item is encoded and size-checked before the first write, so
         # an oversized item anywhere in the batch writes nothing.
-        encoded = [self._encode_item(item) for item in items]
+        prepared = [self._encode_for_write(item) for item in items]
+        encoded = [value_str for value_str, _ in prepared]
         spans = [self._check_item_size(v, can_span=True) for v in encoded]
         if self._dispatch_saw_no_row():
             self._v2_create_meta_row()
@@ -3044,10 +3228,10 @@ class ListCore:
         heads: list[str] = []
         head_spans: list[SpanInfo | None] = []
         try:
-            for value_str, item_spans in zip(encoded, spans, strict=True):
+            for (value_str, draft), item_spans in zip(prepared, spans, strict=True):
                 span = self._write_bodies(value_str) if item_spans else None
                 head_spans.append(span)
-                heads.append(self._make_head(value_str, span))
+                heads.append(self._make_head(value_str, span, head=draft))
         except BaseException:
             for span in head_spans:
                 self._span_delete_bodies(span)
@@ -3387,7 +3571,7 @@ class ListCore:
         ``_v2_create_meta_row()`` -- see that method's docstring for the
         full write-order diagram. A spanning item's bodies are written once,
         before the rank loop, and deleted again if the loop gives up."""
-        value_str = self._encode_item(item)
+        value_str, draft = self._encode_for_write(item)
         spans = self._check_item_size(value_str, can_span=True)
         if self._dispatch_saw_no_row():
             self._v2_create_meta_row()
@@ -3425,7 +3609,7 @@ class ListCore:
                 f"list '{self.name}' insert: too many rank collisions, retry later"
             )
 
-        self._write_spanning(value_str, spans, head_write)
+        self._write_spanning(value_str, spans, head_write, head=draft)
         self._v2_touch_metadata(count_delta=1)
 
     def insert(self, index: int, item: Any) -> None:
@@ -3664,6 +3848,105 @@ class ListCore:
             raise self._not_v2_error("items_with_handles")
         return self._v2_items_with_handles(resolve=resolve)
 
+    def items_with_handles_from_rows(
+        self, rows: dict[str, Any], *, resolve: bool = True
+    ) -> list[tuple[ListItemHandle, Any]]:
+        """``items_with_handles()`` served from a pre-fetched name->value
+        mapping (``PropertyListStore.list_all_with_rows()``): the heads, their slots and their head
+        fields come from ``rows``, with no read at all for ``resolve=False``
+        (the metadata row in ``rows`` primes the list when it is not primed
+        yet). With ``resolve=True`` each spanned item costs one paged body
+        read, eventually consistent first, as ``to_list_from_rows()``.
+
+        **v2 only**, as ``items_with_handles()``. This serves a list whose
+        heads are in ``rows`` -- formats 1 and 2 keep them in the actor's
+        own partition; a later layout that keeps heads elsewhere answers
+        from its own read.
+
+        **The handles are for reading and ``item_at()``.** They carry the
+        raw values of the dump, which can be older than the store: a write
+        through one (``update_by_handle()``, ``delete_by_handle()``) is a
+        compare-and-set against those bytes, and on a stale handle it
+        returns ``False`` and leaves no body row. Read with
+        ``items_with_handles()`` before writing. Also sets the rank cache,
+        as ``to_list_from_rows()`` does.
+        """
+        if self._meta_cache is None:
+            self.prime_from_rows(rows)
+        if not self._is_v2():
+            raise self._not_v2_error("items_with_handles_from_rows")
+        pairs = self._v2_pairs_from_rows(rows)
+        self._v2_rank_cache = [rank for rank, _ in pairs]
+        return self._handles_of(pairs, resolve=resolve, consistent=False)
+
+    def refresh_head_fields(self, handle: ListItemHandle) -> bool:
+        """Rewrite a spanned item's head from its stored value under this
+        process's declaration, without writing a body.
+
+        For items written before the declaration (or before a field was
+        added to it), whose ``head_fields`` read as ``None``. Reads the
+        item's body strongly (its full read cost), builds the head as a
+        write would, and compare-and-sets the head row against
+        ``handle.raw_value``: the body rows and generation are unchanged,
+        no diff is registered and the list's metadata is not touched. A
+        process with no declaration for the list writes the head without
+        fields.
+
+        Returns:
+            ``True`` when the head row now holds the head built from the
+            current declaration: written by this call, or read back
+            unchanged because it already was. That head can still carry no
+            fields (an item that is not a dict, a non-scalar field, a head
+            over the bound): ``True`` does not promise ``head_fields``.
+            ``False`` when the item at the handle's rank no longer holds
+            ``handle.raw_value`` (changed or deleted since the read: read
+            again), or the handle is not a spanned item's.
+
+        Raises:
+            ValueError: The list is v1.
+            ListItemSpanError: The item's bodies are broken.
+        """
+        if not self._is_v2():
+            raise self._not_v2_error("refresh_head_fields")
+        env = self._parse_head(handle.raw_value, handle.rank)
+        if env is None or env.span is None:
+            return False
+        name = self._v2_item_name(handle.rank)
+        value_str, found = self._read_span(env.span, consistent=True)
+        if value_str is None:
+            if self._storage.get(name=name) != handle.raw_value:
+                return False  # replaced (and its bodies cascaded) since the read
+            raise ListItemSpanError(
+                self.name,
+                handle.rank,
+                expected_parts=env.span.parts,
+                found_parts=found,
+            )
+        draft: HeadDraft | None = None
+        names = self._head_names()
+        if names is not None:
+            try:
+                item = json.loads(value_str)
+            except json.JSONDecodeError:
+                item = value_str  # the str() fallback: no head fields
+            draft = head_draft(item, names)
+        extra = dict(env.extra)
+        new_raw = self._wrap_span(
+            self._fit_head(env.span, draft, key=env.key, tok=env.tok, extra=extra),
+            key=env.key,
+            tok=env.tok,
+            extra=extra,
+        )
+        if new_raw == handle.raw_value:
+            # Nothing to write; True only if the row still holds it.
+            return self._storage.get(name=name) == handle.raw_value
+        if self._storage.set_if_value_equals(
+            name=name, expected=handle.raw_value, value=new_raw
+        ):
+            return True
+        # An SDK retry of a write that committed fails its own condition.
+        return self._storage.get(name=name) == new_raw
+
     def item_at(self, handle: ListItemHandle) -> tuple[ListItemHandle, Any]:
         """Read the item at ``handle.rank`` NOW, resolving a spanned item,
         and return it with a fresh handle: ``(fresh_handle, item)``.
@@ -3706,15 +3989,21 @@ class ListCore:
         callers must already know the list is v2.
         """
         pairs = self._v2_load_full()  # default consistent=True, no override
+        return self._handles_of(pairs, resolve=resolve, consistent=True)
+
+    def _handles_of(
+        self, pairs: list[tuple[str, str]], *, resolve: bool, consistent: bool
+    ) -> list[tuple[ListItemHandle, Any]]:
+        """``(handle, item)`` for ``(rank, raw)`` heads: each head parsed
+        once for its handle, slot and head fields (the declaration looked up
+        once). ``resolve`` reads each spanned body with ``consistent``."""
+        names = self._head_names()
         if resolve:
             return [
-                (self._handle_for(rank, raw), item)
-                for rank, raw, item in self._resolve_pairs(pairs, consistent=True)
+                (self._handle_for(rank, raw, names), item)
+                for rank, raw, item in self._resolve_pairs(pairs, consistent=consistent)
             ]
-        return [
-            (self._handle_for(rank, raw), self._unresolved_or_item(rank, raw))
-            for rank, raw in pairs
-        ]
+        return [self._handle_and_slot(rank, raw, names) for rank, raw in pairs]
 
     def delete_by_handle(self, handle: ListItemHandle) -> bool:
         """Delete exactly the item ``handle`` addresses, single-shot.
@@ -3784,7 +4073,7 @@ class ListCore:
         """
         if self._dispatch_and_stash() != 2:
             raise self._not_v2_error("update_by_handle")
-        value_str = self._encode_item(item)
+        value_str, draft = self._encode_for_write(item)
         spans = self._check_item_size(value_str, can_span=True)
         try:
             old_env = parse(handle.raw_value)
@@ -3814,6 +4103,7 @@ class ListCore:
             head_write,
             carry=old_env,
             head_name=self._v2_item_name(handle.rank),
+            head=draft,
         )
         if not landed:
             return False
@@ -4042,6 +4332,12 @@ class ListCore:
               test both keys), not ``meta_row_present`` alone
             - spanned_items, span_bytes: how many items span body rows and
               their total encoded size, from the heads alone (no body read)
+            - spanned_items_with_head, spanned_items_without_head: how many
+              spanned items a body-free read returns head fields for, under
+              this process's declaration for the list, and how many it does
+              not (each of those costs a body read in a listing that needs
+              its fields; ``refresh_head_fields()`` gives it a head).
+              Counts only, never a head's content
             - malformed_heads: ranks whose head is a malformed envelope
               (part of ``healthy``)
             - with ``spans=True`` only (one enumeration of the list's
@@ -4112,6 +4408,14 @@ class ListCore:
         span_heads, malformed, newer = self._span_heads(pairs)
         report["spanned_items"] = len(span_heads)
         report["span_bytes"] = sum(span.bytes for _, span in span_heads)
+        # Head fields, by the rule a body-free read applies under this
+        # process's declaration (head_view): with means a read returns them.
+        names = self._head_names()
+        with_head = sum(
+            1 for _, span in span_heads if head_view(span, names)[0] is not None
+        )
+        report["spanned_items_with_head"] = with_head
+        report["spanned_items_without_head"] = len(span_heads) - with_head
         report["malformed_heads"] = malformed
         # Heads a later version stored: not damage, and nothing this version
         # may repair (the operator command reports them on their own).
@@ -4680,8 +4984,16 @@ class ListCore:
                 expected_parts=env.span.parts,
                 found_parts=found,
             )
-        span = self._write_bodies(value_str)
-        return wrap(span=span, key=env.key, tok=env.tok, extra=env.extra), span
+        # The head fields are copied unchanged (the process compacting may
+        # have no declaration for the list): only the generation is new.
+        span = replace(
+            self._write_bodies(value_str),
+            head=env.span.head,
+            head_absent=env.span.head_absent,
+            head_cut=env.span.head_cut,
+        )
+        raw_head = self._wrap_span(span, key=env.key, tok=env.tok, extra=env.extra)
+        return raw_head, span
 
     def _sweep_spans(self) -> dict[str, Any]:
         """compact(sweep_span_orphans=True)'s sweep: one enumeration of the

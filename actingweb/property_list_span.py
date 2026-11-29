@@ -8,11 +8,16 @@ and the codec is list-agnostic (row-name prefixes are arguments).
 JSON (every row written before 4.0, and every item at or under the span
 threshold) or an *envelope*: a JSON object whose **first** key is
 ``"__aw_env": 1``, with optional ``key`` and ``tok`` (the keyed-append hash
-and writer token), ``span`` (``{"gen", "parts", "bytes"}``: the item's
-encoded value lives in body rows), ``v`` (the item, absent when ``span``
-is present) and ``need`` (the features a later version stored the item
-with; see below). Fields this version does not know are kept in
-``Envelope.extra`` and carried across a rewrite.
+and writer token), ``span`` (``{"gen", "parts", "bytes", "sha256"}``, and
+``head`` when the list declares head fields: the item's encoded value lives
+in body rows), ``v`` (the item, absent when ``span`` is present) and
+``need`` (the features a later version stored the item with; see below).
+Fields this version does not know are kept in ``Envelope.extra`` and
+carried across a rewrite. ``span`` is rebuilt from its own fields on every
+body write: a member of it this version does not know is dropped, never
+carried. ``span.head`` (4.0.0) holds the declared scalar fields of the item
+as hints (see "Head fields" below); a head that carries it is written with
+``ensure_ascii=False``, every other head as 4.0.0rc4 writes it.
 
 **Stored-format rule (4.0).** A later 4.x that changes how an item is
 stored names the change in ``need`` (a list of 1 to 8 names, each
@@ -22,7 +27,9 @@ stored names the change in ``need`` (a list of 1 to 8 names, each
 rewritten by this version. ``need`` is checked first, before any other
 field, so a later version may change any other field's shape under it.
 A later version never reuses a field this one ignores for something a
-writer must maintain.
+writer must maintain. A member of the envelope's ``span`` object is not
+such a field: every 4.0 process rebuilds ``span`` on a body write and drops
+members it does not know (which is why ``span.head`` needs no ``need``).
 
 **The side partition.** Body rows (and, from the keyed append, key rows)
 live under the partition key ``aux_partition(actor_id)`` =
@@ -34,9 +41,11 @@ returns a body byte.
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -194,12 +203,20 @@ class NewerFormatError(Exception):
 class SpanInfo:
     """Where a spanned item's encoded value lives: ``parts`` body rows of
     generation ``gen``, ``bytes`` bytes in all, whose SHA-256 is ``sha256``
-    (hex; ``None`` on an envelope written without one)."""
+    (hex; ``None`` on an envelope written without one).
+
+    ``head`` holds the item's declared head fields as ``(name, value)``
+    pairs (``None``: the span carries no head; ``()``: a head with no field
+    stored), ``head_absent`` the declared names the item did not have and
+    ``head_cut`` the names cut for the bound (see ``head_view()``)."""
 
     gen: str
     parts: int
     bytes: int
     sha256: str | None = None
+    head: tuple[tuple[str, Any], ...] | None = None
+    head_absent: tuple[str, ...] = ()
+    head_cut: tuple[str, ...] = ()
 
 
 _NO_VALUE: Any = object()
@@ -329,7 +346,16 @@ def parse(raw: Any) -> Envelope | None:
             not isinstance(digest, str) or not _SHA256_RE.match(digest)
         ):
             raise EnvelopeError("envelope span sha256 is not 64 hex characters")
-        span = SpanInfo(gen=gen, parts=parts, bytes=size, sha256=digest)
+        head, head_absent, head_cut = _parse_span_head(raw_span.get("head"))
+        span = SpanInfo(
+            gen=gen,
+            parts=parts,
+            bytes=size,
+            sha256=digest,
+            head=head,
+            head_absent=head_absent,
+            head_cut=head_cut,
+        )
     if span is None and "v" not in obj:
         raise EnvelopeError("envelope carries neither v nor span")
     extra = {k: v for k, v in obj.items() if k not in _KNOWN_FIELDS}
@@ -389,6 +415,12 @@ def wrap(
         obj["span"] = {"gen": span.gen, "parts": span.parts, "bytes": span.bytes}
         if span.sha256 is not None:
             obj["span"]["sha256"] = span.sha256
+        if span.head is not None:
+            obj["span"]["head"] = _head_obj(span.head, span.head_absent, span.head_cut)
+            # A head with fields is stored as UTF-8 (its bound counts UTF-8
+            # bytes); a span without one is written exactly as 4.0.0rc4
+            # writes it.
+            return json.dumps(obj, ensure_ascii=False)
     else:
         obj["v"] = value
     return json.dumps(obj)
@@ -415,21 +447,34 @@ def encode_item(item: Any) -> str:
             (the ``str(item)`` fallback can produce that). Raised before any
             write, the way ``#`` is refused in list names.
     """
+    return encode_item_checked(item)[0]
+
+
+def encode_item_checked(item: Any) -> tuple[str, bool]:
+    """``encode_item()``, and whether the encoding is the item's JSON
+    (``False``: the ``str(item)`` fallback, which reads back as a string,
+    so the item gets no head fields).
+
+    Raises:
+        ValueError: As ``encode_item()``.
+    """
     if isinstance(item, dict) and ENVELOPE_MARKER in item:
         raise ValueError(
             f"List items may not carry the reserved key '{ENVELOPE_MARKER}' "
             f"(it marks the library's own storage envelope)"
         )
+    is_json = True
     try:
         encoded = json.dumps(item)
     except (TypeError, ValueError):
         encoded = _sanitize(str(item))
+        is_json = False
     if looks_like_envelope(encoded):
         raise ValueError(
             f"List item encodes to a value starting with the reserved "
             f"envelope marker '{ENVELOPE_MARKER}'"
         )
-    return encoded
+    return encoded, is_json
 
 
 def split_parts(value_str: str, part_bytes: int) -> list[str]:
@@ -515,3 +560,437 @@ def aux_partition(actor_id: str) -> str:
             f"property-list side partition"
         )
     return actor_id + AUX_SUFFIX
+
+
+# --- Head fields (4.0.0) ------------------------------------------------------
+#
+# A list can declare small top-level fields of its items
+# (``ActingWebApp.with_list_head_fields()``). When such an item spans, the
+# declared fields it has are stored in its head row, inside ``span``:
+# ``"head": {"f": {name: scalar, ...}, "no": [absent names], "cut": [names
+# cut for the bound]}`` (``no`` and ``cut`` only when non-empty). A body-free
+# read returns them on the item's handle. They are hints: not covered by
+# ``sha256``, never proof that the body exists, never used for identity or
+# authorisation. Every 4.0 process rebuilds ``span`` from its own fields on a
+# body write, so a process that does not know ``head`` (or has no
+# declaration for the list) drops it and never carries a stale one.
+
+# The bound on one head object, as UTF-8 bytes: the default and the most a
+# declaration (and a reader) accepts.
+HEAD_FIELDS_DEFAULT_BYTES = 1024
+HEAD_FIELDS_MAX_BYTES = 4096
+# The most names one declaration (and one stored head, ``f``, ``no`` and
+# ``cut`` together) holds, and the longest name.
+HEAD_FIELDS_MAX_NAMES = 32
+HEAD_FIELD_NAME_MAX_CHARS = 64
+# ``gen`` is refused as a field name: ``GEN_IN_RAW_RE`` finds a body
+# generation by ``"gen": "<gen>"`` in a raw head that does not parse.
+_RESERVED_FIELD_NAMES = frozenset({"gen"})
+
+
+def _strict_utf8(text: str) -> bool:
+    """Whether ``text`` encodes as UTF-8 without a lone surrogate (which
+    the backends replace on store, so a head carrying one would not be
+    stored as written)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _is_head_scalar(value: Any) -> bool:
+    """A value a head may carry: a JSON scalar (string, finite number,
+    boolean, null)."""
+    if value is None or isinstance(value, bool | int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        return _strict_utf8(value)
+    return False
+
+
+def _valid_field_name(name: Any) -> bool:
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= HEAD_FIELD_NAME_MAX_CHARS
+        and name not in _RESERVED_FIELD_NAMES
+        and _strict_utf8(name)
+    )
+
+
+class HeadFields(dict[str, Any]):
+    """A handle's head fields: a ``dict`` whose mutators raise
+    ``TypeError``. A ``dict`` subclass (not ``MappingProxyType``) so a
+    handle still copies, deep-copies, pickles and ``dataclasses.asdict()``s
+    as before."""
+
+    def _read_only(self, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise TypeError("head_fields is read-only")
+
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    __ior__ = _read_only  # pyright: ignore[reportAssignmentType]
+    clear = _read_only
+    pop = _read_only  # pyright: ignore[reportAssignmentType]
+    popitem = _read_only
+    setdefault = _read_only  # pyright: ignore[reportAssignmentType]
+    update = _read_only  # pyright: ignore[reportAssignmentType]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (dict(self),))
+
+    def __copy__(self) -> "HeadFields":
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "HeadFields":
+        del memo
+        return self
+
+
+# --- Declarations -------------------------------------------------------------
+
+
+class _PatternTable:
+    """Exact names and ``*``-terminated prefixes mapped to a value: an exact
+    name wins, then the longest prefix."""
+
+    __slots__ = ("_exact", "_prefixes")
+
+    def __init__(self) -> None:
+        self._exact: dict[str, Any] = {}
+        self._prefixes: list[tuple[str, Any]] = []
+
+    def add(self, pattern: str, value: Any) -> None:
+        if pattern.endswith("*"):
+            self._prefixes.append((pattern[:-1], value))
+            self._prefixes.sort(key=lambda entry: len(entry[0]), reverse=True)
+        else:
+            self._exact[pattern] = value
+
+    def get_or_add(self, pattern: str, factory: Any) -> Any:
+        if pattern.endswith("*"):
+            for prefix, value in self._prefixes:
+                if prefix == pattern[:-1]:
+                    return value
+        elif pattern in self._exact:
+            return self._exact[pattern]
+        value = factory()
+        self.add(pattern, value)
+        return value
+
+    def lookup(self, name: str) -> Any:
+        if name in self._exact:
+            return self._exact[name]
+        for prefix, value in self._prefixes:
+            if name.startswith(prefix):
+                return value
+        return None
+
+
+def _check_pattern(pattern: Any, what: str) -> str:
+    if not isinstance(pattern, str):
+        raise ValueError(f"{what}: the pattern {pattern!r} is not a string")
+    if "*" in pattern[:-1]:
+        raise ValueError(
+            f"{what}: the pattern {pattern!r} has '*' before its end; a "
+            f"pattern is an exact name or a prefix ending in '*'"
+        )
+    return pattern
+
+
+def _check_names(names: Any, where: str) -> tuple[str, ...]:
+    if isinstance(names, str | bytes) or not isinstance(names, Sequence):
+        raise ValueError(f"{where}: the fields must be a list of names, not {names!r}")
+    checked = tuple(names)
+    if not 0 < len(checked) <= HEAD_FIELDS_MAX_NAMES:
+        raise ValueError(
+            f"{where}: declare 1 to {HEAD_FIELDS_MAX_NAMES} fields, got {len(checked)}"
+        )
+    for name in checked:
+        if not _valid_field_name(name):
+            raise ValueError(
+                f"{where}: the field name {name!r} is not a non-empty string "
+                f"of at most {HEAD_FIELD_NAME_MAX_CHARS} characters other "
+                f"than 'gen'"
+            )
+    if len(set(checked)) != len(checked):
+        raise ValueError(f"{where}: a field name is repeated in {list(checked)!r}")
+    return checked
+
+
+def _check_fits(names: tuple[str, ...], max_bytes: int, where: str) -> None:
+    """Refuse names whose head could never fit ``max_bytes``: the head of
+    an item that has none of them (or has every one cut) names them all."""
+    skeleton = head_bytes({"f": {}, "cut": list(names)})
+    if skeleton > max_bytes:
+        raise ValueError(
+            f"{where}: the names alone take {skeleton} bytes of a head, over "
+            f"max_bytes ({max_bytes}); declare fewer or shorter names, or "
+            f"raise max_bytes"
+        )
+
+
+def validate_head_field_max_bytes(value: Any) -> int:
+    """Return ``value`` if it is a valid head bound (an ``int`` from 1 to
+    4,096; a ``bool`` is refused), else raise ``ValueError``."""
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 0 < value <= HEAD_FIELDS_MAX_BYTES
+    ):
+        raise ValueError(
+            f"with_list_head_fields: max_bytes must be an integer from 1 to "
+            f"{HEAD_FIELDS_MAX_BYTES}, got {value!r}"
+        )
+    return value
+
+
+class HeadFieldDeclarations:
+    """Compiled head-field declarations (``with_list_head_fields()``).
+
+    Patterns are compiled once, here: a lookup is a dict probe and a scan of
+    the prefixes, longest first, with no per-name cache.
+    """
+
+    __slots__ = ("_property", "_attribute", "max_bytes")
+
+    def __init__(self, max_bytes: int = HEAD_FIELDS_DEFAULT_BYTES) -> None:
+        self._property = _PatternTable()
+        self._attribute = _PatternTable()
+        self.max_bytes = validate_head_field_max_bytes(max_bytes)
+
+    @classmethod
+    def compile(
+        cls,
+        *,
+        property_lists: Mapping[str, Sequence[str]] | None = None,
+        attribute_lists: Mapping[tuple[str, str], Sequence[str]] | None = None,
+        max_bytes: int = HEAD_FIELDS_DEFAULT_BYTES,
+    ) -> "HeadFieldDeclarations":
+        """Validate and compile a declaration.
+
+        Raises:
+            ValueError: A pattern has ``*`` anywhere but at its end, an
+                attribute key is not a ``(bucket, name)`` pair, the fields
+                are not a list of 1 to 32 distinct valid names, or
+                ``max_bytes`` is not from 1 to 4,096. The message names the
+                pattern.
+        """
+        compiled = cls(max_bytes)
+        for pattern, names in (property_lists or {}).items():
+            _check_pattern(pattern, "with_list_head_fields(property_lists)")
+            where = f"property list pattern {pattern!r}"
+            checked = _check_names(names, where)
+            _check_fits(checked, compiled.max_bytes, where)
+            compiled._property.add(pattern, checked)
+        for key, names in (attribute_lists or {}).items():
+            if (
+                not isinstance(key, tuple) or len(key) != 2  # pyright: ignore[reportUnknownArgumentType]
+            ):
+                raise ValueError(
+                    f"with_list_head_fields(attribute_lists): the key {key!r} "
+                    f"is not a (bucket pattern, name pattern) pair"
+                )
+            bucket, name = key  # pyright: ignore[reportUnknownVariableType]
+            what = "with_list_head_fields(attribute_lists)"
+            _check_pattern(bucket, what)
+            _check_pattern(name, what)
+            where = f"attribute list pattern {(bucket, name)!r}"
+            checked = _check_names(names, where)
+            _check_fits(checked, compiled.max_bytes, where)
+            table = compiled._attribute.get_or_add(bucket, _PatternTable)
+            table.add(name, checked)
+        return compiled
+
+    def for_property_list(self, name: str) -> tuple[str, ...] | None:
+        """The fields declared for property list ``name``, or ``None``."""
+        return self._property.lookup(name)
+
+    def for_attribute_list(self, bucket: str, name: str) -> tuple[str, ...] | None:
+        """The fields declared for attribute list ``name`` in ``bucket``:
+        the bucket pattern decides first (exact, then longest prefix), then
+        the name pattern within it. ``None`` when nothing matches."""
+        table = self._attribute.lookup(bucket)
+        return None if table is None else table.lookup(name)
+
+
+def coerce_head_field_declarations(value: Any) -> HeadFieldDeclarations | None:
+    """``Config.list_head_fields``'s setter: ``None`` and a compiled
+    ``HeadFieldDeclarations`` as they are; a mapping with the keywords of
+    ``with_list_head_fields()`` compiled.
+
+    Raises:
+        ValueError: An invalid declaration, or a mapping with another key.
+    """
+    if value is None or isinstance(value, HeadFieldDeclarations):
+        return value
+    if not isinstance(value, Mapping):
+        raise ValueError(
+            f"list_head_fields must be None, a HeadFieldDeclarations or a "
+            f"mapping of with_list_head_fields() keywords, got {value!r}"
+        )
+    spec: dict[str, Any] = dict(value)  # pyright: ignore[reportUnknownArgumentType]
+    unknown = set(spec) - {"property_lists", "attribute_lists", "max_bytes"}
+    if unknown:
+        raise ValueError(f"list_head_fields: unknown keys {sorted(unknown)!r}")
+    return HeadFieldDeclarations.compile(**spec)
+
+
+# --- Building and reading a head ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class HeadDraft:
+    """An item's declared fields before the bound: the scalar fields it
+    has, in declaration order, and the declared names it does not have."""
+
+    fields: tuple[tuple[str, Any], ...]
+    absent: tuple[str, ...]
+
+
+def head_draft(item: Any, names: Sequence[str]) -> HeadDraft | None:
+    """The draft head of ``item`` under the declared ``names``, or ``None``
+    when the item gets no head: it is not a dict, or a declared field it has
+    is not a JSON scalar."""
+    if not isinstance(item, dict):
+        return None
+    fields: list[tuple[str, Any]] = []
+    absent: list[str] = []
+    for name in names:
+        if name not in item:
+            absent.append(name)
+            continue
+        value = item[name]
+        if not _is_head_scalar(value):
+            return None
+        fields.append((name, value))
+    return HeadDraft(fields=tuple(fields), absent=tuple(absent))
+
+
+def _head_obj(
+    fields: Sequence[tuple[str, Any]], absent: Sequence[str], cut: Sequence[str]
+) -> dict[str, Any]:
+    obj: dict[str, Any] = {"f": dict(fields)}
+    if absent:
+        obj["no"] = list(absent)
+    if cut:
+        obj["cut"] = list(cut)
+    return obj
+
+
+def head_bytes(head: Any) -> int:
+    """The stored size of a head object, as UTF-8 bytes: a head is written
+    with ``ensure_ascii=False``. The writer's bound and the reader's check
+    both measure with this."""
+    return encoded_size(json.dumps(head, ensure_ascii=False))
+
+
+@dataclass(frozen=True)
+class FinishedHead:
+    """A draft under a bound: the fields kept, in declaration order, the
+    names cut, and the size the whole draft would have had. ``stored`` is
+    ``False`` when not even the head's own bookkeeping fits: no head."""
+
+    fields: tuple[tuple[str, Any], ...]
+    absent: tuple[str, ...]
+    cut: tuple[str, ...]
+    full_bytes: int
+    stored: bool = True
+
+
+def finish_head(draft: HeadDraft, bound: int) -> FinishedHead:
+    """Fit ``draft`` under ``bound`` bytes: each field is added in
+    declaration order while the whole head object stays under the bound; a
+    field that would pass it is cut (and named in ``cut``) and the next one
+    is tried."""
+    full = head_bytes(_head_obj(draft.fields, draft.absent, ()))
+    order = {name: i for i, (name, _) in enumerate(draft.fields)}
+    kept: list[tuple[str, Any]] = []
+    cut: list[str] = []
+    for name, value in draft.fields:
+        if head_bytes(_head_obj([*kept, (name, value)], draft.absent, cut)) <= bound:
+            kept.append((name, value))
+        else:
+            cut.append(name)
+    # A cut name costs bytes too: drop kept fields from the end until the
+    # head with every cut name fits.
+    while kept and head_bytes(_head_obj(kept, draft.absent, cut)) > bound:
+        cut.append(kept.pop()[0])
+        cut.sort(key=order.__getitem__)
+    stored = head_bytes(_head_obj(kept, draft.absent, cut)) <= bound
+    return FinishedHead(
+        fields=tuple(kept) if stored else (),
+        absent=draft.absent if stored else (),
+        cut=tuple(cut) if stored else tuple(n for n, _ in draft.fields),
+        full_bytes=full,
+        stored=stored,
+    )
+
+
+def _parse_span_head(
+    raw: Any,
+) -> tuple[tuple[tuple[str, Any], ...] | None, tuple[str, ...], tuple[str, ...]]:
+    """``span.head`` as ``(fields, absent, cut)``; ``(None, (), ())`` when
+    absent or malformed. Bounded as the writer bounds it (at most 32 names
+    in all, 4,096 bytes, scalar values, valid names): a malformed head is
+    not a malformed envelope, it reads as no head fields."""
+    none: tuple[None, tuple[str, ...], tuple[str, ...]] = (None, (), ())
+    if not isinstance(raw, dict) or not isinstance(raw.get("f"), dict):
+        return none
+    head: dict[str, Any] = raw  # pyright: ignore[reportUnknownVariableType]
+    fields_obj: dict[str, Any] = head["f"]
+    no_list: Any = head.get("no", [])
+    cut_list: Any = head.get("cut", [])
+    if not isinstance(no_list, list) or not isinstance(cut_list, list):
+        return none
+    # Lengths first: a forged list is never iterated past the bound.
+    if (
+        len(fields_obj) + len(no_list) + len(cut_list)  # pyright: ignore[reportUnknownArgumentType]
+        > HEAD_FIELDS_MAX_NAMES
+    ):
+        return none
+    absent: tuple[str, ...] = tuple(no_list)  # pyright: ignore[reportUnknownArgumentType]
+    cut: tuple[str, ...] = tuple(cut_list)  # pyright: ignore[reportUnknownArgumentType]
+    if not all(_valid_field_name(n) for n in (*absent, *cut)):
+        return none
+    # One name is stored, absent or cut, never two of them (or twice).
+    every = [*fields_obj, *absent, *cut]
+    if len(set(every)) != len(every):
+        return none
+    if not all(
+        _valid_field_name(k) and _is_head_scalar(v) for k, v in fields_obj.items()
+    ):
+        return none
+    if head_bytes(head) > HEAD_FIELDS_MAX_BYTES:
+        return none
+    return tuple(fields_obj.items()), absent, cut
+
+
+def head_view(
+    span: SpanInfo | None, declared: Sequence[str] | None
+) -> tuple[Mapping[str, Any] | None, frozenset[str]]:
+    """What a handle carries for ``span`` in a process whose declaration
+    for the list is ``declared``: ``(head_fields, head_fields_cut)``.
+
+    No head: ``(None, frozenset())``. No declaration: every stored field and
+    cut name. Otherwise ``None`` unless the head covers every declared name
+    (stored, recorded absent or recorded cut), and then only the declared
+    ones. The one rule a reader relies on: ``None`` means read the body.
+    """
+    if span is None or span.head is None:
+        return None, frozenset()
+    if declared is None:
+        return HeadFields(span.head), frozenset(span.head_cut)
+    covered = (
+        {name for name, _ in span.head} | set(span.head_absent) | set(span.head_cut)
+    )
+    if any(name not in covered for name in declared):
+        return None, frozenset()
+    wanted = set(declared)
+    return (
+        HeadFields({k: v for k, v in span.head if k in wanted}),
+        frozenset(name for name in span.head_cut if name in wanted),
+    )

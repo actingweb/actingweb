@@ -242,6 +242,31 @@ class TestDeferredResolution:
         assert got == item
         assert fresh == pairs[1][0]
 
+    def test_a_body_free_read_returns_fields_and_reads_no_body_row(
+        self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
+    ) -> None:
+        """List-hooks plan, Phase 3 (AC-17): the declared fields come from
+        the head row; no body row is read for them."""
+        config.list_head_fields = {
+            "property_lists": {NAME: ["id"]},
+            "attribute_lists": {("parity", NAME): ["id"]},
+        }
+        lst = _lst(config)
+        lst.extend(["small", big("a")])
+        calls.clear()
+        pairs = _lst(config).items_with_handles(resolve=False)
+        assert pairs[1][1] is UNRESOLVED
+        assert pairs[1][0].head_fields == {"id": "a"}
+        assert pairs[0][0].head_fields is None
+        assert aux_reads(calls) == []
+        calls.clear()
+        from_rows = _lst(config).items_with_handles_from_rows(
+            actor_rows(store), resolve=False
+        )
+        assert from_rows == pairs
+        assert from_rows[1][0].head_fields == {"id": "a"}
+        assert aux_reads(calls) == []
+
     def test_to_list_from_rows_resolve_false(
         self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
     ) -> None:

@@ -479,9 +479,21 @@ class NotifyingListProperty:
         """Read-only -- see ListProperty.items_with_handles(). v2 only."""
         return self._list_prop.items_with_handles(resolve=resolve)
 
+    def items_with_handles_from_rows(
+        self, rows: dict[str, Any], *, resolve: bool = True
+    ) -> list[tuple[ListItemHandle, Any]]:
+        """Read-only -- see ListProperty.items_with_handles_from_rows().
+        v2 only; its handles are for reading and ``item_at()``."""
+        return self._list_prop.items_with_handles_from_rows(rows, resolve=resolve)
+
     def item_at(self, handle: ListItemHandle) -> tuple[ListItemHandle, Any]:
         """Read-only -- see ListProperty.item_at(). v2 only."""
         return self._list_prop.item_at(handle)
+
+    def refresh_head_fields(self, handle: ListItemHandle) -> bool:
+        """See ListProperty.refresh_head_fields(). Registers no diff: the
+        item's value does not change, only its head row's hints."""
+        return self._list_prop.refresh_head_fields(handle)
 
     def verify(
         self, identity_key: str | None = None, spans: bool = False

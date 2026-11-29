@@ -114,3 +114,65 @@ def test_an_item_over_the_commands_ceiling_survives_repair(
         ACTOR, _config(5_000), True, script.RateLimiter(0), sweep_spans=True
     )
     assert lst.to_list() == [{"body": "x" * 10_000}]
+
+
+def _declared(max_bytes: int = 20_000) -> Any:
+    from actingweb.config import Config
+
+    return Config(
+        database="dynamodb",
+        list_item_span_threshold=2_000,
+        list_item_max_bytes=max_bytes,
+        list_head_fields={"property_lists": {"big": ["id"]}},
+    )
+
+
+def test_repair_keeps_head_fields_without_a_declaration(
+    store: dict[Any, Any],
+) -> None:
+    """List-hooks plan, Phase 3 (AC-20): ``--repair`` compacts a list in a
+    process with no declaration; the moved head keeps its fields."""
+    lst = ListProperty(actor_id=ACTOR, name="big", config=_declared())
+    lst.append({"id": "d1", "body": "x" * 10_000})
+    ((old_name, head),) = [
+        (n, v) for (a, n), v in store.items() if a == ACTOR and "-#" in n
+    ]
+    # A rank in the rebalance warning zone, so --repair compacts the list.
+    del store[(ACTOR, old_name)]
+    store[(ACTOR, "list:big-#a0" + "V" * 140)] = head
+    old_gen = json.loads(head)["span"]["gen"]
+    _, _, errored = script.sweep_actor(
+        ACTOR, _config(20_000), True, script.RateLimiter(0)
+    )
+    assert errored == 0
+    ((handle, _),) = ListProperty(
+        actor_id=ACTOR, name="big", config=_declared()
+    ).items_with_handles(resolve=False)
+    new_head = json.loads(handle.raw_value)
+    assert new_head["span"]["gen"] != old_gen
+    assert handle.head_fields == {"id": "d1"}
+    assert lst.to_list() == [{"id": "d1", "body": "x" * 10_000}]
+
+
+def test_head_field_counts_are_reported(
+    store: dict[Any, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """List-hooks plan, Phase 3 (AC-48)."""
+    ListProperty(actor_id=ACTOR, name="big", config=_config(20_000)).append(
+        {"id": "old", "body": "x" * 10_000}
+    )
+    lst = ListProperty(actor_id=ACTOR, name="big", config=_declared())
+    lst.append({"id": "new", "body": "y" * 10_000})
+    lst.append("small")
+    report = lst.verify()
+    assert report["spanned_items"] == 2
+    assert report["spanned_items_with_head"] == 1
+    assert report["spanned_items_without_head"] == 1
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        script.sweep_actor(ACTOR, _declared(), False, script.RateLimiter(0))
+    text = caplog.text
+    assert "spanned_items_with_head=1" in text
+    assert "spanned_items_without_head=1" in text
+    assert '"new"' not in text and "'new'" not in text  # never a head's content

@@ -88,6 +88,9 @@ def create_test_app(
         # ceiling at its defaults, so without this the PostgreSQL CI run
         # would not exercise the span and 413 paths DynamoDB takes.
         .with_list_item_limits(span_threshold=390_000, max_bytes=4 * 2**20)
+        # One declared list (test_property_list_spans.py, AC-29): its head
+        # fields must change no response or diff.
+        .with_list_head_fields(property_lists={"hdocs": ["id", "title"]})
     )
 
     # Optional: Add OAuth2 configuration for OAuth tests

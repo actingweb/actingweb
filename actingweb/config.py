@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Optional
 from .constants import REFRESH_TOKEN_GRACE_DEFAULT
 from .migration_guide import guide_section
 from .property_list_span import (
+    HeadFieldDeclarations,
+    coerce_head_field_declarations,
     default_limits,
     validate_limit_pair,
     validate_max_bytes,
@@ -261,6 +263,10 @@ class Config:
         )
         self.list_item_span_threshold = span_default
         self.list_item_max_bytes = max_default
+        # Head fields of spanned list items, per list (none by default). Set
+        # them with ActingWebApp.with_list_head_fields(); the property
+        # validates every write.
+        self.list_head_fields = None
         #########
         # Trust settings for this app
         #########
@@ -554,6 +560,20 @@ class Config:
     @list_item_max_bytes.setter
     def list_item_max_bytes(self, value: int | None) -> None:
         self._list_item_max_bytes = validate_max_bytes(value)
+
+    @property
+    def list_head_fields(self) -> HeadFieldDeclarations | None:
+        """The declared head fields of spanned list items (``None``: no
+        list declares any). Set it with
+        ``ActingWebApp.with_list_head_fields()``; a ``Config(...)`` keyword
+        or an assignment takes the same keywords as a mapping
+        (``{"property_lists": ..., "attribute_lists": ..., "max_bytes":
+        ...}``) or a ``HeadFieldDeclarations``."""
+        return self._list_head_fields
+
+    @list_head_fields.setter
+    def list_head_fields(self, value: Any) -> None:
+        self._list_head_fields = coerce_head_field_declarations(value)
 
     def _check_trust_permissions_available(self) -> bool:
         """Check if trust permission management system is available."""

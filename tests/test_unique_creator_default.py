@@ -169,6 +169,7 @@ class TestDefaultReadiness:
             mock.patch.object(ActingWebApp, "_check_property_lookup_ready"),
             mock.patch.object(ActingWebApp, "_check_attribute_schema_ready"),
             mock.patch.object(ActingWebApp, "_check_email_as_creator_ready"),
+            mock.patch.object(ActingWebApp, "_check_store_layout_ready"),
         ):
             with pytest.raises(UniqueCreatorNotReady) as raised:
                 _check(app)

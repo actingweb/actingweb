@@ -4,13 +4,15 @@ Main ActingWebApp class providing fluent API for application configuration.
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .. import __version__
 from ..config import Config
 from ..migration_guide import guide_section
 from ..property_list_span import (
+    HEAD_FIELDS_DEFAULT_BYTES,
+    HeadFieldDeclarations,
     validate_limit_pair,
     validate_max_bytes,
     validate_span_threshold,
@@ -33,8 +35,8 @@ class StoreNotReady(RuntimeError):
     :meth:`ActingWebApp.check_ready`).
 
     The base of :class:`UniqueCreatorNotReady`,
-    :class:`PropertyLookupNotReady`, :class:`AttributeSchemaNotReady` and
-    :class:`EmailAsCreatorNotReady`.
+    :class:`PropertyLookupNotReady`, :class:`AttributeSchemaNotReady`,
+    :class:`EmailAsCreatorNotReady` and :class:`StoreLayoutNewer`.
     ``check_ready()`` raises the specific subclass when one check refuses
     and a plain ``StoreNotReady`` listing every message when more do, so an
     operator fixes them in one deploy window; catch this class to handle
@@ -77,6 +79,15 @@ class EmailAsCreatorNotReady(StoreNotReady):
     4.0 have not been moved to their stored email
     (``actingweb-unique-creators creator-to-email``), or the actor backend
     lacks ``rename_creator`` (see :meth:`ActingWebApp.check_ready`)."""
+
+
+class StoreLayoutNewer(StoreNotReady):
+    """A later release has re-laid the store (its operator step recorded a
+    store layout above this release's), so this release would misread it
+    (see :meth:`ActingWebApp.check_ready`). The message names the release
+    that set the layout and why. Run that release, or a later one; this
+    one cannot serve the store. Also raised, with ``unavailable``, when the
+    marker could not be read."""
 
 
 #: Start-up checks: attempts per check, and the back-off budget (seconds)
@@ -783,6 +794,60 @@ class ActingWebApp:
             self._config.list_item_span_threshold = self._list_item_span_threshold
         if self._list_item_max_bytes is not _UNSET:
             self._config.list_item_max_bytes = self._list_item_max_bytes
+        # with_list_head_fields(): stamped the same way (unset leaves a value
+        # assigned on the Config in place).
+        head_fields = getattr(self, "_list_head_fields", _UNSET)
+        if head_fields is not _UNSET:
+            self._config.list_head_fields = head_fields
+
+    def with_list_head_fields(
+        self,
+        *,
+        property_lists: Mapping[str, Sequence[str]] | None = None,
+        attribute_lists: Mapping[tuple[str, str], Sequence[str]] | None = None,
+        max_bytes: int = HEAD_FIELDS_DEFAULT_BYTES,
+    ) -> "ActingWebApp":
+        """Declare fields of a spanned list item that a body-free read
+        returns from its head row (``ListItemHandle.head_fields``).
+
+        A key of ``property_lists`` is a list name, or a prefix ending in
+        ``*``; an exact name wins, then the longest prefix. A key of
+        ``attribute_lists`` is ``(bucket pattern, name pattern)``: the
+        bucket decides first (exact, then longest prefix), then the name.
+        A value names the item's top-level keys, in the order they are
+        kept when the head would pass ``max_bytes``. Each value must be a
+        JSON scalar (string, number, boolean or null) for the item to get a
+        head. Head fields are hints: they are not covered by the body's
+        digest and never prove the body exists.
+
+        Every process that writes the lists carries the same declaration: a
+        write rebuilds the head from the writer's own declaration (none
+        means no head fields). A second call replaces the first.
+
+        Args:
+            property_lists: ``{list pattern: [field, ...]}``.
+            attribute_lists: ``{(bucket pattern, name pattern): [field, ...]}``.
+            max_bytes: The bound on one item's whole head object, as UTF-8
+                bytes, from 1 to 4,096 (default 1,024). A head never grows
+                its row past the list's span threshold either.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            ValueError: A pattern has ``*`` anywhere but at its end; the
+                fields are a bare string, empty, more than 32, repeated,
+                empty names, names over 64 characters or ``gen``; or
+                ``max_bytes`` is out of range. The message names the
+                pattern.
+        """
+        self._list_head_fields: Any = HeadFieldDeclarations.compile(
+            property_lists=property_lists,
+            attribute_lists=attribute_lists,
+            max_bytes=max_bytes,
+        )
+        self._apply_list_item_limits()
+        return self
 
     def with_list_item_limits(
         self,
@@ -1829,6 +1894,10 @@ class ActingWebApp:
         self._prewarm_dynamodb_tables()
         self._startup_sleep_left = _STARTUP_SLEEP_BUDGET
         self._startup_degraded = False
+        # The store layout first, alone: on a store a later release has
+        # re-laid, the checks below would read (and some write) data this
+        # release misreads.
+        self._check_store_layout_ready()
         refusals: list[StoreNotReady] = []
         for check in (
             self._check_property_lookup_ready,
@@ -2046,6 +2115,45 @@ class ActingWebApp:
         if problem:
             raise EmailAsCreatorNotReady(problem)
         self._email_as_creator_checked = True
+
+    def _check_store_layout_ready(self) -> None:
+        """Refuse a store a later release has re-laid (4.0): one point read
+        of the store-layout marker; absent, or at this release's layout,
+        starts. A marker that cannot be read fails closed."""
+        if getattr(self, "_store_layout_checked", False):
+            return
+        from ..constants import (
+            READINESS_BUCKET,
+            READINESS_STORE,
+            STORE_LAYOUT_MARKER,
+        )
+        from ..db import get_attribute
+
+        config = self.get_config()
+        try:
+            row = self._probe(
+                lambda: get_attribute(config).get_attr_strict(
+                    READINESS_STORE, READINESS_BUCKET, STORE_LAYOUT_MARKER
+                )
+            )
+        except Exception as e:  # folds DbError: fails closed, like absence of an answer
+            from ..maintenance.check_ready import _missing_table
+
+            if _missing_table(e):
+                # No attribute table yet: no release has re-laid this store.
+                self._store_layout_checked = True
+                return
+            raise StoreLayoutNewer(
+                "Whether a later release re-laid this store could not be "
+                f"read: {type(e).__name__}. Re-run when the database answers.",
+                unavailable=not _store_answered(e),
+            ) from e
+        from ..maintenance.check_ready import layout_refusal
+
+        refusal = layout_refusal(row)
+        if refusal is not None:
+            raise StoreLayoutNewer(refusal)
+        self._store_layout_checked = True
 
     def _check_attribute_schema_ready(self) -> None:
         if getattr(self, "_attribute_schema_checked", False):

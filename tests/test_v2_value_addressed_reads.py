@@ -217,6 +217,8 @@ class TestReachableThroughTheFluentInterface:
             "update_by_handle",
             "remove_where",
             "update_where",
+            "items_with_handles_from_rows",
+            "refresh_head_fields",
         ):
             assert hasattr(NotifyingListProperty, method), (
                 f"NotifyingListProperty must delegate {method}()"

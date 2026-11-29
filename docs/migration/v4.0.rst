@@ -193,6 +193,13 @@ process that uses neither calls it itself. Each refusal names its fix.
    * - ``AttributeSchemaNotReady`` (PostgreSQL)
      - Revision ``a7b8c9d0e1f2`` is not applied.
      - Checklist step 4.
+   * - ``StoreLayoutNewer``
+     - A later release's operator step re-laid the store (one store-layout
+       marker; 4.0 writes none, so an upgrade to 4.0 never meets it), or
+       the marker could not be read.
+     - Run the release the message names, or a later one; this release
+       would misread the store. Such a release is deployed everywhere
+       before its re-layout step runs.
    * - ``RuntimeError`` at configuration
      - A removed setting: ``use_lookup_table`` / ``USE_PROPERTY_LOOKUP_TABLE``
        / ``with_legacy_property_index()``, or ``max_payload_for_high_granularity``,
@@ -1587,8 +1594,25 @@ picture; what an upgrade needs:
 - **Read bodies on demand.** ``items_with_handles(resolve=False)`` and
   ``to_list_from_rows(rows, resolve=False)`` skip spanned items' bodies
   (their slot holds ``UNRESOLVED``; the handle carries ``spanned`` and
-  ``bytes``) and ``item_at(handle)`` reads one. A listing benefits only if
-  title and metadata live outside the large item.
+  ``bytes``) and ``item_at(handle)`` reads one. A listing that needs a few
+  small fields of each large item declares them with
+  ``with_list_head_fields()``: the handle then carries them as
+  ``head_fields``, read from the head row (next item).
+- **Head fields of a spanned item (new in 4.0.0).**
+  ``with_list_head_fields(property_lists={...}, attribute_lists={...},
+  max_bytes=1024)`` stores the declared top-level scalar fields of a
+  spanned dict item in its head row; ``items_with_handles(resolve=False)``
+  and ``items_with_handles_from_rows(rows, resolve=False)`` return them on
+  the handle (``head_fields``, ``head_fields_cut``). Nothing changes for a
+  list that declares none: its head rows are byte for byte the 4.0.0rc4
+  ones. **Every process that writes the list carries the same
+  declaration**, as with the limits above: a writer without it writes heads
+  without fields, which then read as ``None`` ("read the body"), never as
+  stale fields. An application upgrading from a release candidate gives
+  existing items their fields with ``refresh_head_fields(handle)``; until
+  then they read as ``None``. Items under the span threshold are read whole,
+  as before. See :doc:`../guides/property-lists` ("Fields of a large item
+  without its body").
 - **Diffs over the threshold are references.** A list diff whose blob would
   exceed the threshold carries ``"spanned": true`` and ``"bytes"`` instead
   of its values; the subscriber re-reads the list. A 3.15.1 subscriber

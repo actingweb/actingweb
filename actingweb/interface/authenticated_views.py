@@ -408,6 +408,11 @@ class _PermissionEnforcingListView:
     ) -> list[tuple[ListItemHandle, Any]]:
         return self._list_prop.items_with_handles(resolve=resolve)
 
+    def items_with_handles_from_rows(
+        self, rows: dict[str, Any], *, resolve: bool = True
+    ) -> list[tuple[ListItemHandle, Any]]:
+        return self._list_prop.items_with_handles_from_rows(rows, resolve=resolve)
+
     def item_at(self, handle: ListItemHandle) -> tuple[ListItemHandle, Any]:
         return self._list_prop.item_at(handle)
 
@@ -473,6 +478,10 @@ class _PermissionEnforcingListView:
     def update_by_handle(self, handle: ListItemHandle, item: Any) -> bool:
         self._check("write")
         return self._list_prop.update_by_handle(handle, item)
+
+    def refresh_head_fields(self, handle: ListItemHandle) -> bool:
+        self._check("write")
+        return self._list_prop.refresh_head_fields(handle)
 
     def remove_where(
         self, identity_key: str, value: Any, *, first_only: bool = False

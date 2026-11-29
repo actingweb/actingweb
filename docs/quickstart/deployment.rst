@@ -274,6 +274,25 @@ credentials), in this order, before a deploy:
    what the start-up check will say, gate by gate, and writes nothing.
    Deploy when it exits 0.
 
+**A store a later release has re-laid.** Since 4.0, ``check_ready()`` also
+reads one store-layout marker (``StoreLayoutNewer``). This release writes
+none, so it never refuses for this alone. A later release that re-lays
+stored rows (re-keyed attributes, a list format this release cannot read)
+records the layout it moved the store to in its own operator step, before
+its first write in the new layout. From then on a start of this release
+refuses, naming the release that set it and why, instead of misreading the
+store: a rollback, a late-starting instance and a function cold start
+included. ``actingweb-check-ready`` reports the same gate ("store layout").
+An instance that is already running when the marker is written keeps
+serving until it is recycled, and the refusal cannot reach it. Nor does
+it reach this release's operator commands: only ``actingweb-check-ready``
+reads the marker, so run no other command of this release against a store
+a later release has re-laid (``actingweb-check-ready`` says so first). So the order
+for such a release is: deploy it everywhere first, recycle every instance of
+the old version, then run its re-layout step. A marker that cannot be read
+refuses the start like the other checks (``unavailable`` when the store did
+not answer).
+
 A fresh PostgreSQL database needs no first start of the application to
 create its tables (the application never creates them; Alembic does):
 ``alembic upgrade head``, then start. On a store with no actors the first

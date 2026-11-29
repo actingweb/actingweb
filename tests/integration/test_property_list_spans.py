@@ -9,6 +9,7 @@ import json
 import os
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 import requests
@@ -183,6 +184,133 @@ class TestSpannedItemsOverHttp:
         )
         assert report["broken_spans_removed"] == 1
         assert requests.get(f"{base}/docs", auth=auth).json() == []
+
+
+def _timeless(value: Any) -> Any:
+    """``value`` without its timestamps and name (the two lists differ only
+    there)."""
+    if isinstance(value, dict):
+        return {
+            k: _timeless(v)
+            for k, v in value.items()
+            if not k.endswith("_at") and k != "name"
+        }
+    return value
+
+
+def _doc(tag: str) -> dict[str, str]:
+    # Over the harness's 390,000-byte threshold: one head, two body rows.
+    # A non-ASCII title: a head with fields is stored as UTF-8.
+    return {"id": tag, "title": f"Заголовок {tag}", "body": tag * 400_000}
+
+
+class TestHeadFieldsOverHttp:
+    """List-hooks plan, Phase 3 (AC-29, AC-49): the harness declares head
+    fields for ``hdocs`` only; the same writes to ``docs`` and ``hdocs``
+    answer, list and announce the same."""
+
+    def _exercise(
+        self, base: str, auth: tuple[str, str], name: str
+    ) -> list[tuple[int, Any]]:
+        seen: list[tuple[int, Any]] = []
+
+        def record(r: requests.Response) -> None:
+            seen.append((r.status_code, r.json() if r.content else None))
+
+        items = f"{base}/{name}/items"
+        record(
+            requests.post(
+                items, json={"action": "add", "item_value": _doc("a")}, auth=auth
+            )
+        )
+        record(
+            requests.post(items, json={"action": "add", "item_value": "s"}, auth=auth)
+        )
+        record(
+            requests.post(
+                items,
+                json={"action": "update", "item_index": 0, "item_value": _doc("b")},
+                auth=auth,
+            )
+        )
+        record(
+            requests.put(
+                f"{base}/{name}?index=1", data=json.dumps(_doc("c")), auth=auth
+            )
+        )
+        record(requests.get(items, auth=auth))
+        record(requests.get(f"{base}/{name}", auth=auth))
+        record(requests.get(f"{base}/{name}?index=0", auth=auth))
+        record(requests.get(f"{base}/{name}/0", auth=auth))
+        meta = requests.get(f"{base}/{name}/metadata", auth=auth)
+        seen.append((meta.status_code, _timeless(meta.json())))
+        return seen
+
+    def test_head_fields_change_no_response(
+        self, test_app: str, http_actor: tuple[str, tuple[str, str]]
+    ) -> None:
+        from unittest import mock
+
+        from actingweb.handlers import properties as handler_module
+
+        actor_id, auth = http_actor
+        base = f"{test_app}/{actor_id}/properties"
+        diffs: list[tuple[str, str, dict[str, Any]]] = []
+        real = handler_module.register_list_diff
+
+        def spy(myself: Any, config: Any, name: str, op: str, **fields: Any) -> None:
+            diffs.append((name, op, fields))
+            real(myself, config, name, op, **fields)
+
+        with mock.patch.object(handler_module, "register_list_diff", spy):
+            answers = {}
+            for name in ("docs", "hdocs"):
+                _create_list(test_app, actor_id, auth, name)
+                answers[name] = self._exercise(base, auth, name)
+        assert answers["hdocs"] == answers["docs"]
+        assert [(op, f) for n, op, f in diffs if n == "hdocs"] == [
+            (op, f) for n, op, f in diffs if n == "docs"
+        ]
+        assert len(diffs) == 10  # the creation, then four writes, per list
+        listing = requests.get(f"{base}?metadata=true", auth=auth).json()["lists"]
+        assert _timeless(listing["hdocs"]) == _timeless(listing["docs"])
+        full = requests.get(f"{base}?format=full", auth=auth).json()
+        assert full["hdocs"] == full["docs"]
+
+        # The declaration is in force: the head carries the fields.
+        declared = Config(
+            **LIMITS,  # type: ignore[arg-type]
+            list_head_fields={"property_lists": {"hdocs": ["id", "title"]}},
+        )
+        pairs = ListProperty(actor_id, "hdocs", declared).items_with_handles(
+            resolve=False
+        )
+        assert [h.head_fields for h, _ in pairs] == [
+            {"id": "b", "title": "Заголовок b"},
+            {"id": "c", "title": "Заголовок c"},
+        ]
+        # The UTF-8 head row reads back byte for byte: a compare-and-set
+        # through the live handle lands, and refresh is a no-op success.
+        hlist = ListProperty(actor_id, "hdocs", declared)
+        assert "Заголовок b" in pairs[0][0].raw_value
+        assert hlist.refresh_head_fields(pairs[0][0]) is True
+        assert hlist.update_by_handle(pairs[0][0], _doc("b")) is True
+        assert hlist.items_with_handles(resolve=False)[0][0].head_fields == {
+            "id": "b",
+            "title": "Заголовок b",
+        }
+        for h, _ in ListProperty(actor_id, "docs", declared).items_with_handles(
+            resolve=False
+        ):
+            assert h.head_fields is None
+
+        # AC-49: deleting the actor leaves no row of either list.
+        assert _aux_rows(actor_id)
+        assert requests.delete(f"{test_app}/{actor_id}", auth=auth).status_code == 204
+        assert _aux_rows(actor_id) == {}
+        assert (
+            get_property(Config()).get_prefix(actor_id=actor_id, prefix="list:") == {}
+        )
 
 
 class TestSpannedItemsInTheLibrary:

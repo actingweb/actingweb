@@ -76,6 +76,14 @@ class MemoryListStorage:
     def key_scope(self) -> str:
         return ACTOR
 
+    def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
+        del list_name
+        return None
+
+    @property
+    def head_field_max_bytes(self) -> int:
+        return 1024
+
     def side_key(self) -> str:
         if not self._side:
             raise ValueError("no side partition")

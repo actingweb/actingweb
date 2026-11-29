@@ -736,9 +736,11 @@ caller that lists items and opens one at a time can skip that:
 carry ``spanned`` and ``bytes``. ``item_at()`` reads whatever is at the
 handle's rank *now*; compare ``fresh_handle.raw_value`` to
 ``handle.raw_value`` if you need "unchanged since I read it" (a deleted
-item's trailing rank can be reissued, see ``ListItemHandle``). This only
-saves reads if the fields a listing shows (title, metadata) live outside the
-large item: keep them in the item's own small fields, or in their own list.
+item's trailing rank can be reissued, see ``ListItemHandle``). A listing
+that shows a few small fields of each large item (an id, a title, a date)
+does not need the bodies either: declare those fields and a body-free read
+returns them from the head row (see `Fields of a large item without its
+body`_ below).
 
 **Broken spans.** A head whose body rows are missing, or whose bodies do
 not match the size and SHA-256 digest the head records, raises
@@ -793,6 +795,184 @@ leaked bodies.
 envelope dict, and its ``clear()``/``delete()`` leave the bodies behind for
 the aged sweep. Deploy 4.0 everywhere before raising a client's size
 limit. ``downgrade_to_v1`` refuses a list holding spanned items.
+
+Fields of a large item without its body
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A list can declare a few small top-level fields of its items. When an item
+spans, the declared fields it has are stored in its head row, and a
+body-free read (``items_with_handles(resolve=False)``) returns them on the
+item's handle as ``handle.head_fields``, with ``UNRESOLVED`` in the item's
+slot. A listing of large documents then costs one read of the list's heads,
+not one body read per document.
+
+.. code-block:: python
+
+    app = (
+        ActingWebApp(...)
+        .with_list_head_fields(
+            property_lists={
+                "documents": ["id", "title", "updated"],
+                "archive_*": ["id", "title"],
+            },
+            attribute_lists={("remote:*", "documents"): ["id", "title"]},
+        )
+    )
+
+A key is an exact list name or a prefix ending in ``*``; an exact name
+wins, then the longest prefix. An attribute list's key is ``(bucket
+pattern, name pattern)``: the bucket decides first, then the name. A value
+names the fields, at most 32, each a non-empty name of at most 64
+characters other than ``gen``. A second call replaces the first. Anything
+else (a ``*`` inside a pattern, a bare string in place of a list of names,
+``max_bytes`` over 4,096) is refused when the application is configured,
+with an error naming the pattern. ``Config(list_head_fields={...})`` takes
+the same keywords.
+
+**What a field must be.** A top-level key of a dict item whose value is a
+JSON scalar (a string, a finite number, a boolean or ``null``). A field
+derived from the body (a word count, a summary) must be stored in the item
+as its own top-level scalar key; the library never computes one. An item
+that is not a dict, that JSON cannot encode (it is stored as its
+``str()``), or whose declared field holds a list, an object or a string
+with a lone surrogate gets no head fields at all.
+
+**Items under the threshold are read whole.** Only a spanned item has a
+head row separate from its value. An item at or under
+``list_item_span_threshold`` is in its slot already, decoded, and its
+handle's ``head_fields`` is ``None``. A read loop handles both, and an item
+whose head cannot answer:
+
+.. code-block:: python
+
+    from actingweb import UNRESOLVED, ListItemSpanError
+
+    NEEDED = {"id", "title"}
+
+    rows = []
+    for handle, item in lst.items_with_handles(resolve=False):
+        if item is not UNRESOLVED:              # small item: the value itself
+            rows.append((item.get("id"), item.get("title")))
+        elif handle.head_fields is not None and not (
+            NEEDED & handle.head_fields_cut     # a needed field was cut
+        ):
+            fields = handle.head_fields         # spanned, head answers
+            rows.append((fields.get("id"), fields.get("title")))
+        else:                                   # spanned, read its body
+            try:
+                _, full = lst.item_at(handle)
+            except ListItemSpanError:
+                continue                        # broken: report, skip
+            except IndexError:
+                continue                        # deleted since the read
+            rows.append((full.get("id"), full.get("title")))
+
+A field missing from ``head_fields`` is one of two things. If its name is
+in ``head_fields_cut``, the item has it but the head had no room (below):
+read the body when you need it, as the loop does. Otherwise the item did
+not have it when it was written: it is absent, not unknown, so ``.get()``
+answers ``None`` as the item itself would. The same loop works on DynamoDB
+and on PostgreSQL.
+
+**From a dump.** ``items_with_handles_from_rows(rows, resolve=False)``
+gives the same handles, slots and head fields from the rows a
+``list_all_with_rows()`` read already returned, with no further read. Its
+handles are for reading and for ``item_at()``: they carry the dump's raw
+values, so a write through one (``update_by_handle()``,
+``delete_by_handle()``) compares against bytes that may be stale, returns
+``False`` and leaves no body row. Read with ``items_with_handles()``
+before writing.
+
+**The bound.** The whole head object of one item (the fields, the names of
+fields it did not have, the names cut) is at most 1,024 bytes by default,
+counted as UTF-8, so a Cyrillic character costs two bytes, not six;
+``max_bytes=`` raises it to at most 4,096. A head with fields is stored as
+UTF-8 in a property list (both backends) and in an attribute list on
+PostgreSQL; the DynamoDB attribute backend re-encodes a row's data with
+ASCII escapes, so there the stored row is larger than the bound counts (the
+span threshold of an attribute list already leaves room for that). A head also never grows its row past the list's span threshold.
+Over the bound, the fields that fit are kept in declaration order: each
+field is added while the head stays under the bound, a field that would
+pass it is cut and the next one tried. The item is stored whole either way;
+``handle.head_fields_cut`` names the cut fields, and each write that cuts
+logs one WARNING on ``actingweb.property_list`` naming the list, the cut
+fields, the size and the bound (never a value). When not even the head's
+own list of names fits (a span threshold that leaves the head no room),
+the item gets no head and the WARNING says so. A declaration whose names
+alone cannot fit ``max_bytes`` is refused when it is made. Put the fields a
+listing cannot do without first.
+
+The bound is a writer's limit, and the heads share the actor's partition
+with its plain properties and small list items. For property lists on
+DynamoDB, where one Query page is 1 MB, a spanned head row without fields
+is about 250 bytes (about 4,000 heads a page); with 1,024 bytes of fields
+it is about 1,280 (about 815 a page), with 4,096 about 4,350 (about 240 a
+page). A read of every list in the partition pays for each page. (An
+attribute list on DynamoDB stores non-ASCII fields escaped, so its rows can
+be larger.)
+
+**When** ``head_fields`` **is** ``None``. The item does not span; it has
+no head (it was written before the declaration, by a process with no
+declaration for the list, or by an older release candidate); it gets no
+head (see "What a field must be"); or its head does not cover a field the
+list declares now. A cut field counts as covered. ``None`` always means
+"read the body": a read never returns some fields with others missing
+unmarked. Head fields are hints: they are not covered by the body's digest
+and do not prove the body exists (a head whose bodies are gone still
+returns its fields; ``item_at()`` then raises ``ListItemSpanError``), so
+never use them for identity or authorisation.
+
+**Counting and refreshing.** ``verify()`` called in the application
+reports ``spanned_items_with_head`` and ``spanned_items_without_head``
+under the application's declaration: "with" means a body-free read returns
+head fields. ``actingweb-verify-property-lists`` prints both counts too,
+but it runs with a bare ``Config()`` and no declaration, so its "with"
+counts every spanned item that has any stored head, whatever the
+application declares now. ``refresh_head_fields(handle)`` gives an item a
+head from its stored value without writing a body: it reads the body (its
+full read cost: about 288 strongly consistent read units on DynamoDB at
+1 MiB) and compare-and-sets the head row, keeping the body generation. It
+registers no diff. ``True`` means the row now holds the head the current
+declaration builds; ``False`` means the item changed or was deleted since
+the handle was read. Run it as one pass, not until every count is zero:
+an item that cannot get head fields (not a dict, a declared field that is
+not a scalar, a head over the bound) still reads as ``None`` after its
+refresh, and a loop that retried those would never end.
+
+.. code-block:: python
+
+    for handle, item in lst.items_with_handles(resolve=False):
+        if item is UNRESOLVED and handle.head_fields is None:
+            lst.refresh_head_fields(handle)     # one pass; False: changed
+
+**A changed declaration.** Adding a field makes every existing head read as
+``None`` until the item is written again or refreshed; removing one hides
+it at once (a read returns only the fields declared now) but the value
+stays in the stored head until the item is written. Rewriting stored items
+is the application's call; the library never sweeps.
+
+**Every process that writes the list carries the same declaration.** A
+write rebuilds the head from the writer's own declaration: a process with
+none, or with fewer fields, writes a head without them. An older release
+candidate drops them when it rewrites or moves an item (they then read as
+``None``, never stale). A compaction copies a moved head's fields as they
+are. A process with no declaration for the list reads every stored field.
+
+**Attribute lists and replicas.** ``attribute_lists`` declares fields for
+attribute lists. A subscription replica (bucket ``remote:<peer id>``)
+follows the **receiver's** declaration: the publisher's is not sent, and
+the wire carries no head fields. A list converted from the pre-4.0
+attribute layout gets heads as it converts, except an old item that carries
+the reserved ``__aw_env`` key: it is kept inside an envelope as it is and
+gets no head (``refresh_head_fields()`` does not give it one either).
+
+**PostgreSQL.** PostgreSQL has no row cap and never spans at its defaults,
+so its items are read whole and no item gets head fields. A deployment that
+sets ``with_list_item_limits(span_threshold=...)`` on PostgreSQL spans, and
+then gets head fields as on DynamoDB.
+
+Head fields never appear in an HTTP response, a subscription diff or the
+web UI: the wire is the same with and without a declaration.
 
 Idempotent appends
 ------------------

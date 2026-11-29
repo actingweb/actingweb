@@ -523,6 +523,7 @@ _PROXY_MUTATORS = {
     "repair_keys": ("write", lambda v: v.repair_keys()),
     "sweep_span_orphans": ("write", lambda v: v.sweep_span_orphans()),
     "migrate_to_v2": ("write", lambda v: v.migrate_to_v2()),
+    "refresh_head_fields": ("write", lambda v: v.refresh_head_fields(Mock())),
 }
 
 # The proxy methods that deliberately carry no check: `read` was already
@@ -545,6 +546,7 @@ _PROXY_READS = {
     "find",
     "find_all",
     "items_with_handles",
+    "items_with_handles_from_rows",
     "item_at",
     "sizes_from_rows",
     "check_item_size",

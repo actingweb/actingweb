@@ -50,6 +50,8 @@ from .list_core import (
 )
 from .property_list_span import (
     AUX_SUFFIX,
+    HEAD_FIELDS_DEFAULT_BYTES,
+    HeadFieldDeclarations,
     NewerFormatError,
     encode_item,
     parse,
@@ -147,6 +149,23 @@ class AttributeListStorage:
     @property
     def item_max_bytes(self) -> int | None:
         return _accept_limit(getattr(self.config, "list_item_max_bytes", None))
+
+    def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
+        """The head fields the application declares for this bucket's list
+        ``list_name`` (``with_list_head_fields(attribute_lists=...)``), or
+        ``None``. A replica follows the receiver's declaration, never the
+        publisher's."""
+        declared = getattr(self.config, "list_head_fields", None)
+        if not isinstance(declared, HeadFieldDeclarations):
+            return None
+        return declared.for_attribute_list(self.bucket, list_name)
+
+    @property
+    def head_field_max_bytes(self) -> int:
+        declared = getattr(self.config, "list_head_fields", None)
+        if not isinstance(declared, HeadFieldDeclarations):
+            return HEAD_FIELDS_DEFAULT_BYTES
+        return declared.max_bytes
 
     # -- partitions ----------------------------------------------------------
 
@@ -541,8 +560,9 @@ class ListAttribute(ListCore):
         heads: dict[str, str] = {}
         spans: dict[str, Any] = {}
         for rank, item in batch:
+            draft = None
             try:
-                value_str, carries_marker = encode_item(item), False
+                (value_str, draft), carries_marker = self._encode_for_write(item), False
             except ValueError:
                 # A pre-4.0 item carrying the reserved envelope key: kept
                 # as it is, inside an envelope (a plain row would read as
@@ -558,7 +578,7 @@ class ListAttribute(ListCore):
             heads[name] = (
                 wrap(value=item)
                 if carries_marker and span is None
-                else self._make_head(value_str, span)
+                else self._make_head(value_str, span, head=draft)
             )
         # Some heads of the batch may land before a fault (a batch create is
         # not atomic on DynamoDB): their bodies stay, and the bodies of heads

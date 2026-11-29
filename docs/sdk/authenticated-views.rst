@@ -166,6 +166,7 @@ is easy to guess wrong from its name:
     notes.update_where("status", "open", item)   # requires "write"
     notes.remove_where("status", "archived")     # requires "delete"
     notes.append_once(item, key=draft_key)       # requires "write" (4.0)
+    notes.refresh_head_fields(handle)            # requires "write" (4.0.0)
 
 ``delete_by_handle()`` requires ``write`` rather than ``delete`` because
 it targets exactly one item you already have a reference to, the same
@@ -184,6 +185,14 @@ Every method ``actor.property_lists.<name>`` exposes -- ``to_list()``,
 ``append()``, ``pop()``, ``slice()``, ``compact()``, ``migrate_to_v2()``, and
 so on -- is reachable through the authenticated view with the matching
 permission check applied per call, not once when the list was obtained.
+
+A peer that may read a list gets the same handles as the owner, head fields
+included (``items_with_handles(resolve=False)`` and
+``items_with_handles_from_rows(rows, resolve=False)``, see
+:doc:`/guides/property-lists`, "Fields of a large item without its body"):
+the check is per list, never per item or per field, so declare as head
+fields only what every reader of the list may see in the item itself.
+``refresh_head_fields()`` rewrites the head row and requires ``write``.
 
 Bulk reads
 ~~~~~~~~~~

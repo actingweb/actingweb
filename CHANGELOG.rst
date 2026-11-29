@@ -87,6 +87,20 @@ SECURITY
 ADDED
 ~~~~~
 
+- **A start of this release refuses a store a later release has re-laid,
+  instead of misreading it.** Nothing told a 4.0 process that a later
+  release's operator step had moved stored rows (re-keyed attributes, a
+  list format 4.0 cannot read), so a rollback or a late-starting instance
+  would read moved data as absent. ``check_ready()`` (and so
+  ``integrate_flask`` and ``integrate_fastapi``) now reads one store-layout
+  marker and raises ``StoreLayoutNewer``, a ``StoreNotReady``, when it
+  names a layout above this release's, with the release that set it and
+  why. 4.0 writes no marker, so nothing refuses today; the cost is one point
+  read per start. ``actingweb-check-ready`` reports it as the "store layout"
+  gate. An instance already running when a later release writes the marker
+  is not reached: deploy such a release everywhere before running its
+  re-layout step. See ``docs/quickstart/deployment.rst``.
+
 - **An MCP tool can carry client-specific metadata in** ``tools/list``.
   There was no way to attach the ``_meta`` field the MCP specification
   allows on a tool definition. ``@mcp_tool(meta={...})`` lists a copy of
@@ -99,6 +113,39 @@ ADDED
   dict that does not serialise to JSON (``NaN`` and ``Infinity``
   included), raises ``TypeError`` at the decorator. See
   ``docs/guides/mcp-applications.rst``.
+
+- **A listing of large list items can show their small fields without
+  reading their bodies.** ``items_with_handles(resolve=False)`` skipped a
+  spanned item's bodies, but the item's slot held only ``UNRESOLVED``, so a
+  listing that showed a title or an id still read every body (about 288
+  strongly consistent read units per 1 MiB item on DynamoDB).
+  ``ActingWebApp.with_list_head_fields(property_lists={...},
+  attribute_lists={...}, max_bytes=1024)`` now declares, per list (an exact
+  name, or a prefix ending in ``*``), top-level scalar fields of a dict
+  item; when the item spans, the fields it has are stored in its head row
+  and the handle returns them as ``head_fields``, a read-only mapping, with
+  no body read. ``head_fields_cut`` names the declared fields left out for
+  the head's bound (1,024 bytes by default, at most 4,096, counted as UTF-8,
+  and never past the span threshold); a write that cuts, or that leaves an
+  item no head, logs one WARNING naming the list, the fields, the size and
+  the bound. The head is stored as UTF-8 in property lists and in attribute
+  lists on PostgreSQL; the DynamoDB attribute backend stores it escaped. ``head_fields`` is ``None`` for
+  an item that does not span, has no head, or whose head does not cover a
+  field the list declares now: read the body then. Head fields are hints,
+  not covered by the body's digest; they never appear on the wire, in a
+  diff or in the web UI. ``items_with_handles_from_rows()`` returns the
+  same handles from a ``list_all_with_rows()`` dump with no read,
+  ``refresh_head_fields(handle)`` gives an existing item its fields without
+  writing a body, ``verify()`` counts spanned items with and without head
+  fields under the application's declaration, and
+  ``actingweb-verify-property-lists`` (which has none) counts those with
+  and without any stored head. A list without a declaration stores the
+  same head rows as before. Every process that
+  writes a declared list carries the same declaration: a writer without it
+  stores heads without fields, which read as ``None``. Items under the span
+  threshold are read whole, as before, and PostgreSQL spans only with a
+  configured threshold. See ``docs/guides/property-lists.rst`` ("Fields of
+  a large item without its body").
 
 v4.0.0rc4: November 25, 2026
 ----------------------------

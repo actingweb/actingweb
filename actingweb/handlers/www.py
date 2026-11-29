@@ -1,6 +1,7 @@
 # mypy: disable-error-code="unreachable,unused-ignore"
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from actingweb.actor import previous_kw
@@ -18,7 +19,14 @@ from actingweb.property_list import (
 from ..auth import WRONG_CREDENTIALS
 from ..db.exceptions import DbError, after_write
 from ..trust import is_valid_peer_baseuri
-from .properties import list_length_hint, register_list_diff
+from .properties import (
+    _HookDenied,
+    hooked_item,
+    hooked_item_delete,
+    hooked_metadata,
+    list_length_hint,
+    register_list_diff,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -335,12 +343,47 @@ class WwwHandler(base_handler.BaseHandler):
                     if digest is not None and value_digest(handle.raw_value) != digest:
                         return None, "changed"
                     self._target_position = position
+                    self._target_item = pairs[position][1]
                     return handle, None
             return None, "changed"
         if index is None or index < 0 or index >= len(pairs):
             return None, "range"
         self._target_position = index
+        self._target_item = pairs[index][1]
         return pairs[index][0], None
+
+    def _target_value(self, list_prop: Any, handle: Any) -> Any:
+        """The item ``_list_target`` found, its body read when it spans."""
+        from actingweb.list_core import UNRESOLVED
+
+        item = getattr(self, "_target_item", UNRESOLVED)
+        if item is UNRESOLVED:
+            return list_prop.item_at(handle)[1]
+        return item
+
+    def _item_hook(self, myself: Any, prop_name: str, value: Any, position: int) -> Any:
+        """The ``put`` hook for a web UI item write (4.0), with the real
+        value and ``[name, str(position)]``: the value to store, or None
+        when the application refused it. Runs after the read-only probe."""
+        if not self.hooks:
+            return value
+        actor_interface = self._get_actor_interface(myself)
+        if not actor_interface:
+            return value
+        return hooked_item(self.hooks, actor_interface, prop_name, value, position)
+
+    def _delete_hook(
+        self, myself: Any, prop_name: str, item: Callable[[], Any], position: int
+    ) -> bool:
+        """The ``delete`` hook for a web UI item delete (4.0), given the item."""
+        if not self.hooks:
+            return True
+        actor_interface = self._get_actor_interface(myself)
+        if not actor_interface:
+            return True
+        return hooked_item_delete(
+            self.hooks, actor_interface, prop_name, item(), position
+        )
 
     def _get_consistent_urls(self, actor_id: str) -> dict[str, str]:
         """
@@ -582,11 +625,36 @@ class WwwHandler(base_handler.BaseHandler):
                 if self.hooks:
                     actor_interface = self._get_actor_interface(myself)
                     if actor_interface:
+                        # A list's delete hook is given its items, as the
+                        # path form gives them (4.0; it was given ``{}``).
+                        doomed: Any = lookup or {}
+                        if (
+                            not lookup
+                            and myself
+                            and getattr(myself, "property_lists", None) is not None
+                            and myself.property_lists.exists(prop_name)
+                        ):
+                            try:
+                                doomed = getattr(
+                                    myself.property_lists, prop_name
+                                ).to_list()
+                            except ListItemNewerFormatError:
+                                # As the path form answers a list it cannot
+                                # read: the hook is never given a guess.
+                                self.response.set_status(
+                                    409,
+                                    "This list holds data a later library "
+                                    "version stored",
+                                )
+                                return
+                            except ListCorruptionError as e:
+                                self.response.set_status(409, str(e))
+                                return
                         hook_result = self.hooks.execute_property_hooks(
                             prop_name,
                             "delete",
                             actor_interface,
-                            lookup or {},
+                            doomed,
                             [prop_name],
                         )
                         if hook_result is None:
@@ -1239,6 +1307,389 @@ class WwwHandler(base_handler.BaseHandler):
             logger.error(f"Error creating trust relationship: {e}", exc_info=True)
             self._trust_form_failed(actor_id, "server_error")
 
+    def _post_list_items(self, myself: Any, actor_id: str, prop_name: str) -> None:
+        """``POST /<actor>/www/properties/<list>/items``: add, update or
+        delete one item. The read-only probe first, then the property hook
+        with the real item (4.0)."""
+        action = self.request.get("action")
+        self._list_back = self._www_path(actor_id, f"/properties/{prop_name}")
+
+        if not action:
+            self._list_action_error(400, "Missing action parameter")
+            return
+
+        try:
+            read_only = action in (
+                "add",
+                "update",
+                "delete",
+            ) and self._list_is_read_only(myself, prop_name)
+        except DbError:
+            raise
+        except Exception as e:  # folds DbError: re-raised above; a hook bug answers 500
+            logger.error(f"Read-only check failed for '{prop_name}': {e}")
+            self._list_action_error(500, "Error processing list item")
+            return
+        if read_only:
+            self._list_action_error(403, f"List '{prop_name}' is read-only")
+            return
+
+        try:
+            if action == "add":
+                # Add new item to list
+                # A textarea posts line breaks as CRLF; the web UI
+                # stores them as LF, for add and update alike.
+                item_value = self.request.get("item_value").replace("\r\n", "\n")
+                logger.debug(
+                    f"List item add request - prop_name: {prop_name}, item_value: {item_value}"
+                )
+
+                if not item_value or not item_value.strip():
+                    self._list_action_error(400, "The item is empty; nothing was added")
+                    return
+
+                # Try to parse as JSON, fall back to string
+                try:
+                    parsed_value = json.loads(item_value)
+                    logger.debug(f"Parsed item_value as JSON: {parsed_value}")
+                except json.JSONDecodeError:
+                    parsed_value = item_value
+                    logger.debug(f"Using item_value as string: {parsed_value}")
+
+                # Get the list property and append. No length
+                # logging here: under v2 len() is a whole-list
+                # range query, and Python evaluates an f-string's
+                # interpolation before logger.debug() checks the
+                # level, so those calls ran in production with
+                # DEBUG off -- three whole-list reads for what
+                # should be one point write.
+                if myself and hasattr(myself, "property_lists"):
+                    logger.debug(f"Getting list property: {prop_name}")
+                    list_prop = getattr(myself.property_lists, prop_name)
+                    if self.hooks:
+                        parsed_value = self._item_hook(
+                            myself, prop_name, parsed_value, len(list_prop)
+                        )
+                        if parsed_value is None:
+                            self._list_action_error(
+                                400,
+                                "The item was refused by the application; nothing was saved",
+                            )
+                            return
+                    list_prop.append(parsed_value)
+                    # 4.0: web-UI edits notify subscribers.
+                    length = list_length_hint(list_prop)
+                    register_list_diff(
+                        myself,
+                        self.config,
+                        prop_name,
+                        "append",
+                        item=parsed_value,
+                        index=max(length - 1, 0),
+                        length=length,
+                    )
+                else:
+                    logger.error("List properties not supported")
+                    self._list_action_error(500, "List properties not supported")
+                    return
+
+            elif action == "update":
+                # Update existing item
+                item_index = self.request.get("item_index") or None
+                # A textarea posts line breaks as CRLF; the web UI
+                # stores them as LF, for add and update alike.
+                item_value = self.request.get("item_value").replace("\r\n", "\n")
+
+                # An empty value is refused like add's: an empty form
+                # field must not silently blank the item.
+                has_rank = bool(self.request.get("item_rank"))
+                if item_index is None and not has_rank:
+                    self._list_action_error(
+                        400, "Missing item_index or item_rank parameter"
+                    )
+                    return
+                if not (item_value and item_value.strip()):
+                    self._list_action_error(400, "The item is empty; nothing was saved")
+                    return
+
+                try:
+                    index = int(item_index) if item_index is not None else None
+                except ValueError:
+                    self._list_action_error(400, "Invalid item_index")
+                    return
+
+                # Try to parse as JSON, fall back to string -- except
+                # when the form says the value is JSON (the edit
+                # form): a typo there must not silently turn an
+                # object into a string.
+                item_format = self.request.get("item_format")
+                try:
+                    if item_format == "text":
+                        # The edit form for a string item: the text
+                        # is the item, never parsed as JSON.
+                        parsed_value = item_value
+                    else:
+                        parsed_value = json.loads(item_value)
+                except json.JSONDecodeError:
+                    if item_format == "json":
+                        self._list_action_error(
+                            400, "The item is not valid JSON; nothing was saved"
+                        )
+                        return
+                    parsed_value = item_value
+
+                # Get the list property and update. No separate
+                # length pre-check: under v1, __setitem__ already
+                # raises IndexError on an out-of-range index at no
+                # extra query cost. Under v2 (Phase 11:
+                # thoughts/plans/2026-08-20-v2-positional-access-
+                # cost.md), items_with_handles() below IS that
+                # bounds check -- it's the same one read
+                # __setitem__'s forced reload used to cost, just
+                # surfaced here so this branch can also resolve a
+                # handle to write through instead of an
+                # unconditional overwrite.
+                if myself and hasattr(myself, "property_lists"):
+                    list_prop = getattr(myself.property_lists, prop_name)
+                    try:
+                        if list_prop.storage_format() == 2:
+                            handle, problem = self._list_target(list_prop, index)
+                            if problem == "changed":
+                                self._list_action_error(
+                                    409,
+                                    "The item changed or was removed since "
+                                    "the page was loaded; nothing was saved",
+                                )
+                                return
+                            if handle is None:
+                                self._list_action_error(
+                                    400, f"Index {index} out of range"
+                                )
+                                return
+                            parsed_value = self._item_hook(
+                                myself,
+                                prop_name,
+                                parsed_value,
+                                self._target_position or 0,
+                            )
+                            if parsed_value is None:
+                                self._list_action_error(
+                                    400,
+                                    "The item was refused by the application; nothing was saved",
+                                )
+                                return
+                            old_fields = handle_old_item_fields(list_prop, handle)
+                            if not list_prop.update_by_handle(handle, parsed_value):
+                                self._list_action_error(
+                                    503, "List item concurrently modified"
+                                )
+                                self.response.headers["Retry-After"] = "1"
+                                return
+                            # The resolved position, rank-addressed
+                            # too: a duplicated old value needs it.
+                            update_fields: dict[str, Any] = {
+                                **old_fields,
+                                "index": self._target_position,
+                                "length": self._target_length,
+                            }
+                        elif index is None:
+                            self._list_action_error(400, "Missing item_index parameter")
+                            return
+                        else:
+                            if self._v1_item_changed(list_prop, index):
+                                self._list_action_error(
+                                    409,
+                                    "The item changed or was removed since "
+                                    "the page was loaded; nothing was saved",
+                                )
+                                return
+                            parsed_value = self._item_hook(
+                                myself, prop_name, parsed_value, index
+                            )
+                            if parsed_value is None:
+                                self._list_action_error(
+                                    400,
+                                    "The item was refused by the application; nothing was saved",
+                                )
+                                return
+                            list_prop[index] = parsed_value
+                            update_fields = {
+                                "index": index,
+                                "length": list_length_hint(list_prop),
+                            }
+                        register_list_diff(
+                            myself,
+                            self.config,
+                            prop_name,
+                            "update",
+                            item=parsed_value,
+                            **update_fields,
+                        )
+                    except ListItemSpanError:
+                        raise
+                    except IndexError:
+                        self._list_action_error(400, f"Index {index} out of range")
+                        return
+                else:
+                    self._list_action_error(500, "List properties not supported")
+                    return
+
+            elif action == "delete":
+                # Delete item
+                item_index = self.request.get("item_index") or None
+
+                if item_index is None and not self.request.get("item_rank"):
+                    self._list_action_error(400, "Missing item_index parameter")
+                    return
+
+                try:
+                    index = int(item_index) if item_index is not None else None
+                except ValueError:
+                    self._list_action_error(400, "Invalid item_index")
+                    return
+
+                # Get the list property and delete -- see the
+                # "update" branch above for the v1/v2 split
+                # rationale.
+                if myself and hasattr(myself, "property_lists"):
+                    list_prop = getattr(myself.property_lists, prop_name)
+                    try:
+                        if list_prop.storage_format() == 2:
+                            handle, problem = self._list_target(list_prop, index)
+                            if problem == "changed":
+                                self._list_action_error(
+                                    409,
+                                    "The item changed or was removed since "
+                                    "the page was loaded; nothing was deleted",
+                                )
+                                return
+                            if handle is None:
+                                self._list_action_error(
+                                    400, f"Index {index} out of range"
+                                )
+                                return
+                            target = handle
+                            if not self._delete_hook(
+                                myself,
+                                prop_name,
+                                lambda: self._target_value(list_prop, target),
+                                self._target_position or 0,
+                            ):
+                                self._list_action_error(
+                                    403,
+                                    "The application refused the delete; "
+                                    "nothing was deleted",
+                                )
+                                return
+                            old_fields = handle_old_item_fields(list_prop, handle)
+                            if not list_prop.delete_by_handle(handle):
+                                self._list_action_error(
+                                    503, "List item concurrently modified"
+                                )
+                                self.response.headers["Retry-After"] = "1"
+                                return
+                            # By the resolved position, with the
+                            # item when it was read (the receiver
+                            # tells duplicates apart by index).
+                            delete_op = "delete"
+                            delete_fields: dict[str, Any] = {
+                                "index": self._target_position,
+                                "length": self._target_length - 1,
+                            }
+                            if "old_item" in old_fields:
+                                delete_fields["old_item"] = old_fields["old_item"]
+                            elif self.request.get("item_rank"):
+                                # A spanned item addressed by rank: its
+                                # value was not read and its position
+                                # may have moved; a reference (the
+                                # replica rebuilds).
+                                delete_fields["spanned_bytes"] = old_fields[
+                                    "spanned_bytes"
+                                ]
+                        elif index is None:
+                            self._list_action_error(400, "Missing item_index parameter")
+                            return
+                        else:
+                            if self._v1_item_changed(list_prop, index):
+                                self._list_action_error(
+                                    409,
+                                    "The item changed or was removed since "
+                                    "the page was loaded; nothing was deleted",
+                                )
+                                return
+                            v1_index = index
+                            if not self._delete_hook(
+                                myself,
+                                prop_name,
+                                lambda: list_prop[v1_index],
+                                index,
+                            ):
+                                self._list_action_error(
+                                    403,
+                                    "The application refused the delete; "
+                                    "nothing was deleted",
+                                )
+                                return
+                            del list_prop[index]
+                            delete_op = "delete"
+                            delete_fields = {
+                                "index": index,
+                                "length": list_length_hint(list_prop),
+                            }
+                        register_list_diff(
+                            myself,
+                            self.config,
+                            prop_name,
+                            delete_op,
+                            **delete_fields,
+                        )
+                    except ListItemSpanError:
+                        raise
+                    except IndexError:
+                        self._list_action_error(400, f"Index {index} out of range")
+                        return
+                else:
+                    self._list_action_error(500, "List properties not supported")
+                    return
+
+            else:
+                self._list_action_error(400, f"Unknown action: {action}")
+                return
+
+            # Redirect back to the property page
+            self.response.set_status(302, "Found")
+            self.response.set_redirect(self._list_back)
+            return
+
+        except _HookDenied:
+            self._list_action_error(403, "Not allowed")
+            return
+        except ListItemTooLargeError as e:
+            logger.warning(f"List item refused for '{prop_name}': {e}")
+            self._list_action_error(413, str(e))
+            return
+        except ListItemNewerFormatError as e:
+            logger.warning(f"List '{prop_name}': {e}")
+            self._list_action_error(
+                409, "This list holds data a later library version stored"
+            )
+            return
+        except ListItemSpanError as e:
+            logger.error(f"List '{prop_name}' has a broken span: {e}")
+            self._list_action_error(409, str(e))
+            return
+        except ListMetadataContentionError as e:
+            logger.warning(f"List metadata contended for '{prop_name}': {e}")
+            self._list_action_error(503, "List metadata contended -- retry")
+            self.response.headers["Retry-After"] = "1"
+            return
+        except DbError:
+            raise
+        except Exception as e:
+            logger.error(f"Error in list item management: {e}")
+            self._list_action_error(500, "Error processing list item")
+            return
+
     def post(self, actor_id: str, path: str) -> None:
         """Handle POST requests for web UI property operations."""
         myself = self.require_authenticated_actor(actor_id, "www", "POST", path)
@@ -1265,6 +1716,7 @@ class WwwHandler(base_handler.BaseHandler):
                 prop_name = path_parts[1]
                 action = self.request.get("action")
 
+                self._list_back = self._www_path(actor_id, f"/properties/{prop_name}")
                 if action == "update":
                     # Update list metadata
                     description = self.request.get("description")
@@ -1278,6 +1730,32 @@ class WwwHandler(base_handler.BaseHandler):
                     ):
                         try:
                             list_prop = getattr(myself.property_lists, prop_name)
+                            fields = {
+                                k: v
+                                for k, v in (
+                                    ("description", description),
+                                    ("explanation", explanation),
+                                )
+                                if v is not None
+                            }
+                            actor_interface = (
+                                self._get_actor_interface(myself)
+                                if self.hooks
+                                else None
+                            )
+                            if actor_interface:
+                                answer = hooked_metadata(
+                                    self.hooks, actor_interface, prop_name, fields
+                                )
+                                if answer is None:
+                                    self._list_action_error(
+                                        400,
+                                        "The application refused the change; "
+                                        "nothing was saved",
+                                    )
+                                    return
+                                description = answer.get("description")
+                                explanation = answer.get("explanation")
 
                             if description is not None:
                                 list_prop.set_description(description)
@@ -1320,361 +1798,8 @@ class WwwHandler(base_handler.BaseHandler):
         if "properties/" in path and "/items" in path:
             path_parts = path.split("/")
             if len(path_parts) >= 3 and path_parts[2] == "items":
-                prop_name = path_parts[1]
-                action = self.request.get("action")
-                self._list_back = self._www_path(actor_id, f"/properties/{prop_name}")
-
-                if not action:
-                    self._list_action_error(400, "Missing action parameter")
-                    return
-
-                try:
-                    read_only = action in (
-                        "add",
-                        "update",
-                        "delete",
-                    ) and self._list_is_read_only(myself, prop_name)
-                except DbError:
-                    raise
-                except (
-                    Exception
-                ) as e:  # folds DbError: re-raised above; a hook bug answers 500
-                    logger.error(f"Read-only check failed for '{prop_name}': {e}")
-                    self._list_action_error(500, "Error processing list item")
-                    return
-                if read_only:
-                    self._list_action_error(403, f"List '{prop_name}' is read-only")
-                    return
-
-                try:
-                    if action == "add":
-                        # Add new item to list
-                        # A textarea posts line breaks as CRLF; the web UI
-                        # stores them as LF, for add and update alike.
-                        item_value = self.request.get("item_value").replace(
-                            "\r\n", "\n"
-                        )
-                        logger.debug(
-                            f"List item add request - prop_name: {prop_name}, item_value: {item_value}"
-                        )
-
-                        if not item_value or not item_value.strip():
-                            self._list_action_error(
-                                400, "The item is empty; nothing was added"
-                            )
-                            return
-
-                        # Try to parse as JSON, fall back to string
-                        try:
-                            parsed_value = json.loads(item_value)
-                            logger.debug(f"Parsed item_value as JSON: {parsed_value}")
-                        except json.JSONDecodeError:
-                            parsed_value = item_value
-                            logger.debug(f"Using item_value as string: {parsed_value}")
-
-                        # Get the list property and append. No length
-                        # logging here: under v2 len() is a whole-list
-                        # range query, and Python evaluates an f-string's
-                        # interpolation before logger.debug() checks the
-                        # level, so those calls ran in production with
-                        # DEBUG off -- three whole-list reads for what
-                        # should be one point write.
-                        if myself and hasattr(myself, "property_lists"):
-                            logger.debug(f"Getting list property: {prop_name}")
-                            list_prop = getattr(myself.property_lists, prop_name)
-                            list_prop.append(parsed_value)
-                            # 4.0: web-UI edits notify subscribers.
-                            length = list_length_hint(list_prop)
-                            register_list_diff(
-                                myself,
-                                self.config,
-                                prop_name,
-                                "append",
-                                item=parsed_value,
-                                index=max(length - 1, 0),
-                                length=length,
-                            )
-                        else:
-                            logger.error("List properties not supported")
-                            self._list_action_error(
-                                500, "List properties not supported"
-                            )
-                            return
-
-                    elif action == "update":
-                        # Update existing item
-                        item_index = self.request.get("item_index") or None
-                        # A textarea posts line breaks as CRLF; the web UI
-                        # stores them as LF, for add and update alike.
-                        item_value = self.request.get("item_value").replace(
-                            "\r\n", "\n"
-                        )
-
-                        # An empty value is refused like add's: an empty form
-                        # field must not silently blank the item.
-                        has_rank = bool(self.request.get("item_rank"))
-                        if item_index is None and not has_rank:
-                            self._list_action_error(
-                                400, "Missing item_index or item_rank parameter"
-                            )
-                            return
-                        if not (item_value and item_value.strip()):
-                            self._list_action_error(
-                                400, "The item is empty; nothing was saved"
-                            )
-                            return
-
-                        try:
-                            index = int(item_index) if item_index is not None else None
-                        except ValueError:
-                            self._list_action_error(400, "Invalid item_index")
-                            return
-
-                        # Try to parse as JSON, fall back to string -- except
-                        # when the form says the value is JSON (the edit
-                        # form): a typo there must not silently turn an
-                        # object into a string.
-                        item_format = self.request.get("item_format")
-                        try:
-                            if item_format == "text":
-                                # The edit form for a string item: the text
-                                # is the item, never parsed as JSON.
-                                parsed_value = item_value
-                            else:
-                                parsed_value = json.loads(item_value)
-                        except json.JSONDecodeError:
-                            if item_format == "json":
-                                self._list_action_error(
-                                    400, "The item is not valid JSON; nothing was saved"
-                                )
-                                return
-                            parsed_value = item_value
-
-                        # Get the list property and update. No separate
-                        # length pre-check: under v1, __setitem__ already
-                        # raises IndexError on an out-of-range index at no
-                        # extra query cost. Under v2 (Phase 11:
-                        # thoughts/plans/2026-08-20-v2-positional-access-
-                        # cost.md), items_with_handles() below IS that
-                        # bounds check -- it's the same one read
-                        # __setitem__'s forced reload used to cost, just
-                        # surfaced here so this branch can also resolve a
-                        # handle to write through instead of an
-                        # unconditional overwrite.
-                        if myself and hasattr(myself, "property_lists"):
-                            list_prop = getattr(myself.property_lists, prop_name)
-                            try:
-                                if list_prop.storage_format() == 2:
-                                    handle, problem = self._list_target(
-                                        list_prop, index
-                                    )
-                                    if problem == "changed":
-                                        self._list_action_error(
-                                            409,
-                                            "The item changed or was removed since "
-                                            "the page was loaded; nothing was saved",
-                                        )
-                                        return
-                                    if handle is None:
-                                        self._list_action_error(
-                                            400, f"Index {index} out of range"
-                                        )
-                                        return
-                                    old_fields = handle_old_item_fields(
-                                        list_prop, handle
-                                    )
-                                    if not list_prop.update_by_handle(
-                                        handle, parsed_value
-                                    ):
-                                        self._list_action_error(
-                                            503, "List item concurrently modified"
-                                        )
-                                        self.response.headers["Retry-After"] = "1"
-                                        return
-                                    # The resolved position, rank-addressed
-                                    # too: a duplicated old value needs it.
-                                    update_fields: dict[str, Any] = {
-                                        **old_fields,
-                                        "index": self._target_position,
-                                        "length": self._target_length,
-                                    }
-                                elif index is None:
-                                    self._list_action_error(
-                                        400, "Missing item_index parameter"
-                                    )
-                                    return
-                                else:
-                                    if self._v1_item_changed(list_prop, index):
-                                        self._list_action_error(
-                                            409,
-                                            "The item changed or was removed since "
-                                            "the page was loaded; nothing was saved",
-                                        )
-                                        return
-                                    list_prop[index] = parsed_value
-                                    update_fields = {
-                                        "index": index,
-                                        "length": list_length_hint(list_prop),
-                                    }
-                                register_list_diff(
-                                    myself,
-                                    self.config,
-                                    prop_name,
-                                    "update",
-                                    item=parsed_value,
-                                    **update_fields,
-                                )
-                            except ListItemSpanError:
-                                raise
-                            except IndexError:
-                                self._list_action_error(
-                                    400, f"Index {index} out of range"
-                                )
-                                return
-                        else:
-                            self._list_action_error(
-                                500, "List properties not supported"
-                            )
-                            return
-
-                    elif action == "delete":
-                        # Delete item
-                        item_index = self.request.get("item_index") or None
-
-                        if item_index is None and not self.request.get("item_rank"):
-                            self._list_action_error(400, "Missing item_index parameter")
-                            return
-
-                        try:
-                            index = int(item_index) if item_index is not None else None
-                        except ValueError:
-                            self._list_action_error(400, "Invalid item_index")
-                            return
-
-                        # Get the list property and delete -- see the
-                        # "update" branch above for the v1/v2 split
-                        # rationale.
-                        if myself and hasattr(myself, "property_lists"):
-                            list_prop = getattr(myself.property_lists, prop_name)
-                            try:
-                                if list_prop.storage_format() == 2:
-                                    handle, problem = self._list_target(
-                                        list_prop, index
-                                    )
-                                    if problem == "changed":
-                                        self._list_action_error(
-                                            409,
-                                            "The item changed or was removed since "
-                                            "the page was loaded; nothing was deleted",
-                                        )
-                                        return
-                                    if handle is None:
-                                        self._list_action_error(
-                                            400, f"Index {index} out of range"
-                                        )
-                                        return
-                                    old_fields = handle_old_item_fields(
-                                        list_prop, handle
-                                    )
-                                    if not list_prop.delete_by_handle(handle):
-                                        self._list_action_error(
-                                            503, "List item concurrently modified"
-                                        )
-                                        self.response.headers["Retry-After"] = "1"
-                                        return
-                                    # By the resolved position, with the
-                                    # item when it was read (the receiver
-                                    # tells duplicates apart by index).
-                                    delete_op = "delete"
-                                    delete_fields: dict[str, Any] = {
-                                        "index": self._target_position,
-                                        "length": self._target_length - 1,
-                                    }
-                                    if "old_item" in old_fields:
-                                        delete_fields["old_item"] = old_fields[
-                                            "old_item"
-                                        ]
-                                    elif self.request.get("item_rank"):
-                                        # A spanned item addressed by rank: its
-                                        # value was not read and its position
-                                        # may have moved; a reference (the
-                                        # replica rebuilds).
-                                        delete_fields["spanned_bytes"] = old_fields[
-                                            "spanned_bytes"
-                                        ]
-                                elif index is None:
-                                    self._list_action_error(
-                                        400, "Missing item_index parameter"
-                                    )
-                                    return
-                                else:
-                                    if self._v1_item_changed(list_prop, index):
-                                        self._list_action_error(
-                                            409,
-                                            "The item changed or was removed since "
-                                            "the page was loaded; nothing was deleted",
-                                        )
-                                        return
-                                    del list_prop[index]
-                                    delete_op = "delete"
-                                    delete_fields = {
-                                        "index": index,
-                                        "length": list_length_hint(list_prop),
-                                    }
-                                register_list_diff(
-                                    myself,
-                                    self.config,
-                                    prop_name,
-                                    delete_op,
-                                    **delete_fields,
-                                )
-                            except ListItemSpanError:
-                                raise
-                            except IndexError:
-                                self._list_action_error(
-                                    400, f"Index {index} out of range"
-                                )
-                                return
-                        else:
-                            self._list_action_error(
-                                500, "List properties not supported"
-                            )
-                            return
-
-                    else:
-                        self._list_action_error(400, f"Unknown action: {action}")
-                        return
-
-                    # Redirect back to the property page
-                    self.response.set_status(302, "Found")
-                    self.response.set_redirect(self._list_back)
-                    return
-
-                except ListItemTooLargeError as e:
-                    logger.warning(f"List item refused for '{prop_name}': {e}")
-                    self._list_action_error(413, str(e))
-                    return
-                except ListItemNewerFormatError as e:
-                    logger.warning(f"List '{prop_name}': {e}")
-                    self._list_action_error(
-                        409, "This list holds data a later library version stored"
-                    )
-                    return
-                except ListItemSpanError as e:
-                    logger.error(f"List '{prop_name}' has a broken span: {e}")
-                    self._list_action_error(409, str(e))
-                    return
-                except ListMetadataContentionError as e:
-                    logger.warning(f"List metadata contended for '{prop_name}': {e}")
-                    self._list_action_error(503, "List metadata contended -- retry")
-                    self.response.headers["Retry-After"] = "1"
-                    return
-                except DbError:
-                    raise
-                except Exception as e:
-                    logger.error(f"Error in list item management: {e}")
-                    self._list_action_error(500, "Error processing list item")
-                    return
+                self._post_list_items(myself, actor_id, path_parts[1])
+                return
 
         # Initialize variables to avoid unbound issues
         property_name: str | None = None

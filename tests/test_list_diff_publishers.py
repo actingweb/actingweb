@@ -372,7 +372,14 @@ class TestBulk:
         lst = myself.property_lists.notes
         lst.extend(["a"])
         hooks = mock.Mock()
-        hooks.execute_property_hooks.return_value = None
+        # The whole-list ``post`` hook after the batch refuses; each entry's
+        # ``put`` hook (4.0.0, in the validation pass) passes, so the batch
+        # lands first.
+        hooks.execute_property_hooks.side_effect = (
+            lambda name, operation, actor, value, path, context=None: (
+                None if operation == "post" else value
+            )
+        )
         webobj = AWWebObj(body=json.dumps({"notes": {"items": [{"index": 1, "v": 1}]}}))
         handler = PropertiesHandler(webobj, config, hooks=hooks)
         with (

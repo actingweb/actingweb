@@ -775,3 +775,147 @@ class TestAdvisoryTouchBackendFaultDoesNotFailTheHandler:
         assert {"n": "updated"} in final
         assert {"n": "appended"} in final
         assert {"n": 1} not in final
+
+
+def _post_bulk_hooked(myself, config, key, items, hook):
+    """``_post_bulk`` with a property hook registered for ``key``."""
+    from actingweb.interface.hooks import HookRegistry
+
+    hooks = HookRegistry()
+    hooks.register_property_hook(key, hook)
+    body = json.dumps({key: {"items": items}})
+    webobj = AWWebObj(params={}, body=body)
+    handler = PropertiesHandler(webobj, config, hooks=hooks)
+    auth_result = mock.Mock()
+    auth_result.success = True
+    auth_result.actor = myself
+    auth_result.auth_obj = mock.Mock()
+    auth_result.authorize = mock.Mock(return_value=True)
+    with (
+        mock.patch.object(handler, "authenticate_actor", return_value=auth_result),
+        mock.patch.object(handler, "_check_property_permission", return_value=True),
+        mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
+    ):
+        handler.post(myself.id, "")
+    return webobj
+
+
+class TestBulkEntriesAskTheHook:
+    """4.0.0, list-hooks plan Phase 2: each entry's hook runs in the
+    validation pass, before anything of the batch is written."""
+
+    @pytest.mark.parametrize("fmt", ["v1", "v2"])
+    def test_each_entry_runs_its_hook_before_any_write(self, myself, config, fmt):
+        if fmt == "v1":
+            # A genuine v1 list, written directly (the API creates v2).
+            db = get_property(config)
+            for i in range(3):
+                db.set(
+                    actor_id=myself.id,
+                    name=f"list:hooked_bulk-{i}",
+                    value=json.dumps({"n": i}),
+                )
+            db.set(
+                actor_id=myself.id,
+                name="list:hooked_bulk-meta",
+                value=json.dumps(
+                    {
+                        "format": 1,
+                        "length": 3,
+                        "created_at": "2026-01-01T00:00:00",
+                        "updated_at": "2026-01-01T00:00:00",
+                        "item_type": "json",
+                        "chunk_size": 1,
+                        "version": "1.0",
+                        "description": "",
+                        "explanation": "",
+                    }
+                ),
+            )
+        lst = myself.property_lists.hooked_bulk
+        if fmt == "v2":
+            for i in range(3):
+                lst.append({"n": i})
+        assert lst.storage_format() == (1 if fmt == "v1" else 2)
+        seen: list[tuple[str, list[str], object]] = []
+
+        def hook(actor, operation, value, path):
+            seen.append((operation, list(path), value))
+            if operation == "put":
+                return {**value, "hooked": True}
+            return value
+
+        webobj = _post_bulk_hooked(
+            myself,
+            config,
+            "hooked_bulk",
+            [{"index": 0, "n": "u0"}, {"index": 3, "n": "new"}, {"index": 2}],
+            hook,
+        )
+        assert webobj.response.status_code in (200, 201), webobj.response.status_message
+        entry_hooks = [(op, p) for op, p, _ in seen if op in ("put", "delete")]
+        assert entry_hooks[:3] == [
+            ("put", ["hooked_bulk", "0"]),
+            ("put", ["hooked_bulk", "3"]),
+            ("delete", ["hooked_bulk", "2"]),
+        ]
+        assert ("delete", ["hooked_bulk", "2"], {"n": 2}) in seen
+        assert lst.to_list() == [
+            {"n": "u0", "hooked": True},
+            {"n": 1},
+            {"n": "new", "hooked": True},
+        ]
+
+    @pytest.mark.parametrize("refused", ["put", "delete"])
+    def test_one_refused_entry_applies_nothing(self, myself, config, refused):
+        lst = myself.property_lists.refused_bulk
+        for i in range(3):
+            lst.append({"n": i})
+
+        def hook(actor, operation, value, path):
+            if operation == refused and path[1:] == ["2"]:
+                return None
+            return value
+
+        items = (
+            [{"index": 0, "n": "u0"}, {"index": 2, "n": "u2"}]
+            if refused == "put"
+            else [{"index": 0, "n": "u0"}, {"index": 2}]
+        )
+        with mock.patch("actingweb.handlers.properties.register_list_diff") as diff:
+            webobj = _post_bulk_hooked(myself, config, "refused_bulk", items, hook)
+        assert webobj.response.status_code == 403
+        assert lst.to_list() == [{"n": 0}, {"n": 1}, {"n": 2}]
+        diff.assert_not_called()
+
+    def test_a_hooked_v1_batch_may_create_and_delete_an_index(self, myself, config):
+        """Review finding: an index the batch creates and then deletes nets
+        to nothing on v1 with a hook registered, as it does without one."""
+        db = get_property(config)
+        db.set(actor_id=myself.id, name="list:netted-0", value=json.dumps({"n": 0}))
+        db.set(
+            actor_id=myself.id,
+            name="list:netted-meta",
+            value=json.dumps(
+                {
+                    "format": 1,
+                    "length": 1,
+                    "created_at": "2026-01-01T00:00:00",
+                    "updated_at": "2026-01-01T00:00:00",
+                    "item_type": "json",
+                    "chunk_size": 1,
+                    "version": "1.0",
+                    "description": "",
+                    "explanation": "",
+                }
+            ),
+        )
+        webobj = _post_bulk_hooked(
+            myself,
+            config,
+            "netted",
+            [{"index": 1, "n": "new"}, {"index": 1}],
+            lambda actor, operation, value, path: value,
+        )
+        assert webobj.response.status_code in (200, 201), webobj.response.status_message
+        assert myself.property_lists.netted.to_list() == [{"n": 0}]

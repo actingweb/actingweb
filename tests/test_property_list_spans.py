@@ -1079,3 +1079,49 @@ class TestNoThreshold:
 def test_handle_defaults_are_plain() -> None:
     handle = ListItemHandle(rank="a0", raw_value='"x"')
     assert handle.spanned is False and handle.bytes is None
+
+
+class TestHookedDelete:
+    def test_a_hooked_delete_reads_one_body(
+        self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
+    ) -> None:
+        """4.0.0, list-hooks plan Phase 2 (AC-38): the ``delete`` hook is given
+        the deleted item, and only that item's body is read."""
+        from actingweb.handlers.properties import delete_list_item
+
+        lst = _lst(config)
+        for tag in ("a", "b", "c"):
+            lst.append(big(tag))
+        calls.clear()
+        seen: list[Any] = []
+
+        def approve(item: Any) -> bool:
+            seen.append(item)
+            return True
+
+        fields = delete_list_item(lst, 1, approve)
+        assert fields is not None and fields["index"] == 1
+        assert seen == [big("b")]
+        assert len(aux_reads(calls)) == 1, aux_reads(calls)
+        assert [i["id"] for i in lst.to_list()] == ["a", "c"]
+
+    def test_a_hooked_delete_of_an_item_gone_since_the_snapshot_is_contended(
+        self, config: Config, store: dict[Any, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review finding: deleted by another writer between the heads read
+        and the body read: a retryable contention, never a 500."""
+        from actingweb.handlers.properties import (
+            _ConcurrentlyModified,
+            delete_list_item,
+        )
+
+        lst = _lst(config)
+        lst.append(big("a"))
+
+        def gone(handle: Any) -> Any:
+            raise IndexError("no item at that rank any more")
+
+        monkeypatch.setattr(lst, "item_at", gone)
+        with pytest.raises(_ConcurrentlyModified):
+            delete_list_item(lst, 0, lambda item: True)
+        assert len(lst.to_list()) == 1

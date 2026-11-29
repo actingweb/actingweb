@@ -268,3 +268,60 @@ class TestNeed:
 
     def test_a_marker_other_than_1_with_need_reads_as_a_user_item(self) -> None:
         assert parse(json.dumps({"__aw_env": 2, "need": ["x"]})) is None
+
+
+# One spanned item's rows exactly as 4.0.0rc4 stores them (its
+# ``property_list_span.py``, ``list_core.py`` and ``property_list.py`` are
+# byte-identical to this tree's before the list-hooks plan; generated once
+# with threshold 2,000, then pasted with its generation fixed).
+_RC4_GEN = "1795966804451-bc7a59188366e0af"
+_RC4_ITEM = {"id": "d1", "body": "b" * 5000}
+_RC4_TEXT = json.dumps(_RC4_ITEM)
+
+
+def _rc4_rows() -> dict[tuple[str, str], str]:
+    actor, aux = "rc4-actor", "rc4-actor$aux"
+    rows = {
+        (actor, "list:docs-meta"): (
+            '{"format": 2, "created_at": "2026-11-29T16:40:04.450989", '
+            '"updated_at": "2026-11-29T16:40:04.451074", "item_type": "json", '
+            '"chunk_size": 1, "version": "1.0", "count_hint": 1, '
+            '"description": "", "explanation": "", "format_ever_changed": false}'
+        ),
+        (actor, "list:docs-#a0"): (
+            '{"__aw_env": 1, "span": {"gen": "' + _RC4_GEN + '", "parts": 3, '
+            '"bytes": 5024, "sha256": '
+            '"6fc95dc90f46c4b6f9dad040e0de1c1f7ef977a55e409a9b0213c0bdf1e1f537"}}'
+        ),
+    }
+    for i in range(3):
+        rows[(aux, f"list:docs-$span-{_RC4_GEN}-p{i:04d}")] = _RC4_TEXT[
+            i * 2000 : (i + 1) * 2000
+        ]
+    return rows
+
+
+def test_an_rc4_span_reads_updates_and_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin (4.0.0, list-hooks plan, AC-23): a span with no ``head`` is
+    read, updated and deleted as before."""
+    from actingweb.config import Config
+    from actingweb.property_list import ListProperty
+    from tests.test_property_list_integrity import FakePropertyDb
+
+    store: dict[Any, Any] = dict(_rc4_rows())
+    monkeypatch.setattr(
+        "actingweb.property_list.get_property", lambda config: FakePropertyDb(store)
+    )
+    config = Config(
+        database="dynamodb", list_item_span_threshold=2_000, list_item_max_bytes=20_000
+    )
+    lst = ListProperty("rc4-actor", "docs", config)
+    assert lst.to_list() == [_RC4_ITEM]
+    lst[0] = {"id": "d1", "body": "c" * 5000}
+    assert lst.to_list() == [{"id": "d1", "body": "c" * 5000}]
+    assert not any(_RC4_GEN in name for (_, name) in store)
+    del lst[0]
+    assert lst.to_list() == []
+    assert not any("$span-" in name for (_, name) in store)

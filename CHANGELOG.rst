@@ -5,6 +5,101 @@ CHANGELOG
 Unreleased
 ----------
 
+SECURITY
+~~~~~~~~
+
+- **A peer with a write grant on a list could store, change or delete items
+  the application's property hook refuses.** ``POST
+  /properties/<list>/items`` (``add``, ``update``, ``delete``), ``PUT
+  /properties/<list>/metadata``, a ``_type: list`` ``POST`` for an existing
+  list and the item entries of a bulk ``POST /properties`` wrote without
+  asking the hook, the web UI's list forms asked it only with the read-only
+  probe (``{}``), never with the item, and ``GET
+  /properties/<list>/items`` served every item without the ``get`` hook,
+  while the path forms (``PUT`` and ``DELETE /properties/<list>/<n>``,
+  ``POST`` and ``GET /properties/<list>``) asked it. A peer granted
+  ``write`` on the list, and the owner's own clients, could therefore pass a
+  hook that validates, transforms or refuses items, and delete items with
+  ``write`` alone. 3.15.x and earlier, and 4.0.0rc1 to rc4, are affected;
+  on those, grant no peer ``write`` on a list whose hook must hold, or put
+  the check in the storage layer, and upgrade. Every item and metadata
+  write, ``GET /items`` and the path-form reads now ask the hook (the web
+  UI's list and item pages still read without the ``get`` hook, and ``GET
+  .../metadata`` and the metadata in property listings without any hook):
+  an item write asks ``put`` with the item and ``[name, "<n>"]``
+  (on an append the index it will most likely land at, advisory), an item
+  delete asks ``delete`` with the stored item and ``[name, "<n>"]``, a
+  metadata change asks ``put`` with a dict of the fields sent and ``[name,
+  "metadata"]`` (the ``description`` and ``explanation`` of the dict it
+  returns are stored as text; a field it leaves out is unchanged, so a
+  hook that returns ``{}`` changes nothing), ``GET
+  /items`` asks the whole-list ``get`` with all items and ``[]``, and each
+  bulk entry asks its hook in the validation pass, before anything is
+  written. The hook's return value is what is stored, announced to
+  subscribers and checked against the item-size ceiling (413). A refused
+  ``add`` or ``update`` answers 400 ``Item rejected by hooks``, a refused
+  delete 403 (the item stays), a refused bulk entry 403 with nothing of that
+  list's batch applied, a refused metadata change 400 ``Metadata rejected
+  by hooks``, and a hook's own permission check that denies answers 403.
+  An application that
+  registers no property hook sees no change. **Behavior change:** a hook
+  registered for a list (or ``"*"``) is now also given list items (``path
+  == [name, "<n>"]``) and metadata dicts (``path == [name, "metadata"]``);
+  a hook that treats every ``put`` value as the whole list, or as an item,
+  dispatches on ``path``. **Behavior change:** a ``delete`` through
+  ``/items``, and an index-only entry of a bulk update from a peer, need
+  the ``delete`` grant, as ``DELETE /properties/<list>/<n>`` does; a peer
+  whose grant allows ``write`` but not ``delete`` gets 403. **Behavior
+  change:** clients of ``/items``, of the metadata ``PUT`` and of the bulk
+  update can get 400 or 403 where they got 201 or 204; a client that needs
+  to know what the hook stored reads it back. **Behavior change:** ``GET
+  /properties/<list>/items`` serves the whole-list ``get`` hook's answer
+  (the same number of items keeps their storage indices; a different
+  number keeps the storage index of each item equal to one it was given,
+  matched in order, and lists an item the hook made up with ``"index":
+  null``, so an index a client sends back always names the item it was
+  shown) and answers 404 for ``None`` or anything but a list.
+  **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
+  that already exists writes only the metadata the hook returned; a bare
+  ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
+  the metadata as it is. **Behavior change:** on
+  ``/items`` an ``item_index`` that is out of range, negative or not a
+  canonical non-negative integer answers 400 and calls no hook (a JSON
+  ``1.9`` or ``true`` was truncated to ``1``), and a body that is not a JSON
+  object answers 400 there and on the metadata ``PUT``. **Behavior
+  change:** in the web UI, adding, updating (by index or by rank) and
+  deleting an item, and the metadata form, ask the hook with the real item
+  or metadata after the read-only probe (``put`` with ``{}`` and
+  ``[name]``, unchanged, which still alone decides "read-only"); a refusal
+  shows "The item was refused by the application; nothing was saved"
+  (400), "The application refused the change; nothing was saved" (400) or
+  "The application refused the delete; nothing was deleted" (403) with a
+  link back. **Behavior change:** deleting the whole list from the web UI
+  gives the ``delete`` hook the list's items, where it gave ``{}``, as
+  ``DELETE /properties/<list>`` does; a list it cannot read (a newer
+  storage format, or corrupted) answers 409 and the hook is not asked. A hooked delete of one
+  spanned item reads only that item's body. An exception in a ``put`` hook
+  refuses, as before; one in a ``delete`` hook does not. See
+  ``docs/reference/hooks-reference.rst`` ("List properties: the shapes of
+  ``path`` and ``value``"), ``docs/guides/property-lists.rst`` ("What a
+  refusal answers") and ``docs/migration/v4.0.rst`` ("Hooks").
+
+ADDED
+~~~~~
+
+- **An MCP tool can carry client-specific metadata in** ``tools/list``.
+  There was no way to attach the ``_meta`` field the MCP specification
+  allows on a tool definition. ``@mcp_tool(meta={...})`` lists a copy of
+  the dict as the tool's ``_meta`` in the MCP ``tools/list`` response, and
+  nowhere else (the ``/actions`` listing does not show it). The dict is
+  copied through a JSON round trip when the tool is declared (an ``int``
+  key is listed as a string, a tuple as a list), so a later change to it,
+  or to a listing a caller received, does not reach the declared metadata.
+  ``None`` or ``{}`` lists no ``_meta``; a value that is not a dict, or a
+  dict that does not serialise to JSON (``NaN`` and ``Infinity``
+  included), raises ``TypeError`` at the decorator. See
+  ``docs/guides/mcp-applications.rst``.
+
 v4.0.0rc4: November 25, 2026
 ----------------------------
 

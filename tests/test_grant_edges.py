@@ -546,3 +546,61 @@ def test_the_owner_reads_undecodable_bytes_as_before() -> None:
     handler, result = _get_handler({"blob": b"caf\xe9"})
     _run_get(handler, result, "blob")
     assert handler.response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "route,body",
+    [
+        ("items", {"action": "add", "item_value": "x"}),
+        ("items", {"action": "update", "item_index": 0, "item_value": "x"}),
+        ("items", {"action": "delete", "item_index": 0}),
+        ("metadata", {"description": "x"}),
+    ],
+)
+def test_a_hook_permission_denial_on_items_is_403(
+    route: str, body: dict[str, Any]
+) -> None:
+    """4.0.0, list-hooks plan Phase 2 (AC-37): the hook's own permission
+    check (``PERMISSION_DENIED``) on ``/items`` or the metadata PUT answers
+    403, never the catch-all's 500; nothing is written and no diff."""
+    from actingweb.access_decision import PERMISSION_DENIED
+    from actingweb.aw_web_request import AWWebObj
+    from actingweb.handlers.properties import (
+        PropertyListItemsHandler,
+        PropertyMetadataHandler,
+    )
+
+    handle = mock.Mock(rank="a0", raw_value='"a"', spanned=False)
+    list_prop = mock.MagicMock()
+    list_prop.storage_format.return_value = 2
+    list_prop.items_with_handles.return_value = [(handle, "a")]
+    list_prop.__len__.return_value = 1
+    myself = mock.Mock()
+    myself.property_lists.exists.return_value = True
+    myself.property_lists.notes = list_prop
+    result = mock.Mock(success=True, actor=myself, auth_obj=mock.Mock())
+    handler: Any = (
+        PropertyListItemsHandler if route == "items" else PropertyMetadataHandler
+    )(AWWebObj(body=json.dumps(body)), mock.Mock())
+    handler.hooks = mock.Mock()
+    handler.hooks.execute_property_hooks.return_value = PERMISSION_DENIED
+    with (
+        mock.patch.object(handler, "authenticate_actor", return_value=result),
+        mock.patch.object(handler, "_check_property_permission", return_value=True),
+        mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
+        mock.patch("actingweb.handlers.properties.register_list_diff") as diff,
+    ):
+        if route == "items":
+            handler.post("actor1", "notes")
+        else:
+            handler.put("actor1", "notes")
+    assert handler.response.status_code == 403
+    for write in (
+        "append",
+        "append_indexed",
+        "update_by_handle",
+        "delete_by_handle",
+        "set_description",
+    ):
+        getattr(list_prop, write).assert_not_called()
+    diff.assert_not_called()

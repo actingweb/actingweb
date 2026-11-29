@@ -170,6 +170,52 @@ Properties that return ``None`` for PUT/POST operations are marked as read-only:
 - Individual property page shows value in read-only display
 - Edit form and delete button are disabled
 
+List Items: the Probe and the Real Call
+---------------------------------------
+
+On a list's page (``/<actor_id>/www/properties/<list>``) the hook is asked
+twice for a write (4.0):
+
+1. **The read-only probe.** The ``put`` hook is asked with ``{}`` and the
+   path ``[name]``. ``None`` makes the list read-only: the page shows it
+   without forms, and a write posted anyway is refused. The probe is only
+   that decision; it is not the item.
+2. **The real call.** A write the probe allowed asks the hook again with
+   what is being written: adding, updating (by index or by rank) or
+   deleting an item asks the ``put`` or ``delete`` hook with the item and
+   ``[name, "<n>"]``, and the metadata form asks the ``put`` hook with
+   ``{"description": ..., "explanation": ...}`` and ``[name, "metadata"]``.
+   The value the hook returns is what is stored.
+
+A refusal of the real call shows an error page with a link back to the
+list, and nothing changes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 12 63
+
+   * - Refused
+     - Status
+     - Message
+   * - an added or updated item
+     - 400
+     - "The item was refused by the application; nothing was saved"
+   * - the metadata form
+     - 400
+     - "The application refused the change; nothing was saved"
+   * - an item delete
+     - 403
+     - "The application refused the delete; nothing was deleted"
+
+Deleting the whole list from the web UI gives the ``delete`` hook the
+list's items (4.0; it was given ``{}``), as ``DELETE /properties/<list>``
+does; a list that cannot be read (a newer storage format, or corrupted)
+answers 409 and the hook is not asked. The list and item pages themselves
+still read without the ``get`` hook. A hook that refuses list items but should leave the page editable
+returns the probe's ``{}`` unchanged: see
+:doc:`../reference/hooks-reference` ("List properties: the shapes of
+``path`` and ``value``") for dispatching on ``path``.
+
 Template System
 ----------------
 
@@ -592,6 +638,10 @@ The web interface automatically enforces property hook security:
 1. **Hidden properties** (hooks return ``None`` for GET) are never displayed
 2. **Read-only properties** (hooks return ``None`` for PUT/POST) cannot be edited
 3. **Protected deletions** (hooks return ``None`` for DELETE) cannot be deleted
+4. **List items and metadata** are checked twice: the read-only probe
+   (``{}``, ``[name]``) decides whether the forms show, and the item or
+   metadata itself is then given to the hook, which may refuse it (see
+   "List Items: the Probe and the Real Call")
 
 Template Security
 -----------------

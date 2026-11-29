@@ -7,8 +7,30 @@ These decorators are used to mark ActingWeb hooks as MCP-exposed functionality:
 - @mcp_prompt: Expose methods as MCP prompts
 """
 
+import json
 from collections.abc import Callable
 from typing import Any
+
+
+def _copy_tool_meta(meta: Any) -> dict[str, Any] | None:
+    """Validate ``@mcp_tool(meta=...)`` and return a deep copy of it.
+
+    ``None`` and ``{}`` mean no ``_meta``. Anything else must be a dict that
+    serialises to JSON (no ``NaN``/``Infinity``); otherwise ``TypeError`` is
+    raised where the tool is declared. The JSON round trip is the copy, so the
+    application's dict and the stored one never share a nested object.
+    """
+    if meta is None:
+        return None
+    if not isinstance(meta, dict):
+        raise TypeError(f"mcp_tool(meta=...) must be a dict, not {type(meta).__name__}")
+    if not meta:
+        return None
+    try:
+        copied: dict[str, Any] = json.loads(json.dumps(meta, allow_nan=False))
+    except (TypeError, ValueError) as e:
+        raise TypeError(f"mcp_tool(meta=...) must be JSON-serialisable: {e}") from e
+    return copied
 
 
 def mcp_tool(
@@ -22,6 +44,7 @@ def mcp_tool(
     annotations: dict[str, Any] | None = None,
     visibility_predicate: Callable[[Any], bool] | None = None,
     description_predicate: Callable[[Any], str | None] | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> Callable[..., Any]:
     """
     Decorator to expose an ActingWeb action as an MCP tool.
@@ -64,6 +87,11 @@ def mcp_tool(
                     the feature only to actors who have it enabled, avoiding
                     information leakage to actors without the feature. Predicate
                     exceptions are logged and treated as None (fall back to default).
+        meta: Optional JSON-serialisable dict, listed as the tool's ``_meta`` in
+                    MCP ``tools/list`` (and nowhere else: not in ``/actions``).
+                    The dict is copied when the tool is declared. ``None`` or
+                    ``{}`` lists no ``_meta``. A non-dict, or a dict that does
+                    not serialise to JSON, raises ``TypeError`` here.
 
     Return shape:
         The canonical return value is a dict with a ``content`` list, plus an
@@ -109,6 +137,8 @@ def mcp_tool(
             }
     """
 
+    tool_meta = _copy_tool_meta(meta)
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         func._mcp_type = "tool"  # type: ignore[attr-defined]
         func._mcp_metadata = {  # type: ignore[attr-defined]
@@ -122,6 +152,7 @@ def mcp_tool(
             "annotations": annotations,
             "visibility_predicate": visibility_predicate,
             "description_predicate": description_predicate,
+            "meta": tool_meta,
         }
         return func
 

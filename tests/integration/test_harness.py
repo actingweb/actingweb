@@ -467,10 +467,16 @@ def _add_recording_hooks(aw_app: ActingWebApp) -> None:
         """Passes every value through; collects its arguments while a test
         asks (``_wire.property_hook_paths``), as a consumer's wildcard guard
         reads them."""
-        from ._wire import PROPERTY_HOOK_PATHS
+        from ._wire import PROPERTY_HOOK_PATHS, PROPERTY_REFUSE
 
         if PROPERTY_HOOK_PATHS["on"]:
             PROPERTY_HOOK_PATHS["seen"].append((operation, list(path)))
+        if (
+            len(path) > 1
+            and path[0] in PROPERTY_REFUSE["lists"]
+            and operation in ("put", "delete")
+        ):
+            return None
         return value
 
     @aw_app.method_hook("wire_ping")

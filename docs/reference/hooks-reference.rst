@@ -28,6 +28,89 @@ Signature: ``func(actor, operation: str, value: Any, path: List[str]) -> Optiona
   with the property name); a hook that reads a name from it keeps working.
 - In a bulk ``POST /properties`` every name is authorised before any hook
   runs; a hook that rejects a later name does not undo earlier ones.
+- An exception in a ``put`` or ``post`` hook refuses the write, as ``None``
+  does. An exception in a ``delete`` hook is logged and does **not** refuse
+  the delete; only ``None`` does.
+
+List properties: the shapes of ``path`` and ``value``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A hook registered for a list's name (or ``"*"``) is asked by every route
+that writes the list's items or metadata, by ``GET
+/properties/<list>/items`` and by the path-form reads (4.0). The
+exceptions: the web UI's list and item pages still read without the
+``get`` hook, and ``GET /properties/<list>/metadata`` and the description
+and explanation in property listings are read without a hook. Before 4.0
+``POST /properties/<list>/items``, ``GET /properties/<list>/items``, the
+metadata ``PUT`` and the bulk entries wrote or read without it, and the web
+UI's list forms asked only the read-only probe, never with the item. Tell the
+calls apart by ``path``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 30 44
+
+   * - ``path``
+     - ``value``
+     - Asked by
+   * - ``[name, "<n>"]`` (``put``, ``delete``)
+     - one item: the value sent (``put``) or the stored item (``delete``)
+     - the item routes: ``PUT``/``DELETE /properties/<list>/<n>``, ``POST
+       /properties/<list>``, ``PUT ?index=n``, the ``/items`` actions, each
+       bulk entry, the web UI's add, update and delete
+   * - ``[name, "metadata"]`` (``put``)
+     - a dict of the fields sent, ``{"description": ..., "explanation":
+       ...}`` (either may be missing)
+     - ``PUT /properties/<list>/metadata``, a ``_type: list`` ``POST`` for a
+       list that exists, the web UI's metadata form
+   * - ``["<n>"]`` (``get``)
+     - one item
+     - ``GET /properties/<list>/<n>`` and ``GET /properties/<list>?index=n``
+   * - ``[]`` (``get``)
+     - all items, as a list; or one item at a time, in ``GET
+       /properties?format=full``
+     - ``GET /properties/<list>``, ``GET /properties/<list>/items``, the
+       properties root with ``format=full``
+   * - ``[name]``
+     - the whole list (``post`` after a bulk update, ``delete`` of the
+       whole list), or ``{}`` for the web UI's read-only probe (``put``)
+     - the bulk update, the whole-list delete, the web UI
+
+``"<n>"`` is the item's index as a string. On an append it is the index
+the item will most likely land at, read before the write: two appends at
+the same time can be given the same one, so do not key anything on it.
+The value a ``put`` hook returns is what is stored and announced; for
+metadata, the ``description`` and ``explanation`` of the returned dict are
+stored as text, a field left out is not changed, and anything but a dict
+refuses. On ``GET /properties/<list>/items`` the hook's answer is what is
+served (``None`` or anything but a list is a 404): the same number of
+items keeps their storage indices; a different number keeps the storage
+index of each item equal to one the hook was given (matched in order), and
+an item the hook made up is listed with ``"index": null``.
+
+The web UI decides whether a list is read-only by asking the ``put`` hook
+with ``{}`` and ``[name]`` (the probe) before it writes; ``None`` there
+makes the page read-only. A form that passes the probe then asks the hook
+again with the real item and ``[name, "<n>"]``, or the metadata dict and
+``[name, "metadata"]``, and a refusal of that call refuses the write.
+
+A hook that treats every ``put`` value as the whole list, or every value
+as an item, sees items, metadata dicts and the probe since 4.0. Dispatch on
+``path``:
+
+.. code-block:: python
+
+    @app.property_hook("notes")
+    def notes(actor, operation, value, path):
+        if operation != "put" or len(path) < 2:
+            return value                 # the whole list, or the web UI's probe ({})
+        if path[1] == "metadata":
+            return value                 # {"description": ..., "explanation": ...}
+        return check_item(value)         # path[1] is the item's index as a string
+
+A ``"*"`` hook is given the same paths, so for a ``put`` or ``delete`` of
+an item, and for metadata, ``path[0]`` names the list. On a read of one
+item ``path[0]`` is the index, and a read of all items passes ``[]``.
 
 Example:
 
@@ -1073,5 +1156,8 @@ Path Semantics (Properties)
 ===========================
 
 - ``path`` conveys nested segments. Example: GET ``/properties/settings/theme`` → ``path=["settings", "theme"]``
+- For a list property, ``path`` names an item (``[name, "<n>"]``) or the
+  list's metadata (``[name, "metadata"]``); see "List properties: the
+  shapes of ``path`` and ``value``" above
 - Use path to enforce fine-grained access or type normalization
 

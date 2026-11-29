@@ -459,7 +459,7 @@ class TestMCPToolPermissions:
                     "title",
                     "outputSchema",
                     "annotations",
-                    "meta",
+                    "_meta",
                 }
                 for field in tool.keys():
                     assert field in valid_fields, (

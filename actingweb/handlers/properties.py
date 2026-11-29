@@ -10,7 +10,7 @@ from typing import Any
 from actingweb.actor import previous_kw
 from actingweb.db import get_property_list
 from actingweb.handlers import base_handler
-from actingweb.list_core import ListNameTakenError
+from actingweb.list_core import UNRESOLVED, ListNameTakenError
 from actingweb.property_list import (
     ListCorruptionError,
     ListItemNewerFormatError,
@@ -397,12 +397,31 @@ def delete_list_item(
     """
     fields: dict[str, Any] = {"index": index}
     if list_prop.storage_format() == 2:
-        pairs = list_prop.items_with_handles(resolve=approve is not None)
+        # Heads without bodies: a hooked delete reads the body of the item
+        # it deletes only (4.0; every spanned item's body was read).
+        pairs = list_prop.items_with_handles(resolve=False)
         if index < 0 or index >= len(pairs):
             return None
-        handle = pairs[index][0]
-        if approve is not None and not approve(pairs[index][1]):
-            raise _DeleteRefused()
+        handle, item = pairs[index]
+        if approve is not None:
+            if item is UNRESOLVED:
+                try:
+                    fresh, item = list_prop.item_at(handle)
+                except ListItemSpanError:
+                    raise
+                except IndexError as e:
+                    # Deleted by another writer since the snapshot.
+                    raise _ConcurrentlyModified(
+                        f"list '{list_prop.name}' item at index {index} was "
+                        f"concurrently modified"
+                    ) from e
+                if fresh.raw_value != handle.raw_value:
+                    raise _ConcurrentlyModified(
+                        f"list '{list_prop.name}' item at index {index} was "
+                        f"concurrently modified"
+                    )
+            if not approve(item):
+                raise _DeleteRefused()
         old_fields = handle_old_item_fields(list_prop, handle)
         if "old_item" in old_fields:
             fields["old_item"] = old_fields["old_item"]
@@ -423,6 +442,139 @@ def delete_list_item(
         return None
     fields["length"] = list_length_hint(list_prop)
     return fields
+
+
+def _hook_answer(result: Any) -> Any:
+    """A hook's answer with a permission denial raised as ``_HookDenied``."""
+    if result is PERMISSION_DENIED:
+        raise _HookDenied()
+    return result
+
+
+def hooked_item(
+    hooks: Any,
+    actor_interface: Any,
+    name: str,
+    value: Any,
+    position: int,
+    auth_context: dict[str, Any] | None = None,
+) -> Any:
+    """The ``put`` hook for one list item, as every route that writes an
+    item asks it (4.0): the value to store, or None when the application
+    refused it (a ``None`` or a raise). The path is ``[name, str(position)]``;
+    on an add the position is advisory (two adds at once can see the same
+    one). A permission denial raises ``_HookDenied``."""
+    return _hook_answer(
+        hooks.execute_property_hooks(
+            name, "put", actor_interface, value, [name, str(position)], auth_context
+        )
+    )
+
+
+def hooked_item_delete(
+    hooks: Any,
+    actor_interface: Any,
+    name: str,
+    item: Any,
+    position: int,
+    auth_context: dict[str, Any] | None = None,
+) -> bool:
+    """The ``delete`` hook for one list item (4.0): False when it returned
+    None. A raising hook does not refuse a delete (the hook contract). A
+    permission denial raises ``_HookDenied``."""
+    return (
+        _hook_answer(
+            hooks.execute_property_hooks(
+                name,
+                "delete",
+                actor_interface,
+                item,
+                [name, str(position)],
+                auth_context,
+            )
+        )
+        is not None
+    )
+
+
+def hooked_metadata(
+    hooks: Any,
+    actor_interface: Any,
+    name: str,
+    fields: dict[str, Any],
+    auth_context: dict[str, Any] | None = None,
+) -> dict[str, str] | None:
+    """The ``put`` hook for a list's metadata (4.0), with the fields sent
+    (``description``, ``explanation``) and the path ``[name, "metadata"]``:
+    the fields to store, as text, from the dict it returns (a field it
+    leaves out is not changed), or None when it refused (``None``, a raise
+    or anything but a dict). A permission denial raises ``_HookDenied``."""
+    answer = _hook_answer(
+        hooks.execute_property_hooks(
+            name, "put", actor_interface, dict(fields), [name, "metadata"], auth_context
+        )
+    )
+    if not isinstance(answer, dict):
+        return None
+    return {
+        key: str(answer[key]) for key in ("description", "explanation") if key in answer
+    }
+
+
+def hooked_list_read(
+    hooks: Any,
+    actor_interface: Any,
+    name: str,
+    items: list[Any],
+    auth_context: dict[str, Any] | None = None,
+) -> list[Any] | None:
+    """The whole-list ``get`` hook (path ``[]``), as the path form asks it
+    (4.0): the items to answer, or None when the hook hid the list (``None``
+    or anything but a list). A permission denial raises ``_HookDenied``."""
+    answer = _hook_answer(
+        hooks.execute_property_hooks(
+            name, "get", actor_interface, items, [], auth_context
+        )
+    )
+    return answer if isinstance(answer, list) else None
+
+
+def _storage_indices(
+    indexed: list[tuple[int, Any]], shown: list[Any]
+) -> list[tuple[int | None, Any]]:
+    """The ``/items`` entries for what a whole-list ``get`` hook answered:
+    the same number of items keeps their storage indices (a hook that
+    transforms items); a different number keeps the storage index of each
+    item equal to one it was given, in order, and ``None`` for one it made
+    up, so an index a client sends back always names the item it was shown
+    (4.0)."""
+    if len(shown) == len(indexed):
+        return [(i, item) for (i, _), item in zip(indexed, shown, strict=True)]
+    out: list[tuple[int | None, Any]] = []
+    cursor = 0
+    for item in shown:
+        position = next(
+            (k for k in range(cursor, len(indexed)) if indexed[k][1] == item), None
+        )
+        if position is None:
+            out.append((None, item))
+        else:
+            out.append((indexed[position][0], item))
+            cursor = position + 1
+    return out
+
+
+def body_index(value: Any) -> int | None:
+    """An item index sent in a JSON body: a non-negative integer, or a
+    string that is a canonical one (``item_index``); None for anything else
+    (a bool, a float, ``"1.9"``, a negative)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        return item_index(value)
+    return None
 
 
 # A bulk list update over this many changes is announced as one resync of
@@ -710,6 +862,108 @@ class PropertiesHandler(_PropertyHandlerBase):
     ) -> None:
         """Write the structured 413 response for a ListItemTooLargeError."""
         _write_list_item_too_large_response(self.response, name, error)
+
+    def _bulk_item_hook(
+        self, myself: Any, check: Any, key: str, index: int, item_data: Any
+    ) -> Any:
+        """One bulk entry's ``put`` hook, in the validation pass (4.0): the
+        value to write, or None having answered 403 (nothing of the batch
+        is applied)."""
+        if not self.hooks:
+            return item_data
+        actor_interface = self._get_actor_interface(myself)
+        if not actor_interface:
+            return item_data
+        answer = hooked_item(
+            self.hooks,
+            actor_interface,
+            key,
+            item_data,
+            index,
+            self._create_auth_context(check, "write"),
+        )
+        if answer is None and self.response:
+            self.response.set_status(403, "Bulk update rejected by hooks")
+        return answer
+
+    def _bulk_delete_allowed(
+        self,
+        myself: Any,
+        check: Any,
+        key: str,
+        index: int,
+        current: Callable[[], Any],
+    ) -> bool:
+        """An index-only bulk entry deletes: it asks for the ``delete`` grant
+        and the ``delete`` hook with the item (``current()``), in the
+        validation pass (4.0). False having answered 403."""
+        request_decision = self._decision
+        try:
+            if peer_of(check) and not self._check_property_permission(
+                getattr(myself, "id", ""), check, key, "delete"
+            ):
+                self._forbid()
+                return False
+            if not self.hooks:
+                return True
+            actor_interface = self._get_actor_interface(myself)
+            if not actor_interface:
+                return True
+            if hooked_item_delete(
+                self.hooks,
+                actor_interface,
+                key,
+                current(),
+                index,
+                self._create_auth_context(check, "delete"),
+            ):
+                return True
+        finally:
+            self._decision = request_decision
+        if self.response:
+            self.response.set_status(403, "Bulk update rejected by hooks")
+        return False
+
+    @staticmethod
+    def _v2_item(list_prop: Any, pair: tuple[Any, Any]) -> Any:
+        """A v2 item from a ``resolve=False`` read: the slot, or the spanned
+        item read through its handle."""
+        handle, item = pair
+        if item is UNRESOLVED:
+            try:
+                fresh, item = list_prop.item_at(handle)
+            except ListItemSpanError:
+                raise
+            except IndexError as e:
+                raise _ConcurrentlyModified(
+                    f"list '{list_prop.name}' item at rank {handle.rank} was "
+                    f"concurrently modified"
+                ) from e
+            if fresh.raw_value != handle.raw_value:
+                raise _ConcurrentlyModified(
+                    f"list '{list_prop.name}' item at rank {handle.rank} was "
+                    f"concurrently modified"
+                )
+        return item
+
+    def _metadata_hook_answer(
+        self, myself: Any, check: Any, name: str, fields: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """The metadata fields to store for list ``name`` after the
+        metadata hook (``fields`` as they are when no hook runs); None when
+        the hook refused them."""
+        if not self.hooks:
+            return fields
+        actor_interface = self._get_actor_interface(myself)
+        if not actor_interface:
+            return fields
+        return hooked_metadata(
+            self.hooks,
+            actor_interface,
+            name,
+            fields,
+            self._create_auth_context(check, "write"),
+        )
 
     def _post_list(self, name: str, list_prop: Any, length: int | None = None) -> Any:
         """The diff recorder for list ``name`` in this POST."""
@@ -1955,6 +2209,7 @@ class PropertiesHandler(_PropertyHandlerBase):
             if prop_type == "list":
                 # Create empty list property
                 if myself and hasattr(myself, "property_lists"):
+                    existed = bool(myself.property_lists.exists(prop_name))
                     # Create empty list by accessing it (this initializes the ListProperty)
                     list_prop = getattr(myself.property_lists, prop_name)
                     # The ListProperty is now created with metadata, but no items
@@ -1980,14 +2235,37 @@ class PropertiesHandler(_PropertyHandlerBase):
                     # Set description and explanation if provided
                     description = self.request.get("description") or ""
                     explanation = self.request.get("explanation") or ""
+                    if existed and (description or explanation):
+                        answer = self._metadata_hook_answer(
+                            myself,
+                            check,
+                            prop_name,
+                            {
+                                k: v
+                                for k, v in (
+                                    ("description", description),
+                                    ("explanation", explanation),
+                                )
+                                if v
+                            },
+                        )
+                        if answer is None:
+                            if self.response:
+                                self.response.set_status(
+                                    400, "Metadata rejected by hooks"
+                                )
+                            return
+                        description = answer.get("description", "")
+                        explanation = answer.get("explanation", "")
 
                     if description:
                         list_prop.set_description(description)
                     if explanation:
                         list_prop.set_explanation(explanation)
-                    if not description and not explanation:
+                    if not description and not explanation and not existed:
                         # Persist the metadata, or the list does not exist (4.0:
-                        # a form without a description created nothing).
+                        # a form without a description created nothing). An
+                        # existing list's metadata is left as it is.
                         list_prop.set_description("")
 
                     pair[prop_name] = "[Empty list property created]"
@@ -2214,6 +2492,7 @@ class PropertiesHandler(_PropertyHandlerBase):
             if isinstance(val, dict) and val.get("_type") == "list":
                 # This is a list property creation with metadata
                 if myself and hasattr(myself, "property_lists"):
+                    existed = bool(myself.property_lists.exists(key))
                     list_prop = getattr(myself.property_lists, key)
 
                     # The post hook first: a refused list leaves nothing
@@ -2233,6 +2512,26 @@ class PropertiesHandler(_PropertyHandlerBase):
                             if transformed is None:
                                 continue
 
+                    if existed and ("description" in val or "explanation" in val):
+                        # An existing list's metadata changes: the metadata
+                        # hook, as ``PUT .../metadata`` asks it (4.0).
+                        answer = self._metadata_hook_answer(
+                            myself,
+                            check,
+                            key,
+                            {
+                                k: val[k]
+                                for k in ("description", "explanation")
+                                if k in val
+                            },
+                        )
+                        if answer is None:
+                            if self.response:
+                                self.response.set_status(
+                                    400, "Metadata rejected by hooks"
+                                )
+                            return
+                        val = {"_type": "list", **answer}
                     # Set description and explanation if provided, or ensure metadata is persisted
                     description_set = False
                     if "description" in val:
@@ -2240,8 +2539,9 @@ class PropertiesHandler(_PropertyHandlerBase):
                         description_set = True
                     if "explanation" in val:
                         list_prop.set_explanation(val["explanation"])
-                    elif not description_set:
-                        # Ensure metadata is persisted even if no description/explanation provided
+                    elif not description_set and not existed:
+                        # Ensure metadata is persisted even if no description/explanation
+                        # provided; an existing list's metadata is left as it is.
                         list_prop.set_description("")
                     pair[key] = "[Empty list property created]"
                     self._post_list(key, list_prop).created()
@@ -2309,6 +2609,19 @@ class PropertiesHandler(_PropertyHandlerBase):
                                 index = item_spec["index"]
 
                                 if len(item_spec) == 1:  # Only "index" -- delete
+                                    if (
+                                        index < snapshot_length
+                                        and not self._bulk_delete_allowed(
+                                            myself,
+                                            check,
+                                            key,
+                                            index,
+                                            lambda index=index, lp=list_prop, hs=pairs: (
+                                                self._v2_item(lp, hs[index])
+                                            ),
+                                        )
+                                    ):
+                                        return
                                     pending_deletes_v2.append(index)
                                 else:
                                     # Same bound as the v1 branch, and
@@ -2329,11 +2642,19 @@ class PropertiesHandler(_PropertyHandlerBase):
                                     if index == projected_length:
                                         projected_length += 1
 
-                                    item_data = {
-                                        k: v
-                                        for k, v in item_spec.items()
-                                        if k != "index"
-                                    }
+                                    item_data = self._bulk_item_hook(
+                                        myself,
+                                        check,
+                                        key,
+                                        index,
+                                        {
+                                            k: v
+                                            for k, v in item_spec.items()
+                                            if k != "index"
+                                        },
+                                    )
+                                    if item_data is None:
+                                        return
                                     # Size-check during validation, before any entry
                                     # is written: a 413 must mean nothing landed.
                                     list_prop.check_item_size(item_data)
@@ -2501,6 +2822,10 @@ class PropertiesHandler(_PropertyHandlerBase):
                         # keep their pre-batch meaning per the ordering
                         # semantics documented above.
                         projected_length = len(list_prop)
+                        # The items the list holds before the batch: an
+                        # index-only entry's delete hook is given one of
+                        # these (an index the batch creates nets to nothing).
+                        pre_batch_length = projected_length
                         recorder = self._post_list(
                             key, list_prop, length=projected_length
                         )
@@ -2513,6 +2838,17 @@ class PropertiesHandler(_PropertyHandlerBase):
                             if (
                                 len(item_spec) == 1
                             ):  # Only has "index" key, means delete
+                                if (
+                                    index < pre_batch_length
+                                    and not self._bulk_delete_allowed(
+                                        myself,
+                                        check,
+                                        key,
+                                        index,
+                                        lambda index=index, lp=list_prop: lp[index],
+                                    )
+                                ):
+                                    return
                                 pending_deletes.append(index)
                             else:
                                 # Same bound as the PUT ?index=N path,
@@ -2545,9 +2881,19 @@ class PropertiesHandler(_PropertyHandlerBase):
                                     projected_length += 1
 
                                 # Update/set item - the entire item_spec except "index" is the item data
-                                item_data = {
-                                    k: v for k, v in item_spec.items() if k != "index"
-                                }
+                                item_data = self._bulk_item_hook(
+                                    myself,
+                                    check,
+                                    key,
+                                    index,
+                                    {
+                                        k: v
+                                        for k, v in item_spec.items()
+                                        if k != "index"
+                                    },
+                                )
+                                if item_data is None:
+                                    return
                                 # Size-check during validation, before any entry
                                 # is written: a 413 must mean nothing landed.
                                 list_prop.check_item_size(item_data)
@@ -2633,8 +2979,13 @@ class PropertiesHandler(_PropertyHandlerBase):
                     except ListItemTooLargeError as e:
                         self._respond_list_item_too_large(key, e)
                         return
-                    except DbError:
+                    except (DbError, _HookDenied):
                         raise
+                    except _ConcurrentlyModified as e:
+                        # An item an index-only entry names changed or went
+                        # while its delete hook was asked: nothing written.
+                        self._respond_list_metadata_contended(RuntimeError(str(e)))
+                        return
                     except Exception as e:
                         logger.error(
                             f"Error in bulk update for list property '{key}': {e}"
@@ -2962,6 +3313,10 @@ class PropertyMetadataHandler(_PropertyHandlerBase):
             if self.response:
                 self.response.set_status(400, "Invalid JSON body")
             return
+        if not isinstance(params, dict):
+            if self.response:
+                self.response.set_status(400, "The body must be a JSON object")
+            return
 
         # Validate that at least one field is provided
         if "description" not in params and "explanation" not in params:
@@ -2973,12 +3328,31 @@ class PropertyMetadataHandler(_PropertyHandlerBase):
 
         # Update metadata
         list_prop = getattr(myself.property_lists, name)
+        fields: dict[str, Any] = {
+            key: params[key] for key in ("description", "explanation") if key in params
+        }
+        stored: dict[str, str] = {key: str(value) for key, value in fields.items()}
+        if self.hooks:
+            actor_interface = self._get_actor_interface(myself)
+            if actor_interface:
+                answer = hooked_metadata(
+                    self.hooks,
+                    actor_interface,
+                    name,
+                    fields,
+                    self._create_auth_context(check, "write"),
+                )
+                if answer is None:
+                    if self.response:
+                        self.response.set_status(400, "Metadata rejected by hooks")
+                    return
+                stored = answer
 
         try:
-            if "description" in params:
-                list_prop.set_description(str(params["description"]))
-            if "explanation" in params:
-                list_prop.set_explanation(str(params["explanation"]))
+            if "description" in stored:
+                list_prop.set_description(stored["description"])
+            if "explanation" in stored:
+                list_prop.set_explanation(stored["explanation"])
         except ListMetadataContentionError as e:
             self._respond_list_metadata_contended(e)
             return
@@ -3063,6 +3437,25 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
             self._respond_list_corrupted(name, e)
             return
 
+        # The whole-list get hook, as the path form asks it (4.0). Its
+        # answer is what is served: the same number of items keeps their
+        # storage indices; a different number is indexed by position.
+        if self.hooks:
+            actor_interface = self._get_actor_interface(myself)
+            if actor_interface:
+                shown = hooked_list_read(
+                    self.hooks,
+                    actor_interface,
+                    name,
+                    [item for _, item in indexed],
+                    self._create_auth_context(check, "read"),
+                )
+                if shown is None:
+                    if self.response:
+                        self.response.set_status(404)
+                    return
+                indexed = _storage_indices(indexed, shown)
+
         if self.response:
             self.response.write(
                 json.dumps(
@@ -3079,10 +3472,16 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
     def post(self, actor_id: str, name: str):
         """Add, update, or delete items in a list property.
 
-        Expects JSON body with:
+        Expects a JSON object with:
         - action: "add", "update", or "delete"
         - item_value: The value to add or update to (for add/update)
         - item_index: The index to update or delete (for update/delete)
+
+        The property hook runs as on the path forms (4.0): ``put`` with the
+        item and ``[name, str(index)]`` for an add (the index it will
+        likely land at) or an update, its refusal a 400 with nothing
+        stored; ``delete`` with the item, its refusal a 403. A delete asks
+        for the ``delete`` grant, as ``DELETE /properties/<list>/<n>`` does.
         """
         auth_result = self.authenticate_actor(actor_id, "properties", subpath=name)
         if not auth_result.success:
@@ -3090,8 +3489,24 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
         myself = auth_result.actor
         check = auth_result.auth_obj
 
-        # Check write permission
-        if not self._check_property_permission(actor_id, check, name, "write"):
+        # Parse request body
+        try:
+            body = self.request.body
+            if isinstance(body, bytes):
+                body = body.decode("utf-8", "ignore")
+            params = json.loads(body or "{}")
+        except (TypeError, ValueError, KeyError, RecursionError):
+            if self.response:
+                self.response.set_status(400, "Invalid JSON body")
+            return
+        if not isinstance(params, dict):
+            if self.response:
+                self.response.set_status(400, "The body must be a JSON object")
+            return
+
+        action = params.get("action")
+        operation = "delete" if action == "delete" else "write"
+        if not self._check_property_permission(actor_id, check, name, operation):
             self._forbid()
             return
 
@@ -3108,38 +3523,55 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                 )
             return
 
-        # Parse request body
-        try:
-            body = self.request.body
-            if isinstance(body, bytes):
-                body = body.decode("utf-8", "ignore")
-            params = json.loads(body or "{}")
-        except (TypeError, ValueError, KeyError, RecursionError):
-            if self.response:
-                self.response.set_status(400, "Invalid JSON body")
-            return
-
-        action = params.get("action")
         if not action:
             if self.response:
                 self.response.set_status(400, "Missing 'action' parameter")
             return
 
         list_prop = getattr(myself.property_lists, name)
+        actor_interface = self._get_actor_interface(myself) if self.hooks else None
+        auth_context = (
+            self._create_auth_context(check, operation) if actor_interface else None
+        )
 
         try:
             if action == "add":
-                # Add new item
                 item_value = params.get("item_value")
                 if item_value is None:
                     if self.response:
                         self.response.set_status(400, "Missing 'item_value' parameter")
                     return
+                if actor_interface:
+                    item_value = hooked_item(
+                        self.hooks,
+                        actor_interface,
+                        name,
+                        item_value,
+                        len(list_prop),
+                        auth_context,
+                    )
+                    if item_value is None:
+                        if self.response:
+                            self.response.set_status(400, "Item rejected by hooks")
+                        return
 
-                list_prop.append(item_value)
-                # Computed once and reused below, rather than two separate
-                # len(list_prop) - 1 calls for the diff and the response.
-                new_index = len(list_prop) - 1
+                new_index = list_prop.append_indexed(item_value)
+                if new_index is None:
+                    # Stored, but its index could not be read: a resync of
+                    # the list in place of a diff without a position, as the
+                    # path form's append does.
+                    try:
+                        myself.request_resync("properties", name)
+                    except DbError as e:  # folds DbError: the item is stored; a 503 would invite a duplicate retry
+                        logger.error(
+                            f"Resync of list {name!r} after an append faulted; "
+                            f"its subscribers may be stale until the next change: {e}"
+                        )
+                    if self.response:
+                        self.response.write(json.dumps({"success": True}))
+                        self.response.headers["Content-Type"] = "application/json"
+                        self.response.set_status(201)
+                    return
 
                 register_list_diff(
                     myself,
@@ -3159,48 +3591,53 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                     self.response.set_status(201)
 
             elif action == "update":
-                # Update existing item
-                item_index = params.get("item_index")
-                item_value = params.get("item_value")
-
-                if item_index is None:
+                if params.get("item_index") is None:
                     if self.response:
                         self.response.set_status(400, "Missing 'item_index' parameter")
                     return
+                item_value = params.get("item_value")
                 if item_value is None:
                     if self.response:
                         self.response.set_status(400, "Missing 'item_value' parameter")
                     return
-
-                try:
-                    index = int(item_index)
-                except ValueError:
+                index = body_index(params.get("item_index"))
+                if index is None:
                     if self.response:
                         self.response.set_status(400, "Invalid 'item_index' value")
                     return
 
-                # Phase 11 (thoughts/plans/2026-08-20-v2-positional-access-
-                # cost.md): under v2, items_with_handles() below IS the
-                # bounds check -- the same one read __setitem__'s forced
-                # reload used to cost, just surfaced here so this branch
-                # can also resolve a handle to write through instead of an
-                # unconditional overwrite that silently clobbered a
-                # concurrent writer. Under v1, __setitem__ still raises
-                # IndexError on an out-of-range index at no extra query
-                # cost, so that branch is unchanged.
+                # The bounds first, on both formats, so a hook never sees
+                # an index that is not an item. Under v2 one handle read
+                # serves the bounds and the conditional write.
                 update_fields: dict[str, Any] = {}
                 try:
-                    if list_prop.storage_format() == 2:
-                        pairs = list_prop.items_with_handles(resolve=False)
-                        if index < 0 or index >= len(pairs):
+                    pairs = (
+                        list_prop.items_with_handles(resolve=False)
+                        if list_prop.storage_format() == 2
+                        else None
+                    )
+                    length = len(pairs) if pairs is not None else len(list_prop)
+                    if index >= length:
+                        if self.response:
+                            self.response.set_status(400, f"Index {index} out of range")
+                        return
+                    if actor_interface:
+                        item_value = hooked_item(
+                            self.hooks,
+                            actor_interface,
+                            name,
+                            item_value,
+                            index,
+                            auth_context,
+                        )
+                        if item_value is None:
                             if self.response:
-                                self.response.set_status(
-                                    400, f"Index {index} out of range"
-                                )
+                                self.response.set_status(400, "Item rejected by hooks")
                             return
+                    if pairs is not None:
                         handle = pairs[index][0]
                         update_fields = {
-                            "length": len(pairs),
+                            "length": length,
                             **handle_old_item_fields(list_prop, handle),
                         }
                         if not list_prop.update_by_handle(handle, item_value):
@@ -3242,20 +3679,32 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                     self.response.set_status(204)
 
             elif action == "delete":
-                # Delete item
-                item_index = params.get("item_index")
-
-                if item_index is None:
+                if params.get("item_index") is None:
                     if self.response:
                         self.response.set_status(400, "Missing 'item_index' parameter")
                     return
-
-                try:
-                    index = int(item_index)
-                except ValueError:
+                index = body_index(params.get("item_index"))
+                if index is None:
                     if self.response:
                         self.response.set_status(400, "Invalid 'item_index' value")
                     return
+
+                approve: Callable[[Any], bool] | None = None
+                if actor_interface:
+                    hooks = self.hooks
+                    delete_index = index
+
+                    def run_delete_hook(item: Any) -> bool:
+                        return hooked_item_delete(
+                            hooks,
+                            actor_interface,
+                            name,
+                            item,
+                            delete_index,
+                            auth_context,
+                        )
+
+                    approve = run_delete_hook
 
                 # Announced as ``delete`` by index, with the item
                 # (``old_item``) when it was read: the receiver deletes the one
@@ -3263,7 +3712,11 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                 # duplicates do not take the wrong row. The same helper serves
                 # ``DELETE /properties/<list>/<n>`` (4.0).
                 try:
-                    delete_fields = delete_list_item(list_prop, index)
+                    delete_fields = delete_list_item(list_prop, index, approve)
+                except _DeleteRefused:
+                    if self.response:
+                        self.response.set_status(403, "Delete rejected by hooks")
+                    return
                 except _ConcurrentlyModified as e:
                     self._respond_list_metadata_contended(RuntimeError(str(e)))
                     return
@@ -3291,6 +3744,10 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                     self.response.set_status(400, f"Unknown action: {action}")
                 return
 
+        except _HookDenied:
+            # The hook's own permission check: a 403 (the decorator), never
+            # the catch-all's 500.
+            raise
         except ListItemNewerFormatError as e:
             _write_list_newer_format_response(self.response, name, e)
             return

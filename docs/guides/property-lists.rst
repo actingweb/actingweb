@@ -971,40 +971,105 @@ Access is decided on the list name: a grant must allow the list itself,
 not only ``{list_name}/*``, and a peer that may not write a name gets the
 same 403 from the append whether or not the name is a list.
 
-**Three ways to address an item.** The path forms above, ``?index=N`` and
-``/items`` reach the same items; they differ in the hook they run and in
-what an index out of range answers. They are kept as they are (unifying
-them would change forms clients use):
+**Four ways to address an item.** The path forms above, ``?index=N``,
+``/items`` and the bulk update reach the same items, and since 4.0 every
+one of them asks the application's property hook (before 4.0 ``/items``,
+the metadata ``PUT`` and the bulk entries wrote without it). They differ in
+the hook's path and in what an index out of range answers. They are kept as
+they are (unifying them would change forms clients use):
 
 .. list-table::
    :header-rows: 1
-   :widths: 20 28 28 24
+   :widths: 16 22 18 24 20
 
    * - Operation
      - Path form
      - ``?index=N``
      - ``/items``
+     - Bulk ``POST /properties``
    * - Read one item
      - ``get`` hook with ``[str(n)]``; 404 out of range
      - ``get`` hook with ``[str(n)]``; 404 out of range
-     - no item read; ``GET /items`` lists all with their indices
+     - no item read; ``GET /items`` lists all with their indices, after
+       the whole-list ``get`` hook with ``[]`` (an item the hook made up
+       has ``"index": null``)
+     - not offered
    * - Replace or append
      - ``put`` hook with ``[name, str(n)]``; 404 beyond the length; an
        ``update`` or ``append`` diff
      - the same as the path form
-     - ``add`` and ``update`` actions, no hook; 400 out of range; an
-       ``append`` or ``update`` diff
+     - ``add`` and ``update`` actions: ``put`` hook with ``[name,
+       str(n)]``; 400 out of range (no hook runs); an ``append`` or
+       ``update`` diff
+     - an entry ``{"index": n, ...}``: ``put`` hook with ``[name,
+       str(n)]``; 400 beyond the length
    * - Append (``POST``)
      - ``put`` hook with ``[name, str(length)]``; 201 with ``Location``; an
        ``append`` diff
      - not offered
-     - ``add`` action, no hook, 201
+     - ``add`` action: ``put`` hook with ``[name, str(length)]``; 201
+     - an entry at the length, as above
    * - Delete one item
-     - ``delete`` hook with ``[name, str(n)]`` (its refusal is a 403); 404
-       out of range; a ``delete`` diff with ``old_item``
+     - ``delete`` hook with ``[name, str(n)]``; 404 out of range; a
+       ``delete`` diff with ``old_item``
      - not offered: ``DELETE ?index=N`` deletes the whole list
-     - ``delete`` action, no hook; 400 out of range; the same ``delete``
-       diff
+     - ``delete`` action: ``delete`` hook with ``[name, str(n)]``; 400 out
+       of range (no hook runs); the same ``delete`` diff
+     - an index-only entry ``{"index": n}``: ``delete`` hook with ``[name,
+       str(n)]``
+   * - Grant a peer needs
+     - ``read``, ``write``, or ``delete`` for a delete
+     - ``read`` or ``write``
+     - ``read`` for ``GET``; ``write`` for ``add`` and ``update``;
+       ``delete`` for ``delete`` (4.0; it was ``write``)
+     - ``write``, and ``delete`` as well for an index-only entry
+
+In every form the hook is given the item itself (the value sent, or for a
+delete the stored item) and the ``n`` it is about to address. On an append
+(``POST``, the ``add`` action, an entry at the length) ``n`` is the index
+the item will most likely land at, read before the write: two appends at
+the same time can both be given the same ``n``. The hook's return value is
+what is stored, what the item-size ceiling checks (413 when the hook
+inflates it past the limit) and what subscribers are told; a client that
+needs to know what was stored reads the item back. The bulk hooks all run
+in the validation pass, before any entry is written, and the whole-list
+``post`` hook still runs once after the batch. When the application
+registers no property hook nothing of this changes an answer.
+
+**What a refusal answers.** A hook refuses a ``put`` by returning ``None``
+or raising; it refuses a ``delete`` only by returning ``None`` (a raising
+``delete`` hook is logged and the delete goes ahead, as on every delete
+route). A hook's own permission check that denies the caller answers 403 on
+every route:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 45
+
+   * - Refused
+     - Status
+     - What stays
+   * - ``put`` of one item (path form, ``?index=N``, ``/items`` ``add``
+       or ``update``)
+     - 400 ``Item rejected by hooks``
+     - nothing stored, the item unchanged, no diff
+   * - ``delete`` of one item (path form, ``/items`` ``delete``)
+     - 403
+     - the item stays, no diff
+   * - any entry of a bulk update
+     - 403
+     - nothing of that list's batch is applied (keys of the same ``POST``
+       written before it stay)
+   * - list metadata (``PUT .../metadata``, a ``_type: list`` ``POST`` for
+       an existing list that carries a description or explanation)
+     - 400 ``Metadata rejected by hooks``
+     - description and explanation unchanged, no diff
+
+On ``/items`` an index that is out of range, negative, not a canonical
+integer (``"1.9"``, ``"01"``) or not an integer at all (``1.9``,
+``true``) answers 400 before any hook runs, and so does a body that is not
+a JSON object (on ``/items`` and on the metadata ``PUT``). Before 4.0 a
+JSON number such as ``1.9`` or a ``true`` was truncated to an index.
 
 **GET all properties (default / format=short)**::
 
@@ -1028,6 +1093,13 @@ spec -- the spec addresses items by path index, the path forms above)::
   # Returns: {"items": [{"index": 0, "item": item0}, {"index": 1, "item": item1}, ...], "count": N}
   # "index" is the STORAGE index -- the same index accepted by the
   # update/delete actions below, so the two are always consistent.
+  # 4.0: the whole-list get hook runs first, with all items and path [],
+  # as on GET /properties/{list_name}. Its answer is what is served: the
+  # same number of items keeps their storage indices; a different number
+  # keeps the storage index of each item equal to one it was given
+  # (matched in order) and gives an item the hook made up "index": null,
+  # so an index a client sends back always names the item it was shown.
+  # None (or anything but a list) is a 404.
 
   POST /{actor_id}/properties/{list_name}/items
   Content-Type: application/json
@@ -1037,6 +1109,9 @@ spec -- the spec addresses items by path index, the path forms above)::
   # "update"/"delete" on a row that changed since the request read it:
   # 503 with Retry-After, same as PUT ?index=N below -- as of 3.14 these
   # are conditional writes, not unconditional overwrites.
+  # 4.0: each action asks the property hook (see "Four ways to address an
+  # item" above). "delete" needs the delete grant, as DELETE
+  # /properties/{list_name}/{n} does. The body must be a JSON object.
 
 **Bulk update items** (an implementation extension, like ``/items`` above)::
 
@@ -1050,6 +1125,10 @@ spec -- the spec addresses items by path index, the path forms above)::
   # Every "index" is interpreted against the list as it stood BEFORE the
   # batch. Updates apply first, in the given order; deletes apply last,
   # in descending index order.
+  # 4.0: each entry's put hook (an index-only entry: its delete hook, and
+  # the delete grant) runs before anything is written, and the hook's
+  # value is what is stored. One refusal answers 403 and applies nothing
+  # of this list's batch.
 
 As of 3.14, a batch that concurrently races another writer no longer
 silently overwrites or misapplies what it finds -- **each item is
@@ -1125,6 +1204,19 @@ library the same condition raises ``ListNameTakenError``, a ``ValueError``.
   Content-Type: application/json
   {"description": "...", "explanation": "..."}
 
+The metadata ``PUT`` asks the list's ``put`` hook (4.0) with a dict of the
+fields sent and the path ``[name, "metadata"]``. The ``description`` and
+``explanation`` of the dict it returns are stored, as text; a field it
+leaves out is not changed. ``None``, a raise or anything but a dict answers
+400 ``Metadata rejected by hooks`` and changes nothing. A ``_type: list``
+``POST`` for a list that already exists, carrying a description or an
+explanation, asks the same hook with the fields it carries (from a form,
+only the fields that are not empty), with the same 400; the ``POST`` that
+creates the list does not ask it. On a list that already exists such a
+``POST`` writes only the fields the hook returned: a bare ``{"<list>":
+{"_type": "list"}}`` leaves the metadata as it is (before 4.0 it blanked
+the description), and a hook that returns ``{}`` changes nothing.
+
 **What subscribers receive.** Each list edit above, and each list form in
 the web UI, registers a list diff on the list's own subtarget (4.0; the
 HTTP responses are unchanged): ``append`` from the ``/items`` ``add``
@@ -1144,7 +1236,8 @@ fields and what a subscriber's replica does with them.
 Every item-writing path above (PUT ``?index=N``, the path forms and the
 append, the ``/items`` ``add`` and ``update`` actions, and the bulk update)
 answers 413 when an item's
-encoded size is over the configured limit. Nothing is written::
+encoded size is over the configured limit. The size checked is that of the
+value the property hook returned, when one runs. Nothing is written::
 
   {"error": "list_item_too_large", "list": "notes", "bytes": 2097154,
    "limit": 2097152, "detail": "...",

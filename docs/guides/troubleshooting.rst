@@ -206,6 +206,29 @@ Property changes not visible in Web UI
 - Hook returns `None` for GET hides the property completely.
 - Hook returns `None` for PUT/POST marks the property read-only.
 
+List edit refused, or a list became read-only, after upgrading to 4.0
+---------------------------------------------------------------------
+
+- **Symptom**: the web UI answers "The item was refused by the application;
+  nothing was saved" (400), "The application refused the change; nothing
+  was saved" (400, the metadata form) or "The application refused the
+  delete; nothing was deleted" (403); or a client of ``POST
+  /properties/<list>/items`` gets 400 ``Item rejected by hooks`` or 403
+  where it got 201 or 204, or ``PUT /properties/<list>/metadata`` answers
+  400 ``Metadata rejected by hooks``.
+- **Cause**: since 4.0 every list route that writes an item or metadata
+  asks the property hook with the
+  item (``path == [name, "<n>"]``) or the metadata dict (``path == [name,
+  "metadata"]``). A hook written for whole values (a ``"*"`` hook that
+  parses or validates every ``put`` value, a list hook that expects the
+  whole list) now refuses those calls by returning ``None`` or raising. A
+  list that shows as read-only is the probe instead: the hook returned
+  ``None`` for ``{}`` with ``[name]``.
+- **Fix**: dispatch on ``path`` (:doc:`../reference/hooks-reference`, "List
+  properties: the shapes of ``path`` and ``value``"). A 403 on an ``/items``
+  ``delete`` from a peer can also be its grant: a delete through ``/items``
+  needs the ``delete`` operation, not ``write``.
+
 Subscription Callbacks Not Delivered
 ------------------------------------
 

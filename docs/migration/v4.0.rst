@@ -694,6 +694,16 @@ The changes, one line each
     is not covered: a list stores each item as a string. A subscription
     replica deletes a key whose new value it cannot store (a peer's
     non-finite value) and logs it at ERROR.
+38. **Every list write asks the property hook** (see `Hooks`_ and `List
+    items by path, and text values`_): the ``/items`` actions and ``GET
+    /items``, the metadata ``PUT``, the bulk entries and the web UI's list
+    forms give the hook the item (``path == [name, "<n>"]``) or the
+    metadata dict (``path == [name, "metadata"]``). A hook that treats
+    every ``put`` value as the whole list dispatches on ``path``; a client
+    of ``/items`` can get 400 or 403 where it got 201 or 204, and a peer
+    needs the ``delete`` grant to delete through ``/items``. The web UI's
+    list pages, ``GET .../metadata`` and the metadata in property listings
+    still read without a hook.
 
 
 .. _v40-every-application:
@@ -962,6 +972,59 @@ Hooks
   which is logged and skipped, so its cleanup never runs for a replaced actor.
 * ``auth_method`` is written before ``actor_created`` fires; the other
   post-create fields still are not set at hook time.
+* **A list's property hook is asked by every route that writes its items
+  or metadata, by** ``GET /properties/<list>/items`` **and by the path-form
+  reads;** the web UI's list and item pages still read without the ``get``
+  hook, and ``GET /properties/<list>/metadata`` and the description and
+  explanation in property listings are read without a hook. Before 4.0 the
+  ``/items`` actions, ``GET /properties/<list>/items``, ``PUT
+  /properties/<list>/metadata`` and the entries of a bulk ``POST
+  /properties`` wrote or read without it, and the web UI's list forms
+  asked only the read-only probe, never with the item, so a hook that
+  validated, transformed or refused items held only on the path forms.
+  Now:
+
+  - an item write asks ``put`` with the item and ``[name, "<n>"]`` (on an
+    append, ``"<n>"`` is the index the item will most likely land at; two
+    appends at once can be given the same one), and an item delete asks
+    ``delete`` with the stored item and ``[name, "<n>"]``;
+  - a metadata change asks ``put`` with ``{"description": ...,
+    "explanation": ...}`` (the fields sent) and ``[name, "metadata"]``; the
+    two fields of the dict it returns are stored as text, and anything but
+    a dict refuses;
+  - ``GET /items`` asks the whole-list ``get`` with all items and ``[]``,
+    and serves its answer (an item equal to one it was given keeps that
+    item's storage index; an item it made up is listed with ``"index":
+    null``);
+  - a ``_type: list`` ``POST`` on a list that exists writes only the
+    metadata the hook returned: a bare ``{"<list>": {"_type": "list"}}``
+    no longer blanks the description;
+  - the web UI's read-only probe is unchanged: ``put`` with ``{}`` and
+    ``[name]``, followed, for a write it allows, by the real call above.
+    The web UI's whole-list delete gives the ``delete`` hook the list's
+    items, where it gave ``{}`` (409, with no hook call, when the list
+    cannot be read).
+
+  The hook's return value is what is stored, announced and size-checked.
+  An exception refuses a ``put``, never a ``delete``. **Check** a ``"*"``
+  hook or a list hook that parses, validates or replaces every ``put``
+  value as if it were the whole property: it now also sees items, metadata
+  dicts and the probe's ``{}``. Dispatch on ``path``:
+
+  .. code-block:: python
+
+      @app.property_hook("notes")
+      def notes(actor, operation, value, path):
+          if operation != "put" or len(path) < 2:
+              return value                 # the whole list, or the web UI's probe ({})
+          if path[1] == "metadata":
+              return value                 # {"description": ..., "explanation": ...}
+          return check_item(value)         # path[1] is the item's index as a string
+
+  An application that registers no property hook sees no change.
+  **Behavior change.** What each route answers on a refusal is in
+  :doc:`../guides/property-lists` ("What a refusal answers"); the client
+  side is in `List items by path, and text values`_.
 
 .. _v40-closing-the-factory:
 
@@ -1790,15 +1853,39 @@ for both, as its appends always could). The second segment
 is an item only when it is a canonical non-negative integer and the first is a
 list; under any other name a numeric segment is still a nested key, and
 ``items`` and ``metadata`` keep their routes. Access is decided on the list
-name. The hooks each form runs and the out-of-range answers of the three item
-forms (path, ``?index``, ``/items``) are in :doc:`../guides/property-lists`,
-"Three ways to address an item".
+name. Every item form (path, ``?index``, ``/items`` and the bulk update)
+asks the property hook (see `Hooks`_); the hook path each form passes and
+the out-of-range answers are in :doc:`../guides/property-lists`, "Four ways
+to address an item".
 
 *What to check:* a client that read the whole list from ``GET
 /properties/<list>/0`` (it answered the list and ignored the index) now gets
 item 0; read ``/properties/<list>`` for the list. A client that relied on
 ``POST /properties/<list>`` answering 400 now appends. **Behavior change:**
 both.
+
+**The ``/items`` actions, the metadata ``PUT`` and the bulk update ask the
+hook, and an ``/items`` delete needs the ``delete`` grant.** Before 4.0
+they wrote without the property hook, so a peer with a ``write`` grant on a
+list (and the owner's own clients) could store an item the hook would
+refuse. Now a refused ``add`` or ``update`` answers 400 ``Item rejected by
+hooks``, a refused ``delete`` 403, a refused bulk entry 403 with nothing of
+that list's batch applied, and a refused metadata change 400 ``Metadata
+rejected by hooks``; ``GET /items`` serves what the hook answers (404 when
+it hides the list). A ``delete`` through ``POST /properties/<list>/items``,
+and an index-only entry of a bulk update, ask for the ``delete`` operation,
+as ``DELETE /properties/<list>/<n>`` does: a peer whose grant allows
+``read`` and ``write`` but not ``delete`` gets 403. On ``/items`` an
+``item_index`` that is not a canonical non-negative integer (``1.9``,
+``"1.9"``, ``true``, ``-1``) answers 400 before any hook runs (a JSON
+``1.9`` or ``true`` was truncated to ``1``), and a body that is not a JSON
+object answers 400 there and on the metadata ``PUT``.
+
+*What to check:* a client of ``/items`` or of the metadata ``PUT`` handles
+400 and 403 where it got 201 or 204, and reads the item or the metadata
+back when it needs to know what the hook stored. A peer that deletes
+through ``/items`` is granted ``delete`` on the list. **Behavior change:**
+all three.
 
 **A value that is not JSON is ``text/plain``.** ``GET /properties/<name>`` of
 a value stored as text answers ``Content-Type: text/plain; charset=utf-8``; a
@@ -3059,13 +3146,20 @@ child inside, and was pushed it.
   the list's own grant as well.
 - The same rule applies to the ``resources`` category.
 
-**Behavior change: a bulk ``POST /properties`` is all or nothing.** Every
+**Behavior change: a bulk ``POST /properties`` is authorised all or
+nothing.** Every
 name in the body (JSON, form arguments, or the ``property`` form) is
 validated and authorised before anything is applied. One refusal is 403 with
 ``{"error": "forbidden", "refused": [<names>]}`` and nothing changed; a
-malformed ``items`` is 400 with nothing changed. Before 4.0 a refused name
-was skipped silently, and a refused bulk list update answered 403 after it
-was applied. ``POST /properties/<name>`` is 400 for a name that is not a
+malformed ``items`` is 400 with nothing changed. A list's entries are
+also given to its property hook, and an index-only entry from a peer needs
+the ``delete`` grant (see `Hooks`_); those are asked when that list's
+entries are validated, so their 403 applies nothing of that list's batch,
+while keys of the same body applied before it stay. The whole-list
+``post`` hook after a bulk list update still runs after the write, as
+before: its refusal answers 403 with the batch applied and its diff
+registered. Only the per-entry hooks run before anything is written.
+Before 4.0 a refused name was skipped silently. ``POST /properties/<name>`` is 400 for a name that is not a
 list (it answered 400 and wrote the body anyway); post to the collection. For
 a list it appends one item (see `List items by path, and text values`_).
 

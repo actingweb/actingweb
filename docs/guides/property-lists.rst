@@ -1281,13 +1281,15 @@ spec -- the spec addresses items by path index, the path forms above)::
   # "index" is the STORAGE index -- the same index accepted by the
   # update/delete actions below, so the two are always consistent.
   # 4.0: the whole-list get hook runs first, with all items and path [],
-  # as on GET /properties/{list_name}. Its answer is what is served. For a
-  # hook that keeps the items' order (drops or changes items) an index a
-  # client sends back names the item it was shown: the same number of items
-  # keeps their storage indices; a different number keeps the storage index
-  # of each item equal to one it was given (matched in order) and gives an
-  # item the hook made up "index": null. A hook that reorders items, or
-  # hides one and adds another, gets indices by position.
+  # as on GET /properties/{list_name}. Its answer is what is served. When
+  # the hook keeps the order and either only drops items or only changes
+  # them in place, an index a client sends back names the item it was shown:
+  # the same number of items keeps their storage indices; a different number
+  # keeps the storage index of each item equal to one it was given (matched
+  # in order) and gives an item the hook made up, or one equal to more than
+  # one stored item, "index": null. Matching is by value, so a hook that
+  # both drops and changes items, or reorders them, can be given another
+  # item's index: give items an id field.
   # None (or anything but a list) is a 404.
 
   POST /{actor_id}/properties/{list_name}/items

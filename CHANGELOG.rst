@@ -58,13 +58,15 @@ SECURITY
   update can get 400 or 403 where they got 201 or 204; a client that needs
   to know what the hook stored reads it back. **Behavior change:** ``GET
   /properties/<list>/items`` serves the whole-list ``get`` hook's answer
-  (for a hook that keeps the items' order, dropping or changing items, an
-  index a client sends back names the item it was shown: the same number of
-  items keeps their storage indices; a different number keeps the storage
-  index of each item equal to one it was given, matched in order, and lists
-  an item the hook made up with ``"index": null``. A hook that reorders
-  items, or hides one and adds another, gets indices by position, which can
-  name other items: sort or substitute in the client instead) and answers 404 for ``None`` or anything but a list.
+  (an index a client sends back names the item it was shown when the hook
+  keeps the items' order and either only drops items or only changes them
+  in place: the same number of items keeps their storage indices; a
+  different number keeps the storage index of each item equal to one it was
+  given, matched in order, and lists an item the hook made up, or one equal
+  to more than one stored item, with ``"index": null``. Indices are matched
+  by value, not by where an item came from, so a hook that both drops and
+  changes items, reorders them, or hides one and adds another can be given
+  another item's index: give such items an id field and act on that) and answers 404 for ``None`` or anything but a list.
   **Behavior change:** a bulk ``POST /properties`` whose ``items`` delete
   one index twice answers 400 with nothing written (on a v2 list it
   removed one row; on a v1 list it also removed the next item, which the

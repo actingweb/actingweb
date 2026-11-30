@@ -2,7 +2,8 @@
 status: done
 approved: 2026-11-29 by Greger Wedel (again 2026-11-29, after the Phase 1 changes: AC-51, AC-52, partial heads)
 iterations: thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.iterations.md
-verified: thoughts/verifications/2026-11-30-large-list-items-unhooked-routes-and-bodyless-reads.md
+verified: thoughts/verifications/2026-11-30-large-list-items-unhooked-routes-and-bodyless-reads-2.md
+spec_merged: 2026-11-30
 ---
 
 # Implementation Plan: hooks on every list route, a spanned item's fields without its body
@@ -338,9 +339,11 @@ Hooks on the list routes:
   `get` hook keeps the items' order (drops or changes items), `GET /items`
   lists each item with its own storage index (by position for the same
   count, including a changed item equal to another original; in order by
-  equality for a different count; `null` for a made-up one). The docs say a
-  hook that reorders, or hides one item and adds another, gets indices by
-  position.
+  equality for a different count; `null` for a made-up one or one equal to
+  more than one stored item). The docs say indices are matched by value,
+  reliable for a hook that only drops or only changes items in place, and
+  that a hook that does both, reorders, or hides one and adds another can be
+  given another item's index.
 - **AC-33** (added in plan: evaluation 2) — When a `_type: list` POST
   (JSON or form) carries a description or explanation for a list that
   exists, the hook of AC-8 runs, and its refusal leaves the metadata
@@ -543,7 +546,7 @@ Head fields:
 | AC-56 | iteration 4 | `tests/test_bulk_list_update_handles.py::TestAnUnchangedUpdateWinsOverItsDelete::test_the_item_stays`, `::test_the_post_hook_sees_the_list_the_batch_leaves[unchanged-update-and-delete-v2]` | Passing (red before the change) |
 | AC-57 | iteration 5 | `tests/test_bulk_list_update_handles.py::TestThePostHookSeesTheWriteSnapshot::test_a_concurrent_append_is_not_in_the_projection` | Passing (red before the change) |
 | ~~AC-58~~ | iteration 6 | dropped (iteration 17) | — |
-| AC-60 | iteration 17 | `tests/integration/test_property_item_paths.py::test_an_order_keeping_get_hook_keeps_each_items_index` (in-place, in-place-equal-to-another, hidden; Flask and FastAPI), `::test_a_get_hook_that_hides_an_item_keeps_storage_indices` | Passing (pins the restored rule) |
+| AC-60 | iteration 17 | `tests/integration/test_property_item_paths.py::test_an_order_keeping_get_hook_keeps_each_items_index` (in-place, in-place-equal-to-another, hidden; Flask and FastAPI), `::test_a_get_hook_that_hides_an_item_keeps_storage_indices`, `tests/test_grant_edges.py::test_items_indices_never_name_a_hidden_equal_row` (iteration 23) | Passing (pins the restored rule; the duplicate case red before iteration 23) |
 | AC-59 | iteration 7, 20 | `tests/integration/test_property_item_paths.py::test_a_new_lists_metadata_runs_the_metadata_hook` (JSON, form; Flask and FastAPI; no `post` hook on refusal), `tests/test_list_diff_publishers.py::test_the_www_create_list_form_asks_the_metadata_hook`, `::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (form leg now asserts 400 and the hook call) | Passing (red before the change) |
 | AC-53 | iteration 1 | `tests/test_bulk_list_update_handles.py::TestBulkPostHookRunsBeforeTheWrite::test_a_post_hook_refusal_writes_nothing` (v1, v2: stored items, no diff), `::test_the_post_hook_sees_the_list_the_batch_leaves` (4 batches × v1, v2), `tests/test_list_diff_publishers.py::TestBulk::test_a_hook_rejected_batch_writes_and_announces_nothing`, `tests/test_grant_edges.py::test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write` | Passing (red before the change) |
 | AC-33 | 2 | `tpip::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (JSON and form) | Passing (red before the change) |
@@ -598,11 +601,13 @@ Head fields:
 - **MODIFIED** (HTTP; iteration 5) — The bulk `post` hook's list is
   projected from the batch's own snapshot; a whole-list check in it is not
   atomic against other writers. (AC-57)
-- **DECISION** (HTTP; iteration 17, replaces iteration 6's entry) —
-  `GET /items` assumes an order-keeping `get` hook: the same count keeps
-  storage indices by position, a different count matches in order by
-  equality, a made-up item is `null`; a reordering or substituting hook is
-  documented as getting positional indices. (AC-60)
+- **DECISION** (HTTP; iterations 17, 23, 25, replaces iteration 6's
+  entry) — `GET /items` matches a `get` hook's answer to storage indices by
+  value: the same count by position, a different count in order by
+  equality, `null` for a made-up item or one equal to more than one stored
+  item; reliable for a hook that keeps order and only drops or only
+  changes items; one that does both, reorders, or hides and adds can be
+  given another item's index and should give items an id field. (AC-60)
 - **MODIFIED** (HTTP, web UI; iterations 7, 20) — A `_type: list` POST or
   the web UI create-list form that creates a list asks the metadata hook
   for the description and explanation it carries, before the `post` hook.
@@ -654,7 +659,7 @@ Head fields:
   HTTP and web UI route that writes a list's items or metadata, asks the
   application's property hook (the table "The routes, enumerated" in the
   plan). Creating a list asks its `post` hook; the bulk route's whole-list
-  `post` hook still runs after the batch; reading a list's description and
+  `post` hook runs before anything is written (iteration 1); reading a list's description and
   explanation asks no hook; the web UI's pages show the owner what is
   stored.
 - **DECISION** — The key-prefix design the stored-format rules were

@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-17)
 **Reviewed:** 2026-11-17 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-23 by thoughts/plans/2026-11-23-emm-4-0-rc2-production-observations.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md
 **ID prefix:** MCP
 
 ## Summary
@@ -47,6 +47,9 @@ capabilities it advertises.
   lists it with `inputSchema: {"type": "object", "properties": {}}`; a
   declared schema is listed as declared. [plan+test]
   `tests/test_mcp_permissions.py::TestEveryToolHasAnInputSchema` (plans/2026-11-15-3-16-release-validation.md)
+- **MCP-23** — When a tool declares a non-empty `meta`, `tools/list`
+  carries it as the tool's `_meta`; otherwise there is no `_meta` key.
+  [plan+test] `tests/test_mcp_tool_schema_fields.py::test_meta_is_listed_as__meta`, `::test_no_meta_or_empty_meta_means_no__meta_key` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-13, AC-14)
 
 - **MCP-8** — When `require_auth_for_initialize` is on, an unauthenticated
   `initialize` is challenged with 401 (503 on a token-store fault); off, it

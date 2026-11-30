@@ -550,7 +550,7 @@ def _storage_indices(
     keeps their storage indices by position (a hook that changes items in
     place); a different number gives each item the storage index of the
     next item it was given that it equals, in order, and ``None`` to one it
-    made up. Which item a changed value came from cannot be told from the
+    made up or one equal to more than one stored row. Which item a changed value came from cannot be told from the
     answer alone, so a hook that reorders items, or hides one and adds
     another, is outside this contract (documented; the verification of
     2026-11-30 tried equality matching for the same count and it mislabelled
@@ -559,15 +559,23 @@ def _storage_indices(
         return [(i, item) for (i, _), item in zip(indexed, shown, strict=True)]
     out: list[tuple[int | None, Any]] = []
     cursor = 0
+    stored_values = [stored for _, stored in indexed]
     for item in shown:
         position = next(
             (k for k in range(cursor, len(indexed)) if indexed[k][1] == item), None
         )
         if position is None:
             out.append((None, item))
+            continue
+        cursor = position + 1
+        # An item equal to more than one stored row cannot be told apart:
+        # the one the hook kept may be a later one, so no index (the
+        # re-review: rows 0 and 1 equal, the hook hiding row 0, listed the
+        # shown one as row 0).
+        if stored_values.count(item) > 1:
+            out.append((None, item))
         else:
             out.append((indexed[position][0], item))
-            cursor = position + 1
     return out
 
 

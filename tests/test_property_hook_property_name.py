@@ -153,3 +153,67 @@ def test_a_pass_through_wrapper_is_judged_by_the_function_it_wraps() -> None:
     hooks = _registry("*", logged)
     assert hooks.execute_property_hooks("secret", "get", None, "TOPSECRET", []) is None
     assert hooks.execute_property_hooks("open", "get", None, "x", []) == "x"
+
+
+def test_an_args_only_wrapper_and_a_nested_explicit_wrapper_are_not_given_it() -> None:
+    """Re-review of iteration 18: following ``__wrapped__`` through any
+    ``*args``/``**kwargs`` wrapper passed the name to a ``(*args)`` wrapper,
+    and through a pass-through wrapper into an explicit four-argument one;
+    both raised, and a raising ``get`` hook fails open."""
+    import functools
+
+    def hide(
+        actor: Any,
+        operation: str,
+        value: Any,
+        path: list[str],
+        *,
+        property_name: str = "",
+    ) -> Any:
+        return None if property_name == "secret" or value == "TOPSECRET" else value
+
+    @functools.wraps(hide)
+    def args_only(*args: Any) -> Any:
+        return hide(*args)
+
+    @functools.wraps(hide)
+    def explicit(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        return hide(actor, operation, value, path)
+
+    @functools.wraps(explicit)
+    def passthru(*args: Any, **kwargs: Any) -> Any:
+        return explicit(*args, **kwargs)
+
+    for wrapper in (args_only, passthru):
+        hooks = _registry("*", wrapper)
+        assert (
+            hooks.execute_property_hooks("secret", "get", None, "TOPSECRET", []) is None
+        )
+
+
+def test_a_wrapper_that_declares_the_name_itself_is_given_it() -> None:
+    """Final check: a ``(..., *, property_name, **kwargs)`` wrapper around a
+    four-argument hook was unwrapped past its own declaration, so it was not
+    given the name and raised on every call."""
+    import functools
+
+    def plain(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        return value
+
+    @functools.wraps(plain)
+    def guard(
+        actor: Any,
+        operation: str,
+        value: Any,
+        path: list[str],
+        *,
+        property_name: str,
+        **kwargs: Any,
+    ) -> Any:
+        return (
+            None if property_name == "secret" else plain(actor, operation, value, path)
+        )
+
+    hooks = _registry("*", guard)
+    assert hooks.execute_property_hooks("secret", "get", None, "TOPSECRET", []) is None
+    assert hooks.execute_property_hooks("open", "get", None, "x", []) == "x"

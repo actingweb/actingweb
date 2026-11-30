@@ -2,14 +2,15 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-23 by thoughts/plans/2026-11-23-emm-4-0-rc2-production-observations.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md
 **ID prefix:** PLS
 
 ## Summary
 
 Ordered lists stored per actor (property lists) and per bucket (attribute
 lists), with the same storage-layer interface. This partial spec covers
-faults, the stored-format rule and the item ceiling.
+faults, the stored-format rule, the item ceiling, the property hook on the
+list routes and a spanned item's head fields.
 
 ## Faults
 
@@ -26,6 +27,63 @@ faults, the stored-format rule and the item ceiling.
   before the store is called, and nothing is written. [plan+test]
   `tests/test_unserialisable_value.py` (plans/2026-11-19-emm-4-0-adoption-findings.iterations.md, entry 22; AC-56)
 
+## HTTP
+
+- **PLS-7** — When `/properties/<list>/items` adds or updates an item, the
+  `put` hook runs with the item and `[name, str(n)]` and its value is
+  stored; a `None` or a raise answers 400 and nothing is stored. [plan+test]
+  `tests/integration/test_property_item_paths.py::test_items_add_runs_the_put_hook_and_stores_its_value`, `::test_a_refused_items_add_stores_nothing`, `::test_items_update_runs_the_put_hook`, `::test_a_raising_put_hook_refuses` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-1 to AC-3, AC-39)
+- **PLS-8** — When `/properties/<list>/items` deletes an item, the caller
+  needs a `delete` grant, and the `delete` hook runs with the item and
+  `[name, str(n)]`; a `None` answers 403 and the item is kept. [plan+test]
+  `tests/integration/test_property_item_paths.py::test_items_delete_runs_the_delete_hook`, `tests/integration/test_wire_grants.py::test_a_write_only_peer_cannot_delete_through_items` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-4, AC-36)
+- **PLS-9** — When `/properties/<list>/items` is read, the `get` hook runs
+  with all items and its value is the response; a `None` or a non-list
+  answers 404. [plan+test]
+  `tests/integration/test_property_item_paths.py::test_items_get_runs_the_get_hook`, `::test_a_refused_items_get_returns_no_item` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-34, AC-35)
+- **PLS-10** — When a bulk POST carries `items`, each entry's hook runs
+  before anything is written; one refusal answers 403 with nothing of that
+  list's batch applied. [plan+test]
+  `tests/test_bulk_list_update_handles.py::test_each_entry_runs_its_hook_before_any_write`, `::test_one_refused_entry_applies_nothing`, `tests/integration/test_wire_grants.py::test_a_granted_peer_bulk_items_is_refused_by_the_hook` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-31, AC-32)
+- **PLS-11** — When a bulk POST carries `items`, the whole-list `post` hook
+  is asked once, before anything is written, with the list as the batch
+  will leave it and `[name]`; its refusal answers 403 with nothing of that
+  list's batch applied and no diff. [plan+test]
+  `tests/test_bulk_list_update_handles.py::TestBulkPostHookRunsBeforeTheWrite`, `tests/test_list_diff_publishers.py::TestBulk::test_a_hook_rejected_batch_writes_and_announces_nothing`, `tests/test_grant_edges.py::test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-53; iteration 1)
+- **PLS-12** — When a bulk `items` update deletes one index twice, the
+  answer is 400 with nothing written and no hook asked. [plan+test]
+  `tests/test_bulk_list_update_handles.py::TestABatchMayNotDeleteAnIndexTwice` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-55; iteration 3)
+- **PLS-13** — When a bulk `items` update on a v2 list both updates and
+  deletes one index, the update is kept and the delete is reported, not
+  applied, also for an unchanged value. [plan+test]
+  `tests/test_bulk_list_update_handles.py::TestAnUnchangedUpdateWinsOverItsDelete::test_the_item_stays` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-56; iteration 4)
+- **PLS-14** — The bulk `post` hook's list is projected from the batch's own
+  snapshot; a whole-list check in it is not atomic against other writers.
+  [plan+test]
+  `tests/test_bulk_list_update_handles.py::TestThePostHookSeesTheWriteSnapshot::test_a_concurrent_append_is_not_in_the_projection` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-57; iteration 5)
+- **PLS-15** — When a list's metadata is written (the metadata PUT, or a
+  `_type: list` POST, JSON or form, that creates a list or changes an
+  existing one with a description or explanation), the `put` hook runs with
+  the fields sent and `[name, "metadata"]`, before any `post` hook of a
+  create; its answer is what is stored, a key it leaves out (or answers
+  `None`) is unchanged, and `None`, a raise or a non-dict answers 400 with
+  nothing changed or created. [plan+test]
+  `tests/integration/test_property_item_paths.py::test_metadata_put_runs_the_put_hook`, `::test_a_metadata_hook_leaving_a_key_out_keeps_it`, `::test_a_refused_metadata_put_changes_nothing`, `::test_list_type_post_to_an_existing_list_runs_the_metadata_hook`, `::test_a_new_lists_metadata_runs_the_metadata_hook`, `::test_a_metadata_hook_answering_none_for_a_field_keeps_it` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-8, AC-9, AC-33, AC-59; iterations 7, 10, 20)
+- **PLS-16** — When a hooked delete removes a spanned item, only that item's
+  body is read. [plan+test]
+  `tests/test_property_list_spans.py::test_a_hooked_delete_reads_one_body` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-38)
+
+## Hooks
+
+- **PLS-17** — When a property hook declares a keyword-only
+  `property_name`, it is given the name the request addresses (`"*"` for
+  the whole collection) on every route; `path` keeps its pre-4.0 shape for
+  every hook. [plan+test] `tests/test_property_hook_property_name.py`,
+  `tests/test_bulk_list_update_handles.py::TestWildcardHookIsToldTheName::test_a_plain_value_post_names_the_property` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-54; iterations 2, 8, 18, 22, 24)
+- **PLS-18** — When a request addresses the whole collection, a `"*"` hook
+  runs once. [plan+test]
+  `tests/test_property_hook_property_name.py::test_the_whole_collection_is_named_star` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, iteration 13)
+
 ## Stored format
 
 - **PLS-3** — When an envelope's `need` names something the process does not
@@ -38,11 +96,44 @@ faults, the stored-format rule and the item ceiling.
   an attribute list's `delete()`. [plan+test] `tests/test_property_list_newer_format.py`, `tests/test_list_newer_format_http.py`, `tests/test_property_list_span_codec.py::TestNeed` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-25 to AC-27, AC-43; iterations 3, 9, 10)
 - **PLS-4** — When a list is swept, cleared or deleted, side rows with an
   unrecognised name are left. [plan+test] `tests/test_property_list_newer_format.py::test_unrecognised_side_row_names_survive_sweep_clear_and_delete` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-28)
+- **PLS-19** — When a list matches a head-field declaration and a dict item
+  spans, the declared scalar fields the item has are stored in the head's
+  `span.head` as UTF-8; fields that would pass the bound or the span
+  threshold are cut in declaration order and named in `span.head.cut`.
+  [plan+test] `tests/test_list_head_fields.py::test_each_write_path_stores_the_declared_fields`, `::test_fields_over_the_bound_are_cut_in_declaration_order`, `::test_a_head_never_exceeds_the_span_threshold`, `::test_items_that_get_no_head`, `::test_non_ascii_fields_count_utf8_bytes`, `::test_the_bound_is_bytes_not_characters`, `tests/test_property_list_span_codec.py::test_a_head_with_fields_is_stored_unescaped` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-17, AC-21, AC-22, AC-52)
+- **PLS-20** — When a body-free read meets a spanned item, it returns the
+  item's head fields on its handle and `UNRESOLVED` in its slot; a declared
+  name the head does not cover reads as none. [plan+test]
+  `tests/test_property_list_spans.py::test_a_body_free_read_returns_fields_and_reads_no_body_row`, `tests/test_list_head_fields.py::test_a_head_missing_a_declared_field_reads_as_none`, `::test_an_absent_field_is_absent_not_unknown`, `::test_a_narrowed_declaration_filters`, `::test_a_reader_without_a_declaration_gets_all_stored_fields` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-17, AC-24)
+- **PLS-21** — A span without `head`, or with a malformed one, reads,
+  updates and deletes as before. [plan+test]
+  `tests/test_property_list_span_codec.py::test_an_rc4_span_reads_updates_and_deletes`, `::test_a_malformed_head_parses_as_no_head` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-23, AC-45)
+- **PLS-22** — Head fields do not prove the body exists. [plan+test]
+  `tests/test_list_head_fields.py::test_fields_do_not_prove_the_body` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-46)
+- **PLS-23** — A head-field declaration names a list exactly or by a prefix
+  ending in `*`; the exact name wins, then the longest prefix; at most 32
+  scalar fields, 1,024 encoded bytes by default and 4,096 at most.
+  [plan+test] `tests/test_list_head_field_declarations.py::test_precedence`, `::test_refused_declarations`, `::test_a_second_call_replaces` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-25)
+- **PLS-24** — Handles built from a pre-fetched dump carry the same head
+  fields; they are for reading and `item_at()`. [plan+test]
+  `tests/test_list_head_fields.py::test_rows_read_matches_the_range_read`, `::test_a_stale_rows_handle_fails_its_write_cleanly` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-26)
+- **PLS-25** — `refresh_head_fields(handle)` rewrites a spanned item's head
+  from its stored value without writing a body. [plan+test]
+  `tests/test_list_head_fields.py::test_refresh_writes_the_head_only`, `::test_refresh_under_a_concurrent_change` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-47)
 
 ## Limits
 
 - **PLS-5** — When no ceiling is configured on a backend with a row cap, the
   ceiling is 2 MiB. [plan+test] `tests/test_list_item_limits.py::TestBackendDefaults::test_default_ceiling_is_2_mib_with_a_row_cap` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-29)
+- **PLS-26** — The operator commands read, verify and repair an item over
+  their own ceiling. [plan+test]
+  `tests/test_verify_property_lists.py::test_an_item_over_the_commands_ceiling_is_verified`, `::test_an_item_over_the_commands_ceiling_survives_repair` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-30)
+
+## Operator
+
+- **PLS-27** — `verify()` and the operator command count spanned items with
+  and without head fields. [plan+test]
+  `tests/test_verify_property_lists.py::test_head_field_counts_are_reported` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-48)
 
 ## Decisions in force
 
@@ -51,13 +142,41 @@ faults, the stored-format rule and the item ceiling.
 - **PLS-D2** — A later 4.x that changes how an item is stored names the
   change in `need`; one that changes a list's layout raises its `format`.
   Neither reuses a field 4.0.0 ignores for something a writer must
-  maintain. (plans/2026-11-19-emm-4-0-adoption-findings.md)
+  maintain. A member of the envelope's `span` object is not such a field:
+  every 4.0 process rebuilds `span` on a body write and drops members it
+  does not know. (plans/2026-11-19-emm-4-0-adoption-findings.md;
+  plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md)
 - **PLS-D3** — A later side-row kind is named `list:{name}-$<kind>-...`, so
   that it is reaped with the actor and reported when its list is gone. (plans/2026-11-19-emm-4-0-adoption-findings.md)
 - **PLS-D4** — A list whose layout a later version wrote is refused by
   `delete()` and `clear()` too (owner, 2026-11-20: keep the refusal);
   deleting an actor and revoking a trust remove rows directly and are not
   affected. (plans/2026-11-19-emm-4-0-adoption-findings.md)
+- **PLS-D5** — The property name is opt-in through the hook's signature,
+  never added to `path`: the hooks reference promises `path` as it was
+  before 4.0. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, iteration 2)
+- **PLS-D6** — Head fields live inside `span`; a process that does not know
+  them, or has no declaration for the list, drops them on a value write and
+  never carries stale ones. No `need`. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md)
+- **PLS-D7** — Head fields are hints: never in the item's slot, on the wire
+  or in a diff, never used for identity or authorisation. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md)
+- **PLS-D8** — Every HTTP route that reads a list's items, and every HTTP
+  and web UI route that writes a list's items or metadata, asks the
+  application's property hook (the plan's table "The routes, enumerated").
+  Creating a list asks its `post` hook; the bulk route's whole-list `post`
+  hook is asked before anything is written; reading a list's description
+  and explanation asks no hook; the web UI's pages show the owner what is
+  stored. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md; iteration 1)
+- **PLS-D9** — `GET /items` matches indices by value. They are reliable when
+  the `get` hook keeps the items' order and either only drops items or only
+  changes them in place: the same count keeps storage indices by position,
+  a different count matches in order by equality, and an item that is made
+  up or equal to more than one stored item gets `null`. A hook that both
+  drops and changes items, reorders, or hides one and adds another can be
+  given another item's index, and should give items an id field.
+  [test] `tests/integration/test_property_item_paths.py::test_an_order_keeping_get_hook_keeps_each_items_index`, `::test_a_get_hook_that_hides_an_item_keeps_storage_indices`, `tests/test_grant_edges.py::test_items_indices_never_name_a_hidden_equal_row` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-60; iterations 17, 23, 25)
+- **PLS-D10** — The key-prefix design the stored-format rules were checked
+  against is in `thoughts/todo/prop-list-key-prefix-scheme.md`. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-16)
 
 ## Untested
 

@@ -96,15 +96,18 @@ The value a ``put`` hook returns is what is stored and announced; for
 metadata, the ``description`` and ``explanation`` of the returned dict are
 stored as text, a field left out is not changed, and anything but a dict
 refuses. On ``GET /properties/<list>/items`` the hook's answer is what is
-served (``None`` or anything but a list is a 404). Keep the items' order:
-a hook may drop items and change them, and then an index a client sends
-back names the item it was shown (the same number of items keeps their
-storage indices; a different number keeps the storage index of each item
-equal to one the hook was given, matched in order, and an item the hook
-made up is listed with ``"index": null``). Which item a changed value came
-from cannot be told from the answer, so a hook that reorders items, or
-hides one and adds another, gets indices by position, which can name other
-items: sort or substitute in the client.
+served (``None`` or anything but a list is a 404). An index a client
+sends back names the item it was shown when the hook keeps the items'
+order and either only drops items or only changes them in place: the same
+number of items keeps their storage indices; a different number keeps the
+storage index of each item equal to one the hook was given, matched in
+order, and an item the hook made up, or one equal to more than one stored
+item, is listed with ``"index": null``. Which item a value came from cannot
+be told from the answer, so indices are matched by value: a hook that both
+drops and changes items (a changed value can equal a hidden one), reorders
+them, or hides one and adds another can be given another item's index.
+Such a hook should give items an id field, or sort and substitute in the
+client.
 
 The web UI decides whether a list is read-only by asking the ``put`` hook
 with ``{}`` and ``[name]`` (the probe) before it writes; ``None`` there

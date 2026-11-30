@@ -207,31 +207,35 @@ def _declares_property_name(func: Callable[..., Any]) -> bool:
     and a parameter in one of the first four places is the positional
     argument it has always been given.
 
-    A ``functools.wraps`` wrapper is judged by its own signature when it
-    lists its parameters (one written ``(actor, operation, value, path)``
-    cannot take the name; verification V6), and by the function it wraps
-    when it passes everything on (``*args`` or ``**kwargs``; the
-    re-verification found such a wrapper refused the name its function
-    needed)."""
-    try:
-        own = inspect.signature(func, follow_wrapped=False)
-    except (TypeError, ValueError):
-        return False
-    passes_through = any(
-        p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        for p in own.parameters.values()
-    )
-    if passes_through and hasattr(func, "__wrapped__"):
+    ``functools.wraps`` wrappers are unwrapped one level at a time, and
+    only through a wrapper that can pass a keyword on (it takes
+    ``**kwargs``): the first level that lists its own parameters decides.
+    So ``(actor, operation, value, path)`` and ``(*args)`` wrappers are not
+    given the name (they could not take it; verification V6 and its
+    re-review), and ``(*args, **kwargs)`` around a hook that declares it is
+    (the re-review found it refused)."""
+    level: Any = func
+    for _ in range(100):  # a __wrapped__ cycle is not followed forever
         try:
-            own = inspect.signature(func)
+            own = inspect.signature(level, follow_wrapped=False)
         except (TypeError, ValueError):
             return False
-    for position, param in enumerate(own.parameters.values()):
-        if param.name != "property_name":
+        # This level's own ``property_name`` decides first: a wrapper that
+        # declares it (and also takes ``**kwargs``) needs it (the final
+        # check: it was unwrapped past and raised).
+        for position, param in enumerate(own.parameters.values()):
+            if param.name != "property_name":
+                continue
+            if param.kind is inspect.Parameter.KEYWORD_ONLY:
+                return True
+            return (
+                param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and position >= 4
+            )
+        kinds = {p.kind for p in own.parameters.values()}
+        if inspect.Parameter.VAR_KEYWORD in kinds and hasattr(level, "__wrapped__"):
+            level = level.__wrapped__
             continue
-        if param.kind is inspect.Parameter.KEYWORD_ONLY:
-            return True
-        return param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and position >= 4
+        return False
     return False
 
 

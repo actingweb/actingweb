@@ -642,3 +642,19 @@ def test_an_ungranted_caller_gets_403_for_any_items_body(
     ):
         handler.post("actor1", "notes")
     assert handler.response.status_code == expected
+
+
+def test_items_indices_never_name_a_hidden_equal_row() -> None:
+    """Re-review: with equal values, a shown item was matched to the first
+    equal stored row, which could be the one the hook hid; such an item is
+    listed without an index."""
+    from actingweb.handlers.properties import _storage_indices
+
+    stored = [(0, "x"), (1, "x"), (2, "y")]
+    assert _storage_indices(stored, ["x", "y"]) == [(None, "x"), (2, "y")]
+    # Distinct values keep their indices; the same count stays positional.
+    assert _storage_indices([(0, "a"), (1, "b"), (2, "c")], ["a", "c"]) == [
+        (0, "a"),
+        (2, "c"),
+    ]
+    assert _storage_indices(stored, ["x", "x", "z"]) == [(0, "x"), (1, "x"), (2, "z")]

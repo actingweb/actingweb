@@ -5,6 +5,75 @@ CHANGELOG
 Unreleased
 ----------
 
+SECURITY
+~~~~~~~~
+
+- **A store fault's log line could carry a token or a code in full.** The
+  attribute backends named the row in their fault lines (a conditional
+  update or delete, and a read with ``strict=False``, on DynamoDB and
+  PostgreSQL), and so did the PostgreSQL delete diagnostics, the
+  attribute wrapper's "could not be read" and "could not confirm the
+  write" lines, and the email sign-in code's fault (whose text the Flask
+  and FastAPI integrations log). Tokens, authorization codes and sign-in
+  challenges are stored as rows named by the credential, so anyone who
+  could read the application's logs during a store fault could read them
+  there. These lines now show the first eight characters of a row name of
+  24 characters or more and ``***`` for a shorter name or one containing
+  ``@``. **Behavior change:** the texts of these lines change; the
+  DynamoDB conditional-operation line now names the actor (``<op> on
+  <bucket>:<masked name> of <actor_id> failed: ...``). A list item's row
+  is no longer identified by the line alone: find it by the actor, the
+  bucket and the request id. The text of an exception raised by the
+  database driver is still logged as the driver wrote it.
+
+CHANGED
+~~~~~~~
+
+- **Client registration refuses two more shapes of ``redirect_uris``.** A
+  value that is not a list of strings (a string, an object, a number, a
+  list holding a non-string) was stored as sent, and a URI with a
+  fragment was accepted; a stored string was then matched as a substring
+  of itself, and a stored ``null`` raised at authorization. ``POST
+  /oauth/register`` now answers 400 ``invalid_client_metadata`` with
+  ``redirect_uris must be a list of strings`` or ``redirect_uris must not
+  carry a fragment`` (any ``#``, a bare trailing one included), and stores
+  nothing. Absent or ``null`` still registers no URI. A stored string
+  matches only the same URI, never when it carries a user name or
+  password, and a stored value that is neither a list nor a string
+  matches nothing. **Behavior change:** the same refusals apply to
+  ``OAuth2ClientManager.create_client(redirect_uris=...)``, which raises
+  ``ValueError``; a tuple is accepted and stored as a list. A client
+  registered earlier with a fragment in a listed URI keeps it and still
+  matches it exactly; one registered with a single string matches only
+  that exact URI from now on.
+
+FIXED
+~~~~~
+
+- **A subscriber's poll warned "processed 0 (likely duplicates)" when it
+  was in step.** A poll that fetched diffs it had all applied already
+  logged a WARNING before fetching the baseline, the same line it logged
+  when diffs were queued behind a gap or refused. The poll now counts why
+  none applied: all already applied is an INFO line (``Fetched N diffs,
+  all already applied; fetching baseline ...``); any queued behind a gap,
+  refused or triggering a resync stays a WARNING that gives each count.
+  The baseline is fetched in both cases, as before. **Behavior change:**
+  an alert on that WARNING now fires only when a diff was not applied.
+- **Contention on a subscriber's callback pending queue was logged as a
+  database fault.** Concurrent deliveries to one subscription write the
+  same pending-queue row by compare-and-swap; a delivery that lost five
+  times in a row raised a plain ``DbError``, logged at ERROR as ``Database
+  fault answered 503`` (or ``Pruning processed callbacks faulted``), and a
+  store fault in that write was counted as a lost try. The write now
+  pauses briefly between tries (under 25 ms each, under 100 ms in all),
+  a store fault raises at once as before, and a write that keeps losing
+  raises ``DbContention``, a ``DbError`` subclass. The callback still
+  answers 503 and the publisher keeps the diff. **Behavior change:** the
+  line is a WARNING, ``Request answered 503: contention on the callback
+  pending queue for actor ...`` (``Pruning processed callbacks met
+  contention ...`` for the prune); an alert keyed on ``Database fault
+  answered 503`` no longer sees it, and still sees a real fault.
+
 v4.0.0rc5: November 30, 2026
 ----------------------------
 

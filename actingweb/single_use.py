@@ -192,10 +192,10 @@ def consume_once(
 
 
 def _mask(name: str) -> str:
-    """The first eight characters of a token or code name, for logs."""
-    if not name or len(name) < 8:
-        return "***"
-    return f"{name[:8]}..."
+    """A token or code name, for logs (:func:`actingweb.db.utils.mask_row_name`)."""
+    from actingweb.db.utils import mask_row_name
+
+    return mask_row_name(name)
 
 
 def delete_confirmed(

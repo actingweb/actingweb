@@ -24,6 +24,7 @@ from typing import Any
 from actingweb.constants import ERROR_CODE_HEADER
 from actingweb.db.exceptions import (
     CreatorTaken,
+    DbContention,
     DbError,
     DeletionInProgress,
 )
@@ -246,6 +247,10 @@ def log_db_error(exc: DbError) -> None:
         return
     if isinstance(exc, DeletionInProgress):
         logger.info(f"Request deferred (503, Retry-After {exc.retry_after}): {exc}")
+        return
+    if isinstance(exc, DbContention):
+        # Concurrent writers, not an outage: the client retries (4.0).
+        logger.warning(f"Request answered {db_error_answer(exc)[0]}: {exc}")
         return
     cause = exc.__cause__
     detail = f"{type(cause).__name__}: {cause}" if cause else "no cause"

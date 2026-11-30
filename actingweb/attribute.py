@@ -6,6 +6,7 @@ from typing import Any, cast
 from actingweb.db import get_attribute, get_attribute_bucket_list
 from actingweb.db.creator_rename import AttrWrite, RenameOutcome
 from actingweb.db.exceptions import DbError
+from actingweb.db.utils import mask_row_name
 from actingweb.property_list_span import AUX_SUFFIX
 
 logger = logging.getLogger(__name__)
@@ -126,10 +127,12 @@ class InternalStore:
         except DbError:  # folds DbError: False unless raise_on_fault
             if raise_on_fault:
                 raise
-            logger.error(f"Could not confirm the write of {k}: a store fault")
+            logger.error(
+                f"Could not confirm the write of {mask_row_name(k)}: a store fault"
+            )
             return False
         except Exception as e:  # folds DbError: returns False (not confirmed); every caller fails closed or rolls back
-            logger.error(f"Could not confirm the write of {k}: {e}")
+            logger.error(f"Could not confirm the write of {mask_row_name(k)}: {e}")
             return False
         if v is None:
             if row is not None:
@@ -412,7 +415,8 @@ class Attributes:
                     if strict:
                         raise
                     logger.error(
-                        f"Attribute {self.bucket}/{name} of {self.actor_id} could "
+                        f"Attribute {self.bucket}/{mask_row_name(name)} of "
+                        f"{self.actor_id} could "
                         "not be read; answering None (strict=False)"
                     )
                     return None

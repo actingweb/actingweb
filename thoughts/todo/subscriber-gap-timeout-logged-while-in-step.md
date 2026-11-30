@@ -1,4 +1,4 @@
-# After a gap resync: "processed 0 (likely duplicates)" misdescribes re-queued diffs, and a contended pending row answers as a store fault
+# Own-host callbacks can exhaust the handler pool under concurrent writes (found behind two misleading subscriber log lines)
 
 **Filed:** 2026-11-22, from a consumer's production report on 4.0.0rc2
 (`thoughts/research/2026-11-22-emm-4-0-rc2-production-observations.md`):
@@ -35,22 +35,6 @@ What the comparison established:
 
 ## What is left
 
-- **"Fetched N diffs but processed 0 (likely duplicates)"**
-  (`interface/subscription_manager.py:1740`, `:2778`, WARNING). After a
-  gap resync the stored sequence is 0, so fetched diffs above sequence 1
-  are re-queued, not duplicates. The line should say which happened
-  (re-queued after a resync, or already applied) and an already-applied
-  fetch is INFO. By reading only, it also fires on an application's own
-  sync after callbacks delivered everything.
-- **A contended pending row answers 503 as a store fault.**
-  `_swap_pending` gives up after five lost compare-and-swaps with no
-  pause between them (`callback_processor.py:642-660`,
-  `_PENDING_SWAP_TRIES`) and raises `DbError("callback pending queue")`,
-  which is logged as "Database fault answered 503" at ERROR
-  (`interface/integrations/_errors.py:253`). It is contention on one row,
-  not a fault; the publisher keeps the diff and the resync recovers it.
-  Seen only at twelve concurrent writers. A short backoff, and a line
-  that says contention, would fit.
 - **Own-host callbacks can exhaust the handler pool** under concurrent
   writes to one publisher (the mechanism above). Recorded, not sized:
   whether `serialize_own_host_callbacks` or the delivery budget should

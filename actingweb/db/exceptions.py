@@ -46,6 +46,18 @@ def after_write(op: str, actor_id: str | None = None) -> Iterator[None]:
         raise DbErrorAfterWrite(op, actor_id) from e
 
 
+class DbContention(DbError):
+    """A conditional write kept losing to concurrent writers of the same row
+    (4.0): not a store fault, but nothing was written. It is a ``DbError``,
+    so it is answered as one (503 with ``Retry-After``); the integrations log
+    it as a WARNING naming the contention, not as a database fault."""
+
+    def __init__(self, op: str, actor_id: str | None = None) -> None:
+        super().__init__(op, actor_id)
+        actor_part = f" for actor {actor_id}" if actor_id else ""
+        self.args = (f"contention on the {op}{actor_part}",)
+
+
 class CreatorTaken(DbError):
     """A create or creator change was refused because another actor holds
     the creator.

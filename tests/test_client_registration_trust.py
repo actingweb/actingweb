@@ -295,3 +295,71 @@ def test_the_trust_row_is_created_without_listing_relationships() -> None:
 
     trust_manager.create_or_update_oauth_trust.assert_called_once()
     relationships.assert_not_called()
+
+
+# --- Span-format plan, Part B: redirect URIs registration refuses ----------
+
+
+def _register_body(server: ActingWebOAuth2Server, body: Any) -> tuple[Any, int]:
+    handler = make_handler(server, body=body, json_body=True)
+    out = handler._handle_client_registration()  # pyright: ignore[reportPrivateUsage]
+    return out, handler.response.status_code
+
+
+def _refused(
+    env: Any, redirect_uris: Any, text: str, *, secret: str | None = None
+) -> None:
+    server, store, rows = env
+    body = {"client_name": "Test", "redirect_uris": redirect_uris}
+    with mock.patch("actingweb.actor.Actor", _Actor), _created(rows):
+        out, status = _register_body(server, body)
+    assert status == 400
+    assert out["error"] == "invalid_client_metadata"
+    assert out["error_description"].endswith(text)
+    if secret is not None:
+        assert secret not in json.dumps(out)
+    _nothing_stored(store, rows, OAUTH2_SYSTEM_ACTOR)
+
+
+@pytest.mark.parametrize(
+    "uri,text",
+    [
+        ("https://c/cb#x", "redirect_uris must not carry a fragment"),
+        ("https://c/cb#", "redirect_uris must not carry a fragment"),
+        ("https://u:p@c/cb", "redirect_uris must not carry a user name or password"),
+    ],
+    ids=["fragment", "bare-hash", "userinfo"],
+)
+def test_a_fragment_is_refused_and_nothing_is_stored(
+    env: Any, uri: str, text: str
+) -> None:
+    """AC-10 (and the userinfo refusal's "nothing stored")."""
+    _refused(env, ["https://ok.example/cb", uri], text, secret="c/cb")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://c/cb",
+        "",
+        {"https://c/cb": 1},
+        {},
+        0,
+        False,
+        ["https://c/cb", 1],
+        ["https://c/cb", None],
+    ],
+    ids=[
+        "string",
+        "empty-string",
+        "dict",
+        "empty-dict",
+        "zero",
+        "false",
+        "number",
+        "null",
+    ],
+)
+def test_a_non_list_is_refused_and_nothing_is_stored(env: Any, value: Any) -> None:
+    """AC-11."""
+    _refused(env, value, "redirect_uris must be a list of strings")

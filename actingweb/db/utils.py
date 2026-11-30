@@ -60,6 +60,21 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def mask_row_name(name: str | None) -> str:
+    """A row name as a log line may show it: the first eight characters and
+    ``...`` for a name of 24 characters or more, ``***`` for anything
+    shorter or containing ``@``.
+
+    Every token and code the library names a row by is at least 32 random
+    characters, so eight of them identify the row without handing out the
+    credential; a short name (or an address, such as a creator's) could be
+    most of what it names.
+    """
+    if not name or len(name) < 24 or "@" in name:
+        return "***"
+    return f"{name[:8]}..."
+
+
 def ensure_timezone_aware_iso(dt: datetime) -> str:
     """
     Convert datetime to ISO string, ensuring UTC timezone if none exists.

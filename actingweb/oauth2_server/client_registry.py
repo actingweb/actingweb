@@ -50,6 +50,34 @@ class ClientRegistrationError(Exception):
     A storage fault raises ``DbError`` instead (503 at the integrations)."""
 
 
+def _has_userinfo(uri: str) -> bool:
+    parsed = urlparse(uri)
+    return parsed.username is not None or parsed.password is not None
+
+
+def _checked_redirect_uris(value: Any) -> list[str]:
+    """A registration's ``redirect_uris`` as stored (4.0): absent or ``null``
+    is the empty list; anything but a list (or tuple) of strings is refused,
+    and so is a URI with a user name or password (``https://a.example@b``
+    reads as a.example on a confirmation page while the code goes to b) or
+    a fragment (RFC 6749 §3.1.2; a bare trailing ``#`` included). The texts
+    are fixed: nothing the client sent is echoed back to it."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(uri, str)
+        for uri in value  # pyright: ignore[reportUnknownVariableType]
+    ):
+        raise ValueError("redirect_uris must be a list of strings")
+    uris: list[str] = list(value)  # pyright: ignore[reportUnknownArgumentType]
+    for uri in uris:
+        if _has_userinfo(uri):
+            raise ValueError("redirect_uris must not carry a user name or password")
+        if "#" in uri:
+            raise ValueError("redirect_uris must not carry a fragment")
+    return uris
+
+
 class MCPClientRegistry:
     """
     Registry for MCP clients with per-actor storage.
@@ -114,12 +142,7 @@ class MCPClientRegistry:
             )
         is_public = auth_method == "none"
 
-        # A redirect URI carries no userinfo (4.0): ``https://a.example@b``
-        # reads as a.example on a confirmation page while the code goes to b.
-        for uri in registration_data.get("redirect_uris") or []:
-            parsed = urlparse(str(uri))
-            if parsed.username is not None or parsed.password is not None:
-                raise ValueError("redirect_uris must not carry a user name or password")
+        redirect_uris = _checked_redirect_uris(registration_data.get("redirect_uris"))
 
         # Generate client credentials
         client_id = f"mcp_{secrets.token_hex(16)}"
@@ -130,7 +153,7 @@ class MCPClientRegistry:
             "client_id": client_id,
             "client_secret": client_secret,
             "client_name": client_name,
-            "redirect_uris": registration_data.get("redirect_uris", []),
+            "redirect_uris": redirect_uris,
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": auth_method,
@@ -292,8 +315,19 @@ class MCPClientRegistry:
         if not client_data:
             return False
 
-        registered_uris = client_data.get("redirect_uris", [])
-        return redirect_uri in registered_uris
+        registered = client_data.get("redirect_uris", [])
+        if isinstance(registered, list):
+            return redirect_uri in registered
+        # A string was stored before 4.0.0 checked the type (and was never
+        # checked for userinfo): equality only, never a substring.
+        if isinstance(registered, str):
+            if redirect_uri != registered:
+                return False
+            try:
+                return not _has_userinfo(registered)
+            except ValueError:  # not a URL urlparse can split
+                return False
+        return False
 
     def get_client_actor_id(self, client_id: str) -> str | None:
         """

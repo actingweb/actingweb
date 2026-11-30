@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: active
 approved: 2026-11-30 by Greger Wedel
 ---
 
@@ -303,36 +303,36 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
 
 | AC | Phase | Test | Status |
 | --- | --- | --- | --- |
-| AC-1 | 1 | `tests/test_property_list_span_codec.py::test_an_rc5_head_with_fields_parses_as_written` | Not run |
-| AC-2 | 1 | `tests/test_property_list_span_codec.py::test_wrap_with_head_fields_is_the_rc5_literal` | Not run |
-| AC-3 | 1 | `tests/test_property_list_span_codec.py::test_an_rc5_span_with_head_fields_reads_updates_and_deletes` | Not run |
-| AC-4 | 1 | same test as AC-3 | Not run |
-| AC-5 | 1 | same test as AC-3 (the all-cut head is a second item in its rows: `head_fields == {}`, `head_fields_cut` named), and `tests/test_property_list_span_codec.py::test_an_rc5_cut_head_parses_as_written` | Not run |
-| AC-6 | 1 | manual: read the paragraph in `docs/migration/v4.0.rst`; the docs build passes (a sentence, no behaviour) | Not run |
-| AC-7 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_dynamodb_lines_mask_the_name` (parametrised: conditional update, conditional delete, `get_attr(strict=False)`) | Not run |
-| AC-8 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_postgresql_lines_mask_the_name` (same three; `get_connection` patched, `importorskip("psycopg")` inside the test), `tests/test_pg_delete_diagnostics.py::test_the_diagnostic_lines_mask_the_name`, `tests/test_attribute_fault_log_masks_row_name.py::test_the_wrapper_line_masks_the_name` | Not run |
-| AC-9 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_mask_row_name_boundaries` (lengths 0, 8, 23, 24, 43; a 40-character address) | Not run |
-| AC-10 | 1 | `tests/test_client_registration_trust.py::test_a_fragment_is_refused_and_nothing_is_stored` (parametrised: `https://c/cb#x`, `https://c/cb#`) | Not run |
-| AC-11 | 1 | `tests/test_client_registration_trust.py::test_a_non_list_is_refused_and_nothing_is_stored` (parametrised: a string, `""`, a dict, `{}`, `0`, `False`, a list with a number, a list with `null`) | Not run |
-| AC-12 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_stored_string_matches_by_equality_only` (equal: valid; a prefix, a suffix, `""`: not), `::test_a_stored_string_with_userinfo_matches_nothing`, `::test_a_stored_non_list_matches_nothing` (a dict, `null`, a number) | Not run |
-| AC-13 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_list_registers_and_validates_as_before` (HTTP and `create_client`, a list and a tuple), `::test_absent_and_null_register_as_the_empty_list` | Not run |
+| AC-1 | 1 | `tests/test_property_list_span_codec.py::test_an_rc5_head_with_fields_parses_as_written` | Passing |
+| AC-2 | 1 | `tests/test_property_list_span_codec.py::test_wrap_with_head_fields_is_the_rc5_literal` | Passing |
+| AC-3 | 1 | `tests/test_property_list_span_codec.py::test_an_rc5_span_with_head_fields_reads_updates_and_deletes` | Passing |
+| AC-4 | 1 | same test as AC-3 | Passing |
+| AC-5 | 1 | same test as AC-3 (the all-cut head is a second item in its rows: `head_fields == {}`, `head_fields_cut` named), and `tests/test_property_list_span_codec.py::test_an_rc5_cut_head_parses_as_written` | Passing |
+| AC-6 | 1 | manual: read the paragraph in `docs/migration/v4.0.rst`; the docs build passes (a sentence, no behaviour) | Done: the sentence in `docs/migration/v4.0.rst` ("The release candidates and later 4.x") names every release candidate and the head fields; one sentence says going back is not supported |
+| AC-7 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_dynamodb_lines_mask_the_name` (parametrised: conditional update, conditional delete, `get_attr(strict=False)`) | Passing |
+| AC-8 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_postgresql_lines_mask_the_name` (same three; `get_connection` patched, `importorskip("psycopg")` inside the test), `tests/test_pg_delete_diagnostics.py::test_the_diagnostic_lines_mask_the_name`, `tests/test_attribute_fault_log_masks_row_name.py::test_the_wrapper_line_masks_the_name`, `::test_the_confirmed_write_line_masks_the_name` (added: the verification read) | Passing |
+| AC-9 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_mask_row_name_boundaries` (lengths 0, 8, 23, 24, 43; a 40-character address; `@` at the end), `::test_single_use_mask_is_the_helper` | Passing |
+| AC-10 | 1 | `tests/test_client_registration_trust.py::test_a_fragment_is_refused_and_nothing_is_stored` (parametrised: `https://c/cb#x`, `https://c/cb#`) | Passing |
+| AC-11 | 1 | `tests/test_client_registration_trust.py::test_a_non_list_is_refused_and_nothing_is_stored` (parametrised: a string, `""`, a dict, `{}`, `0`, `False`, a list with a number, a list with `null`) | Passing |
+| AC-12 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_stored_string_matches_by_equality_only` (equal: valid; a prefix, a suffix, `""`: not), `::test_a_stored_string_with_userinfo_matches_nothing`, `::test_a_stored_non_list_matches_nothing` (a dict, `null`, a number) | Passing |
+| AC-13 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_list_registers_and_validates_as_before` (`create_client`, a list and a tuple), `::test_a_list_registers_over_http_as_before`, `::test_absent_and_null_register_as_the_empty_list` | Passing |
 | AC-19 | 2 | `tests/test_mcp_tool_failure_results.py` (existing sync legs) and `tests/test_async_mcp_handler.py` (existing) | Not run |
 | AC-20 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_runs_and_answers_like_a_sync_one` (a plain `def` test: no loop running, the Flask path) and `::test_an_async_tool_runs_with_a_loop_running` | Not run |
 | AC-21 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_prompt_runs_and_answers_like_a_sync_one` (plain `def`) | Not run |
 | AC-22 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_resource_runs_and_answers_like_a_sync_one` (plain `def`) | Not run |
 | AC-23 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_a_raising_async_tool_answers_and_logs_like_a_sync_one` (plain `def`; parametrised over the exceptions of `tests/test_mcp_tool_failure_results.py:175`, `RuntimeError` among them; envelope equal, exactly one ERROR line), and the synchronous legs added at `tests/test_mcp_tool_failure_results.py:197`, `:245`, `:259` | Not run |
 | AC-24 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` (plain `def`; the context is set by the handler's own `_set_mcp_runtime_context`, not seeded by the test) | Not run |
-| AC-25 | 1 | `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (`new_gen` pinned, literal bytes) | Not run |
-| AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` | Not run |
+| AC-25 | 1 | `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (`new_gen` pinned, literal bytes) | Passing |
+| AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` | Passing |
 | AC-34 | 2 | `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited"), and `::test_a_public_caller_handles_it_once` (through `execute_action_hooks`: handled once, the hook not run again) | Not run |
 | AC-37 | 2 | `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` (parametrised: no loop running, a loop running), and `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` | Not run |
 | AC-38 | 2 | manual: read the hooks reference's Flask lines and the changelog entry; the docs build passes (text, no behaviour) | Not run |
-| AC-27 | 1 | `tests/test_sync_processed_none_log_line.py::test_all_duplicates_is_info` (parametrised: sync, async; asserts the baseline fetch was made) | Not run |
-| AC-28 | 1 | `tests/test_sync_processed_none_log_line.py::test_queued_or_refused_is_a_warning_with_counts` (parametrised: sync, async; one case each for queued, refused and resync-triggered) | Not run |
-| AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause` | Not run |
-| AC-30 | 1 | `tests/test_callback_pending_drain.py::test_a_swap_that_keeps_losing_is_logged_as_contention`, and `tests/test_db_fault_http.py::test_pending_queue_contention_answers_503` | Not run |
-| AC-31 | 1 | `tests/test_callback_pending_drain.py::test_a_store_fault_in_the_swap_is_still_a_database_fault` (parametrised: the fault in the read, in `create_attr_if_absent`, in `conditional_update_attr`; one try, the sleep not called) | Not run |
-| AC-35 | 1 | `tests/test_callback_pending_drain.py::test_a_contended_prune_is_logged_as_contention` | Not run |
+| AC-27 | 1 | `tests/test_sync_processed_none_log_line.py::test_all_duplicates_is_info` (parametrised: sync, async; asserts the baseline fetch was made) | Passing |
+| AC-28 | 1 | `tests/test_sync_processed_none_log_line.py::test_queued_or_refused_is_a_warning_with_counts` (parametrised: sync, async; one case each for queued, refused and resync-triggered) | Passing |
+| AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause` | Passing |
+| AC-30 | 1 | `tests/test_callback_pending_drain.py::test_a_swap_that_keeps_losing_is_logged_as_contention`, `::test_contention_reaches_the_delivery_as_contention` (added: sync and async delivery), and `tests/test_db_fault_http.py::test_pending_queue_contention_answers_503` (Flask and FastAPI) | Passing |
+| AC-31 | 1 | `tests/test_callback_pending_drain.py::test_a_store_fault_in_the_swap_is_still_a_database_fault` (parametrised: the fault in the read, in `create_attr_if_absent`, in `conditional_update_attr`; one try, the sleep not called) | Passing |
+| AC-35 | 1 | `tests/test_callback_pending_drain.py::test_a_contended_prune_is_logged_as_contention` | Passing |
 
 ## Spec Delta
 
@@ -608,16 +608,77 @@ WARNING, PostgreSQL ERROR); the tests assert the text, not the level.
 
 ### Verification
 
-- [ ] Run the contract's `### Checks` fast tier verbatim
-- [ ] Part A: the two mutation runs are recorded, and the new tests went
-  red on each
-- [ ] Part B: every `logger.` call and every `DbError(` in
+- [x] Run the contract's `### Checks` fast tier (7,078 passed, 202
+  skipped, 2026-11-30; run with `-n auto -p no:rerunfailures`, not
+  verbatim)
+- [x] Full tier, 2026-11-30: `verify_groups.py` clean; DynamoDB 9,086
+  passed, 228 skipped; PostgreSQL 8,789 passed, 525 skipped; docs build
+  clean
+- [x] Part A: the two mutation runs are recorded, and the new tests went
+  red on each (below)
+- [x] Part B: every `logger.` call and every `DbError(` in
   `actingweb/db/dynamodb/attribute.py`,
   `actingweb/db/postgresql/attribute.py`, `actingweb/attribute.py` and
   `actingweb/email_sign_in.py` that receives a row name is read; none
   passes it unmasked (`%s` arguments included)
 
-### Implementation Status: Not Started
+### Implementation Notes (2026-11-30)
+
+**Part A.** The pins are green before any change, as planned (the
+red-first exception for pins). The capture ran on a fresh
+`git archive v4.0.0rc5 actingweb tests` tree with `actingweb.__file__`
+asserted inside it; the script is recorded whole above the literals, and
+a one-off comparison checked every pasted row (meta, both heads, the
+keyed head, six body rows) byte for byte against the script's JSON dump.
+Head-field declaration: eight names (`id`, `title`, `n`, `ratio`, `ok`,
+`none`, `folder`, `preview`), `max_bytes` 256, so `preview` (300
+characters) is cut and `folder` absent; the all-cut item has `id`,
+`title` and `preview` of 300 characters each. The keyed head has no body
+rows in the fixture; it is parsed (AC-1) and wrapped (AC-2) only.
+
+Mutation runs (each reverted, `git diff --quiet -- actingweb` after):
+
+| Mutation | Red | `TestSpanHead` |
+| --- | --- | --- |
+| `_head_obj()` writes `cut` before `no` | `test_wrap_with_head_fields_is_the_rc5_literal`, `test_a_declared_list_stores_the_rc5_head` (property and attribute) | green |
+| `cut` renamed in `_head_obj()` and `_parse_span_head()` | all five new tests (AC-25 in both runs) | `test_round_trip` and three `test_a_malformed_head_parses_as_no_head` cases red |
+
+The order swap leaves the parse tests green (parsing does not depend on
+order); only the byte literals catch it, which is what they are for.
+
+**Part B.** Deviation: the verification read found two more lines that
+name a row, `InternalStore.set_confirmed`'s "Could not confirm the write
+of {k}" (`actingweb/attribute.py:129`, `:132`); both are masked, with
+`test_the_confirmed_write_line_masks_the_name`. A name there is usually a
+short property name and now shows as `***`. The boundary tests failed
+on the missing helper (an import, the one way a new function can be
+red); every other Part B test failed on its behaviour first.
+`OAuth2ClientManager.create_client` and `POST /oauth/register` both
+reach `_checked_redirect_uris`; a tuple is stored as a list. A stored
+string whose URI `urlparse` cannot split matches nothing (a `ValueError`
+there is answered False, not raised). The userinfo URI joins AC-10's
+parameters, as planned.
+
+**Part C.** The contention fault is `DbContention` in
+`actingweb/db/exceptions.py`, a `DbError` subclass whose text is
+`contention on the callback pending queue for actor ...`; the
+integrations log it as `Request answered 503: ...` at WARNING, and the
+prune as `Pruning processed callbacks met contention ...`. A new public
+exception name in a release candidate of the major; the migration guide
+lists it beside `DeletionInProgress`. The pause is
+`random.uniform(0.005, 0.024)` through `_contention_pause` (patched in the
+tests), four pauses at most. AC-31's read and create cases were green
+before the change (one try and no pause already held there); its
+conditional-update case went red (five tries), as did AC-29, AC-30 and
+AC-35. `ProcessResult` is now imported at the top of
+`interface/subscription_manager.py` (no cycle).
+
+Todos: `conditional-update-fault-log-names-the-row.md` and
+`oauth-redirect-uri-registration-checks.md` deleted with their rows;
+`subscriber-gap-timeout-logged-while-in-step.md` reduced to the
+handler-pool item, its row renamed.
+
+### Implementation Status: Complete
 
 ---
 

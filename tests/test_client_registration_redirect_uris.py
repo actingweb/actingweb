@@ -1,0 +1,130 @@
+"""Redirect URIs at registration and at validation
+(thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md, Part B:
+AC-12, AC-13).
+
+A stored list matches by membership; a stored string (registered before
+4.0.0 checked the type) by equality, unless it carries a user name or
+password; anything else matches nothing, and nothing is raised.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from actingweb.constants import OAUTH2_SYSTEM_ACTOR
+from actingweb.oauth2_server.client_registry import MCPClientRegistry
+from tests.mcp_oauth_server_helpers import make_handler, make_server, no_actor_store
+from tests.mcp_token_double import make_config
+
+OWNER = "actor-owner"
+CLIENT = "mcp_" + "0" * 32
+
+
+@pytest.fixture
+def registry() -> Iterator[MCPClientRegistry]:
+    config, _store = make_config()
+    with (
+        mock.patch(
+            "actingweb.oauth2_server.system_actor.ensure_oauth2_system_actor",
+            return_value=OAUTH2_SYSTEM_ACTOR,
+        ),
+        mock.patch("actingweb.mcp.invalidation.evict_caches_for_actor"),
+        mock.patch(
+            "actingweb.permission_integration.default_client_trust_type",
+            return_value="mcp_client",
+        ),
+    ):
+        yield MCPClientRegistry(config)
+
+
+def _seed(registry: MCPClientRegistry, redirect_uris: Any) -> None:
+    """A client row as an earlier release stored it: registration now
+    refuses these values, so the row is written directly."""
+    registry._store_client(  # pyright: ignore[reportPrivateUsage]
+        OWNER,
+        CLIENT,
+        {"client_id": CLIENT, "client_name": "Old", "redirect_uris": redirect_uris},
+    )
+    registry._update_global_index(CLIENT, OWNER)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_stored_string_matches_by_equality_only(registry: MCPClientRegistry) -> None:
+    _seed(registry, "https://a.example/cb")
+    assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb") is True
+    for other in (
+        "https://a.example",
+        "/cb",
+        "a.example/cb",
+        "",
+        "https://a.example/cbx",
+    ):
+        assert registry.validate_redirect_uri(CLIENT, other) is False, other
+
+
+def test_a_stored_string_with_userinfo_matches_nothing(
+    registry: MCPClientRegistry,
+) -> None:
+    _seed(registry, "https://a.example@b.example/cb")
+    assert (
+        registry.validate_redirect_uri(CLIENT, "https://a.example@b.example/cb")
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{"https://a.example/cb": 1}, None, 7],
+    ids=["dict", "null", "number"],
+)
+def test_a_stored_non_list_matches_nothing(
+    registry: MCPClientRegistry, stored: Any
+) -> None:
+    _seed(registry, stored)
+    assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb") is False
+
+
+URIS = ["https://a.example/cb", "http://localhost:3000/callback"]
+
+
+@pytest.mark.parametrize("shape", [list, tuple], ids=["list", "tuple"])
+def test_a_list_registers_and_validates_as_before(
+    registry: MCPClientRegistry, shape: Any
+) -> None:
+    """``create_client`` (the SDK path) with a list or a tuple."""
+    from actingweb.interface.oauth_client_manager import OAuth2ClientManager
+
+    manager = OAuth2ClientManager(OWNER, registry.config)
+    manager._registry = registry  # pyright: ignore[reportPrivateUsage]
+    with no_actor_store():
+        client = manager.create_client("App", redirect_uris=shape(URIS))
+    assert client["redirect_uris"] == URIS
+    for uri in URIS:
+        assert registry.validate_redirect_uri(client["client_id"], uri) is True
+    assert registry.validate_redirect_uri(client["client_id"], URIS[0] + "x") is False
+
+
+def test_a_list_registers_over_http_as_before(registry: MCPClientRegistry) -> None:
+    server = make_server(registry.config)
+    server.client_registry = registry
+    handler = make_handler(
+        server, body={"client_name": "App", "redirect_uris": URIS}, json_body=True
+    )
+    with no_actor_store():
+        out = handler._handle_client_registration()  # pyright: ignore[reportPrivateUsage]
+    assert handler.response.status_code == 201
+    assert out["redirect_uris"] == URIS
+    assert registry.validate_redirect_uri(out["client_id"], URIS[1]) is True
+
+
+@pytest.mark.parametrize("body", [{}, {"redirect_uris": None}], ids=["absent", "null"])
+def test_absent_and_null_register_as_the_empty_list(
+    registry: MCPClientRegistry, body: dict[str, Any]
+) -> None:
+    with no_actor_store():
+        client = registry.register_client(OWNER, {"client_name": "App", **body})
+    assert client["redirect_uris"] == []
+    assert registry.validate_redirect_uri(client["client_id"], "https://a/cb") is False

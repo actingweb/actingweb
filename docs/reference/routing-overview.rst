@@ -249,7 +249,10 @@ ActingWeb is the OAuth2 authorization server for MCP clients (enabled with
   is empty after sanitising, is 400 ``invalid_client_metadata``, as is a
   ``client_credentials`` grant or a ``trust_type`` the client list does not
   offer (4.0; an actor's owner creates such a client with
-  ``OAuth2ClientManager.create_client``). A client
+  ``OAuth2ClientManager.create_client``), and so is ``redirect_uris`` that
+  is neither absent, ``null`` nor a list of strings, or that holds a URI
+  with a user name, a password or a ``#`` (4.0; the description is a fixed
+  text naming the rule). A client
   whose trust row cannot be created (its actor is missing, the trust is
   refused, or an unexpected error) is 500 ``{"error": "server_error",
   "error_description": "Client registration failed"}`` and nothing of it is

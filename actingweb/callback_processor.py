@@ -8,6 +8,7 @@ import asyncio
 import copy
 import json
 import logging
+import random
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from .db.exceptions import DbError
+from .db.exceptions import DbContention, DbError
 
 if TYPE_CHECKING:
     from .interface.actor_interface import ActorInterface
@@ -36,6 +37,16 @@ def _deleted_names(data: Any) -> list[str]:
         elif isinstance(value, dict) and value.get("operation") == "delete_all":
             names.append(str(name))
     return names
+
+
+# The longest pause between two tries of a contended pending-queue write:
+# four pauses stay under 100 ms.
+_PENDING_SWAP_PAUSE_MAX = 0.024
+
+
+def _contention_pause(seconds: float) -> None:
+    """The pause between two tries of a contended pending-queue write."""
+    time.sleep(seconds)
 
 
 class ProcessResult(Enum):
@@ -634,12 +645,17 @@ class CallbackProcessor:
         """Change the queue by compare-and-swap. ``change`` gets the stored
         callbacks and returns the new list, or ``None`` to leave the row as
         it is; it is called again on a fresh read when another delivery
-        wrote the row first (one delivery queues while another prunes).
-        Raises ``DbError`` when the write keeps losing or faults."""
+        wrote the row first (one delivery queues while another prunes),
+        after a short pause (at most 25 ms each, under 100 ms in all: no
+        longer than the store calls that already block here).
+        Raises ``DbContention`` when the write keeps losing, and ``DbError``
+        at once when the store faults."""
         from .attribute import Attributes
 
         name = self._get_pending_key(peer_id, subscription_id)
-        for _ in range(self._PENDING_SWAP_TRIES):
+        for attempt in range(self._PENDING_SWAP_TRIES):
+            if attempt:
+                _contention_pause(random.uniform(0.005, _PENDING_SWAP_PAUSE_MAX))
             row = self._read_pending_row(peer_id, subscription_id)
             stored = (row.get("callbacks") or []) if isinstance(row, dict) else []
             callbacks = change(list(stored))
@@ -655,9 +671,12 @@ class CallbackProcessor:
                 # Raises DbError on a fault; False when a row exists now.
                 if db.create_attr_if_absent(name=name, data=written):
                     return
-            elif db.conditional_update_attr(name=name, old_data=row, new_data=written):
+            # Strict: a fault raises; False is only a condition that failed.
+            elif db.conditional_update_attr(
+                name=name, old_data=row, new_data=written, strict=True
+            ):
                 return
-        raise DbError("callback pending queue", self._actor.id)
+        raise DbContention("callback pending queue", self._actor.id)
 
     def _add_pending(
         self,
@@ -840,6 +859,8 @@ class CallbackProcessor:
                     # that fails leaves a gap the gap timeout resyncs, as
                     # kept entries would wait for it too).
                     self._prune_pending(peer_id, subscription_id, batch[-1].sequence)
+                except DbContention as e:  # folds DbError: best-effort prune
+                    logger.warning(f"Pruning processed callbacks met {e}")
                 except DbError as e:  # folds DbError: best-effort prune
                     logger.error(f"Pruning processed callbacks faulted: {e}")
         else:

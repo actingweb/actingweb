@@ -711,6 +711,13 @@ The changes, one line each
     needs the ``delete`` grant to delete through ``/items``. The web UI's
     list pages, ``GET .../metadata`` and the metadata in property listings
     still read without a hook.
+39. **A bulk list update is checked whole before it writes** (see
+    `Hooks`_): its whole-list ``post`` hook is asked before anything is
+    written, a batch that deletes one index twice answers 400, a new list's
+    description asks the metadata hook, and a ``"*"`` hook runs once for
+    ``GET`` and ``DELETE /properties``. ``GET /items`` matches a ``get``
+    hook's answer to storage indices by value: a hook that both drops and
+    changes items, or reorders them, gives items an id field.
 
 
 .. _v40-every-application:

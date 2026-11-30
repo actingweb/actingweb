@@ -5,6 +5,22 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.0.0rc5: November 30, 2026
+----------------------------
+
+.. note::
+
+   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
+   here") before upgrading.** From 4.0.0rc4 there is no new upgrade step:
+   no migration, no new operator command to run. Every list route now asks
+   the application's property hook (a security fix: rc1 to rc4 wrote list
+   items and metadata through ``/items``, the metadata ``PUT``, bulk
+   ``items`` and the web UI without it), so an application whose property
+   hook treats every value as the whole list dispatches on ``path``; see
+   items 38 and 39 of the guide's one-line list. A start now reads one
+   store-layout marker (``StoreLayoutNewer``); head fields of large list
+   items and ``mcp_tool(meta=)`` are opt-in.
+
 SECURITY
 ~~~~~~~~
 

@@ -127,26 +127,82 @@ def _schema_problems(database: str) -> list[str]:
 def _email_marker(config: Any) -> dict[str, Any] | None:
     """The email-as-creator marker, read without constructing the backend
     (on DynamoDB its constructor creates a missing table)."""
-    from actingweb.constants import READINESS_BUCKET, READINESS_STORE
     from actingweb.maintenance.email_as_creator import MARKER_NAME
+
+    return _readiness_marker(config, MARKER_NAME)
+
+
+def layout_refusal(row: Any) -> str | None:
+    """What a start must say about the store-layout marker's row (4.0), or
+    None when this release may serve the store. One decision for
+    ``check_ready()`` and this command. No row, or a row whose layout is
+    this release's or lower, is fine; a row that is present but holds no
+    layout number this release can read refuses (fails closed)."""
+    from actingweb.constants import (
+        READINESS_BUCKET,
+        READINESS_STORE,
+        STORE_LAYOUT,
+        STORE_LAYOUT_MARKER,
+    )
+
+    if row is None:
+        return None
+    data = row.get("data") if isinstance(row, dict) else row
+    layout = data.get("layout") if isinstance(data, dict) else None
+    if not isinstance(layout, int) or isinstance(layout, bool):
+        return (
+            f"The store-layout marker ({READINESS_STORE}/{READINESS_BUCKET}/"
+            f"{STORE_LAYOUT_MARKER}) holds no layout number this release can "
+            "read; a later release wrote it. Run that release."
+        )
+    if layout <= STORE_LAYOUT:
+        return None
+    by = data.get("by") if isinstance(data, dict) else None
+    why = data.get("why") if isinstance(data, dict) else None
+    return (
+        f"This store was re-laid to layout {layout} by "
+        f"{by or 'a later release'}{f' ({why})' if why else ''}; this release "
+        f"reads layout {STORE_LAYOUT}. Run {by or 'that release'} or later: "
+        "this release would misread the store."
+    )
+
+
+def _layout_marker(config: Any) -> Any:
+    """The store-layout marker a later release's operator step writes."""
+    from actingweb.constants import STORE_LAYOUT_MARKER
+
+    return _readiness_row(config, STORE_LAYOUT_MARKER)
+
+
+def _readiness_row(config: Any, marker_name: str) -> Any:
+    """A readiness marker's value, read without constructing the backend
+    (on DynamoDB its constructor creates a missing table); None when there
+    is none."""
+    from actingweb.constants import READINESS_BUCKET, READINESS_STORE
 
     try:
         if config.database == "postgresql":
             from actingweb.db import get_attribute
 
             row = get_attribute(config).get_attr_strict(
-                READINESS_STORE, READINESS_BUCKET, MARKER_NAME
+                READINESS_STORE, READINESS_BUCKET, marker_name
             )
         else:
             from actingweb.db.dynamodb.attribute import DbAttribute
 
             row = DbAttribute.get_attr_strict(
-                READINESS_STORE, READINESS_BUCKET, MARKER_NAME
+                READINESS_STORE, READINESS_BUCKET, marker_name
             )
     except Exception as e:  # folds DbError: a missing table is no marker
         if _missing_table(e):
             return None
         raise
+    return row
+
+
+def _readiness_marker(config: Any, marker_name: str) -> dict[str, Any] | None:
+    """A readiness marker's value (a dict), or None."""
+    row = _readiness_row(config, marker_name)
     data = row.get("data") if isinstance(row, dict) else None
     return data if isinstance(data, dict) else None
 
@@ -267,6 +323,13 @@ def run(args: argparse.Namespace) -> int:
             "'actingweb-unique-creators creator-to-email', then its --apply"
         )
 
+    def layout() -> tuple[str, str]:
+        refusal = layout_refusal(_layout_marker(config))
+        return (READY, "") if refusal is None else ("REFUSED", refusal)
+
+    # First, as at start-up: on a re-laid store the other gates' answers
+    # are about data this release would misread.
+    gate("store layout", layout)
     gate("reverse lookup", lookup)
     gate("creator uniqueness", uniqueness)
     gate("attribute lists", schema)

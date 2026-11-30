@@ -88,6 +88,9 @@ def create_test_app(
         # ceiling at its defaults, so without this the PostgreSQL CI run
         # would not exercise the span and 413 paths DynamoDB takes.
         .with_list_item_limits(span_threshold=390_000, max_bytes=4 * 2**20)
+        # One declared list (test_property_list_spans.py, AC-29): its head
+        # fields must change no response or diff.
+        .with_list_head_fields(property_lists={"hdocs": ["id", "title"]})
     )
 
     # Optional: Add OAuth2 configuration for OAuth tests
@@ -467,10 +470,16 @@ def _add_recording_hooks(aw_app: ActingWebApp) -> None:
         """Passes every value through; collects its arguments while a test
         asks (``_wire.property_hook_paths``), as a consumer's wildcard guard
         reads them."""
-        from ._wire import PROPERTY_HOOK_PATHS
+        from ._wire import PROPERTY_HOOK_PATHS, PROPERTY_REFUSE
 
         if PROPERTY_HOOK_PATHS["on"]:
             PROPERTY_HOOK_PATHS["seen"].append((operation, list(path)))
+        if (
+            len(path) > 1
+            and path[0] in PROPERTY_REFUSE["lists"]
+            and operation in ("put", "delete")
+        ):
+            return None
         return value
 
     @aw_app.method_hook("wire_ping")

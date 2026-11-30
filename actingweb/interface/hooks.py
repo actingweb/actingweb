@@ -200,6 +200,45 @@ def _get_auto_schemas(
     return input_schema, output_schema
 
 
+def _declares_property_name(func: Callable[..., Any]) -> bool:
+    """Whether a property hook takes ``property_name`` by keyword: a
+    keyword-only parameter, or a positional one after ``actor, operation,
+    value, path``. ``**kwargs`` alone does not count (the name is opt-in),
+    and a parameter in one of the first four places is the positional
+    argument it has always been given.
+
+    ``functools.wraps`` wrappers are unwrapped one level at a time, and
+    only through a wrapper that can pass a keyword on (it takes
+    ``**kwargs``): the first level that lists its own parameters decides.
+    So ``(actor, operation, value, path)`` and ``(*args)`` wrappers are not
+    given the name (they could not take it; verification V6 and its
+    re-review), and ``(*args, **kwargs)`` around a hook that declares it is
+    (the re-review found it refused)."""
+    level: Any = func
+    for _ in range(100):  # a __wrapped__ cycle is not followed forever
+        try:
+            own = inspect.signature(level, follow_wrapped=False)
+        except (TypeError, ValueError):
+            return False
+        # This level's own ``property_name`` decides first: a wrapper that
+        # declares it (and also takes ``**kwargs``) needs it (the final
+        # check: it was unwrapped past and raised).
+        for position, param in enumerate(own.parameters.values()):
+            if param.name != "property_name":
+                continue
+            if param.kind is inspect.Parameter.KEYWORD_ONLY:
+                return True
+            return (
+                param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and position >= 4
+            )
+        kinds = {p.kind for p in own.parameters.values()}
+        if inspect.Parameter.VAR_KEYWORD in kinds and hasattr(level, "__wrapped__"):
+            level = level.__wrapped__
+            continue
+        return False
+    return False
+
+
 _trust_approved_warned = False
 
 
@@ -361,6 +400,9 @@ class HookRegistry:
 
     def __init__(self) -> None:
         self._property_hooks: dict[str, dict[str, list[Callable[..., Any]]]] = {}
+        # Property hooks that declare a ``property_name`` keyword (4.0.0),
+        # by id: they are given the name the request addresses.
+        self._property_hooks_named: set[int] = set()
         self._callback_hooks: dict[str, list[Callable[..., Any]]] = {}
         # Hooks registered with ``allow_anonymous=True`` (4.0), by name: the
         # only hooks an unauthenticated POST to that name runs.
@@ -500,6 +542,16 @@ class HookRegistry:
             logger.error(f"Error in property hook permission check: {e}")
             return False
 
+    def _property_hook_kwargs(
+        self, hook: Callable[..., Any], property_name: str
+    ) -> dict[str, str]:
+        """``{"property_name": ...}`` for a hook that declared it, else
+        ``{}``: a hook with the four-argument signature is called as
+        before."""
+        if id(hook) in self._property_hooks_named:
+            return {"property_name": property_name}
+        return {}
+
     def register_property_hook(
         self, property_name: str, func: Callable[..., Any]
     ) -> None:
@@ -508,8 +560,13 @@ class HookRegistry:
 
         Args:
             property_name: Name of property to hook ("*" for all properties)
-            func: Function with signature (actor, operation, value, path) -> Any
+            func: Function with signature (actor, operation, value, path) -> Any;
+                one that also declares a keyword-only ``property_name``
+                parameter (or one after the four positional ones) is given
+                the name the request addresses on every call (4.0.0)
         """
+        if _declares_property_name(func):
+            self._property_hooks_named.add(id(func))
         if property_name not in self._property_hooks:
             self._property_hooks[property_name] = {
                 "get": [],
@@ -773,7 +830,12 @@ class HookRegistry:
             for hook in hooks:
                 try:
                     value = self._execute_hook_in_sync_context(
-                        hook, actor, operation, value, path
+                        hook,
+                        actor,
+                        operation,
+                        value,
+                        path,
+                        **self._property_hook_kwargs(hook, property_name),
                     )
                     if value is None and operation in ["put", "post"]:
                         # Hook rejected the operation
@@ -785,13 +847,20 @@ class HookRegistry:
                     if operation in ["put", "post"]:
                         return None
 
-        # Execute hooks for all properties
-        if "*" in self._property_hooks:
+        # Execute hooks for all properties; for the whole collection
+        # (``property_name == "*"``) they ran above, as its own hooks, and
+        # ran twice before 4.0.0.
+        if "*" in self._property_hooks and property_name != "*":
             hooks = self._property_hooks["*"].get(operation, [])
             for hook in hooks:
                 try:
                     value = self._execute_hook_in_sync_context(
-                        hook, actor, operation, value, path
+                        hook,
+                        actor,
+                        operation,
+                        value,
+                        path,
+                        **self._property_hook_kwargs(hook, property_name),
                     )
                     if value is None and operation in ["put", "post"]:
                         return None
@@ -1284,10 +1353,11 @@ class HookRegistry:
             hooks = self._property_hooks[property_name].get(operation, [])
             for hook in hooks:
                 try:
+                    named = self._property_hook_kwargs(hook, property_name)
                     if inspect.iscoroutinefunction(hook):
-                        value = await hook(actor, operation, value, path)
+                        value = await hook(actor, operation, value, path, **named)
                     else:
-                        value = hook(actor, operation, value, path)
+                        value = hook(actor, operation, value, path, **named)
 
                     if value is None and operation in ["put", "post"]:
                         # Hook rejected the operation
@@ -1299,15 +1369,18 @@ class HookRegistry:
                     if operation in ["put", "post"]:
                         return None
 
-        # Execute hooks for all properties
-        if "*" in self._property_hooks:
+        # Execute hooks for all properties; for the whole collection
+        # (``property_name == "*"``) they ran above, as its own hooks, and
+        # ran twice before 4.0.0.
+        if "*" in self._property_hooks and property_name != "*":
             hooks = self._property_hooks["*"].get(operation, [])
             for hook in hooks:
                 try:
+                    named = self._property_hook_kwargs(hook, property_name)
                     if inspect.iscoroutinefunction(hook):
-                        value = await hook(actor, operation, value, path)
+                        value = await hook(actor, operation, value, path, **named)
                     else:
-                        value = hook(actor, operation, value, path)
+                        value = hook(actor, operation, value, path, **named)
 
                     if value is None and operation in ["put", "post"]:
                         return None

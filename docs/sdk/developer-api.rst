@@ -75,7 +75,9 @@ given or the backend reports failure; DynamoDB raises on a failed save).
 ``actor.property_lists`` is only summarized here -- see
 :doc:`../guides/property-lists` for the full API (``to_list()``,
 ``find()``, ``items_with_handles()``, the identity-addressed mutators, the
-idempotent ``append_once()``, and REST usage).
+idempotent ``append_once()``, the head fields a body-free read returns for a
+large item (``with_list_head_fields()``, ``items_with_handles_from_rows()``,
+``refresh_head_fields()``), and REST usage).
 
 PropertyStore
 =============

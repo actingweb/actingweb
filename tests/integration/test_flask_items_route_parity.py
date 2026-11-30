@@ -90,3 +90,55 @@ class TestFlaskItemsRoute:
             ]
         finally:
             client.delete(f"/{actor_id}", headers=auth_headers)
+
+    def test_with_no_hook_every_items_action_and_the_metadata_put_store_as_before(
+        self, client
+    ):
+        """4.0.0, list-hooks plan Phase 2 (AC-6): an application with no
+        property hook sees ``/items`` update and delete and the metadata
+        PUT answer and store as they did."""
+        response = client.post("/", json={"creator": "flask-parity-2@example.com"})
+        assert response.status_code == 201
+        actor_data = response.get_json()
+        actor_id = actor_data["id"]
+        auth = _basic_auth_header(actor_data["creator"], actor_data["passphrase"])
+        items = f"/{actor_id}/properties/notes/items"
+        try:
+            client.post(
+                f"/{actor_id}/properties",
+                json={"notes": {"_type": "list"}},
+                headers=auth,
+            )
+            for item in ["a", "b", "c"]:
+                r = client.post(
+                    items, json={"action": "add", "item_value": item}, headers=auth
+                )
+                assert r.status_code == 201
+                assert r.get_json()["success"] is True
+            r = client.post(
+                items,
+                json={"action": "update", "item_index": 1, "item_value": "B"},
+                headers=auth,
+            )
+            assert r.status_code == 204
+            r = client.post(
+                items, json={"action": "delete", "item_index": 0}, headers=auth
+            )
+            assert r.status_code == 204
+            r = client.put(
+                f"/{actor_id}/properties/notes/metadata",
+                json={"description": "d", "explanation": "e"},
+                headers=auth,
+            )
+            assert r.status_code == 204
+            data = client.get(items, headers=auth).get_json()
+            assert data["items"] == [
+                {"index": 0, "item": "B"},
+                {"index": 1, "item": "c"},
+            ]
+            meta = client.get(
+                f"/{actor_id}/properties/notes/metadata", headers=auth
+            ).get_json()
+            assert (meta["description"], meta["explanation"]) == ("d", "e")
+        finally:
+            client.delete(f"/{actor_id}", headers=auth)

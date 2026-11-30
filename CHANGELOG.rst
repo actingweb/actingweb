@@ -5,6 +5,195 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.0.0rc5: November 30, 2026
+----------------------------
+
+.. note::
+
+   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
+   here") before upgrading.** From 4.0.0rc4 there is no new upgrade step:
+   no migration, no new operator command to run. Every list route now asks
+   the application's property hook (a security fix: rc1 to rc4 wrote list
+   items and metadata through ``/items``, the metadata ``PUT``, bulk
+   ``items`` and the web UI without it), so an application whose property
+   hook treats every value as the whole list dispatches on ``path``; see
+   items 38 and 39 of the guide's one-line list. A start now reads one
+   store-layout marker (``StoreLayoutNewer``); head fields of large list
+   items and ``mcp_tool(meta=)`` are opt-in.
+
+SECURITY
+~~~~~~~~
+
+- **A peer with a write grant on a list could store, change or delete items
+  the application's property hook refuses.** ``POST
+  /properties/<list>/items`` (``add``, ``update``, ``delete``), ``PUT
+  /properties/<list>/metadata``, a ``_type: list`` ``POST`` carrying a
+  description or explanation (for a new list or one that exists) and the
+  item entries of a bulk ``POST /properties`` wrote without
+  asking the hook, the web UI's list forms asked it only with the read-only
+  probe (``{}``), never with the item, and ``GET
+  /properties/<list>/items`` served every item without the ``get`` hook,
+  while the path forms (``PUT`` and ``DELETE /properties/<list>/<n>``,
+  ``POST`` and ``GET /properties/<list>``) asked it. A peer granted
+  ``write`` on the list, and the owner's own clients, could therefore pass a
+  hook that validates, transforms or refuses items, and delete items with
+  ``write`` alone. 3.15.x and earlier, and 4.0.0rc1 to rc4, are affected;
+  on those, grant no peer ``write`` on a list whose hook must hold, or put
+  the check in the storage layer, and upgrade. Every item and metadata
+  write, ``GET /items`` and the path-form reads now ask the hook (the web
+  UI's list and item pages still read without the ``get`` hook, and ``GET
+  .../metadata`` and the metadata in property listings without any hook):
+  an item write asks ``put`` with the item and ``[name, "<n>"]``
+  (on an append the index it will most likely land at, advisory), an item
+  delete asks ``delete`` with the stored item and ``[name, "<n>"]``, a
+  metadata change asks ``put`` with a dict of the fields sent and ``[name,
+  "metadata"]`` (the ``description`` and ``explanation`` of the dict it
+  returns are stored as text; a field it leaves out is unchanged, so a
+  hook that returns ``{}`` changes nothing), ``GET
+  /items`` asks the whole-list ``get`` with all items and ``[]``, and each
+  bulk entry asks its hook in the validation pass, before anything is
+  written. The bulk update's whole-list ``post`` hook is asked with the
+  list as the batch will leave it and ``[name]``, also before anything is
+  written; it ran after the writes, so a refusal answered 403 with the
+  batch stored. The hook's return value is what is stored, announced to
+  subscribers and checked against the item-size ceiling (413). A refused
+  ``add`` or ``update`` answers 400 ``Item rejected by hooks``, a refused
+  delete 403 (the item stays), a refused bulk entry or bulk ``post`` 403
+  with nothing of that list's batch applied, a refused metadata change 400 ``Metadata rejected
+  by hooks``, and a hook's own permission check that denies answers 403.
+  An application that
+  registers no property hook sees no change. **Behavior change:** a hook
+  registered for a list (or ``"*"``) is now also given list items (``path
+  == [name, "<n>"]``) and metadata dicts (``path == [name, "metadata"]``);
+  a hook that treats every ``put`` value as the whole list, or as an item,
+  dispatches on ``path``. **Behavior change:** a ``delete`` through
+  ``/items``, and an index-only entry of a bulk update from a peer, need
+  the ``delete`` grant, as ``DELETE /properties/<list>/<n>`` does; a peer
+  whose grant allows ``write`` but not ``delete`` gets 403. **Behavior
+  change:** clients of ``/items``, of the metadata ``PUT`` and of the bulk
+  update can get 400 or 403 where they got 201 or 204; a client that needs
+  to know what the hook stored reads it back. **Behavior change:** ``GET
+  /properties/<list>/items`` serves the whole-list ``get`` hook's answer
+  (an index a client sends back names the item it was shown when the hook
+  keeps the items' order and either only drops items or only changes them
+  in place: the same number of items keeps their storage indices; a
+  different number keeps the storage index of each item equal to one it was
+  given, matched in order, and lists an item the hook made up, or one equal
+  to more than one stored item, with ``"index": null``. Indices are matched
+  by value, not by where an item came from, so a hook that both drops and
+  changes items, reorders them, or hides one and adds another can be given
+  another item's index: give such items an id field and act on that) and answers 404 for ``None`` or anything but a list.
+  **Behavior change:** a bulk ``POST /properties`` whose ``items`` delete
+  one index twice answers 400 with nothing written (on a v2 list it
+  removed one row; on a v1 list it also removed the next item, which the
+  ``delete`` hook was never asked about). **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
+  that already exists writes only the metadata the hook returned; a bare
+  ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
+  the metadata as it is. **Behavior change:** on
+  ``/items`` an ``item_index`` that is out of range, negative or not a
+  canonical non-negative integer answers 400 and calls no hook (a JSON
+  ``1.9`` or ``true`` was truncated to ``1``), and a body that is not a JSON
+  object answers 400 there and on the metadata ``PUT``. **Behavior
+  change:** in the web UI, adding, updating (by index or by rank) and
+  deleting an item, and the metadata form, ask the hook with the real item
+  or metadata after the read-only probe (``put`` with ``{}`` and
+  ``[name]``, unchanged, which still alone decides "read-only"); a refusal
+  shows "The item was refused by the application; nothing was saved"
+  (400), "The application refused the change; nothing was saved" (400) or
+  "The application refused the delete; nothing was deleted" (403) with a
+  link back. **Behavior change:** deleting the whole list from the web UI
+  gives the ``delete`` hook the list's items, where it gave ``{}``, as
+  ``DELETE /properties/<list>`` does; a list it cannot read (a newer
+  storage format, or corrupted) answers 409 and the hook is not asked. A hooked delete of one
+  spanned item reads only that item's body. An exception in a ``put`` hook
+  refuses, as before; one in a ``delete`` hook does not. See
+  ``docs/reference/hooks-reference.rst`` ("List properties: the shapes of
+  ``path`` and ``value``"), ``docs/guides/property-lists.rst`` ("What a
+  refusal answers") and ``docs/migration/v4.0.rst`` ("Hooks").
+
+ADDED
+~~~~~
+
+- **A ``"*"`` property hook could not tell which property it was guarding
+  on some routes.** A bulk ``POST /properties`` of plain values, ``GET
+  /properties/<name>`` and a read of a list's items call the hook with
+  ``path=[]`` (as before 4.0), and the four-argument signature
+  carries no name. A property hook that declares a keyword-only
+  ``property_name`` parameter (``func(actor, operation, value, path, *,
+  property_name)``) is now given the name the request addresses on every
+  route, sync or async, and ``"*"`` for the whole collection. Opt-in: a hook
+  without the parameter, or with only ``**kwargs``, is called exactly as
+  before, so ``path`` keeps its shape on every route.
+- **A start of this release refuses a store a later release has re-laid,
+  instead of misreading it.** Nothing told a 4.0 process that a later
+  release's operator step had moved stored rows (re-keyed attributes, a
+  list format 4.0 cannot read), so a rollback or a late-starting instance
+  would read moved data as absent. ``check_ready()`` (and so
+  ``integrate_flask`` and ``integrate_fastapi``) now reads one store-layout
+  marker and raises ``StoreLayoutNewer``, a ``StoreNotReady``, when it
+  names a layout above this release's, with the release that set it and
+  why. 4.0 writes no marker, so nothing refuses today; the cost is one point
+  read per start. ``actingweb-check-ready`` reports it as the "store layout"
+  gate. An instance already running when a later release writes the marker
+  is not reached: deploy such a release everywhere before running its
+  re-layout step. See ``docs/quickstart/deployment.rst``.
+
+- **An MCP tool can carry client-specific metadata in** ``tools/list``.
+  There was no way to attach the ``_meta`` field the MCP specification
+  allows on a tool definition. ``@mcp_tool(meta={...})`` lists a copy of
+  the dict as the tool's ``_meta`` in the MCP ``tools/list`` response, and
+  nowhere else (the ``/actions`` listing does not show it). The dict is
+  copied through a JSON round trip when the tool is declared (an ``int``
+  key is listed as a string, a tuple as a list), so a later change to it,
+  or to a listing a caller received, does not reach the declared metadata.
+  ``None`` or ``{}`` lists no ``_meta``; a value that is not a dict, or a
+  dict that does not serialise to JSON (``NaN`` and ``Infinity``
+  included), raises ``TypeError`` at the decorator. See
+  ``docs/guides/mcp-applications.rst``.
+
+- **A listing of large list items can show their small fields without
+  reading their bodies.** ``items_with_handles(resolve=False)`` skipped a
+  spanned item's bodies, but the item's slot held only ``UNRESOLVED``, so a
+  listing that showed a title or an id still read every body (about 288
+  strongly consistent read units per 1 MiB item on DynamoDB).
+  ``ActingWebApp.with_list_head_fields(property_lists={...},
+  attribute_lists={...}, max_bytes=1024)`` now declares, per list (an exact
+  name, or a prefix ending in ``*``), top-level scalar fields of a dict
+  item; when the item spans, the fields it has are stored in its head row
+  and the handle returns them as ``head_fields``, a read-only mapping, with
+  no body read. ``head_fields_cut`` names the declared fields left out for
+  the head's bound (1,024 bytes by default, at most 4,096, counted as UTF-8,
+  and never past the span threshold); a write that cuts, or that leaves an
+  item no head, logs one WARNING naming the list, the fields, the size and
+  the bound. The head is stored as UTF-8 in property lists and in attribute
+  lists on PostgreSQL; the DynamoDB attribute backend stores it escaped. ``head_fields`` is ``None`` for
+  an item that does not span, has no head, or whose head does not cover a
+  field the list declares now: read the body then. Head fields are hints,
+  not covered by the body's digest; they never appear on the wire, in a
+  diff or in the web UI. ``items_with_handles_from_rows()`` returns the
+  same handles from a ``list_all_with_rows()`` dump with no read,
+  ``refresh_head_fields(handle)`` gives an existing item its fields without
+  writing a body, ``verify()`` counts spanned items with and without head
+  fields under the application's declaration, and
+  ``actingweb-verify-property-lists`` (which has none) counts those with
+  and without any stored head. A list without a declaration stores the
+  same head rows as before. Every process that
+  writes a declared list carries the same declaration: a writer without it
+  stores heads without fields, which read as ``None``. Items under the span
+  threshold are read whole, as before, and PostgreSQL spans only with a
+  configured threshold. See ``docs/guides/property-lists.rst`` ("Fields of
+  a large item without its body").
+
+FIXED
+~~~~~
+
+- **A ``"*"`` property hook ran twice for a request on the whole
+  collection.** ``GET /properties`` and ``DELETE /properties`` ask the
+  hooks for the name ``"*"``, so a ``"*"`` hook ran once as that name's hook
+  and again as the wildcard, and a transforming hook applied its change
+  twice. It runs once. **Behavior change:** a ``"*"`` hook that counted on
+  the second call (applying half its change each time, say) sees one.
+
 v4.0.0rc4: November 25, 2026
 ----------------------------
 

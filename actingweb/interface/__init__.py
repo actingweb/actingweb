@@ -17,6 +17,7 @@ from .app import (
     AttributeSchemaNotReady,
     EmailAsCreatorNotReady,
     PropertyLookupNotReady,
+    StoreLayoutNewer,
     StoreNotReady,
     UniqueCreatorNotReady,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "AttributeListStore",
     "AttributeSchemaNotReady",
     "EmailAsCreatorNotReady",
+    "StoreLayoutNewer",
     "PropertyLookupNotReady",
     "StoreNotReady",
     "UniqueCreatorNotReady",

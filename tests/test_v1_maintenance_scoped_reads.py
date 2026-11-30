@@ -394,6 +394,9 @@ class TestV2ListsAreUntouched:
             # 4.0: spanned-item counts from the heads alone.
             "spanned_items": 0,
             "span_bytes": 0,
+            # 4.0.0: how many spanned items carry head fields.
+            "spanned_items_with_head": 0,
+            "spanned_items_without_head": 0,
             "malformed_heads": [],
             "newer_format_heads": [],
             # 4.0: key rows of append_once() items.

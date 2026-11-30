@@ -54,6 +54,12 @@ command from that version.
 
 With ``--spans`` or ``--sweep-spans``, side-partition rows named for a list
 that has no meta row are reported too, and never removed.
+
+``spanned_items_with_head`` and ``spanned_items_without_head`` are counted
+with this command's own bare ``Config()``, which declares no head fields:
+"with" means the spanned item has any stored head, not that it covers the
+fields the application declares now. ``verify()`` called inside the
+application counts under its declaration.
 """
 
 import argparse
@@ -307,6 +313,14 @@ def sweep_actor(
             logger.info(
                 f"{label}: spanned_items="
                 f"{report.get('spanned_items')} span_bytes={report.get('span_bytes')}"
+                # Counts only: a head's fields are never printed. Taken
+                # with this command's Config, which declares no head
+                # fields: "with" means any stored head.
+                f" spanned_items_with_head={report.get('spanned_items_with_head')}"
+                f" spanned_items_without_head="
+                f"{report.get('spanned_items_without_head')}"
+                " (head counts: any stored head; the application's own"
+                " verify() counts under its declaration)"
                 + (
                     f" span_body_rows={report['span_body_rows']} "
                     f"orphan_span_gens={report['orphan_span_gens']} "

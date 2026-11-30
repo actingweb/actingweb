@@ -85,6 +85,22 @@ def property_hook_paths() -> Any:
         PROPERTY_HOOK_PATHS["on"] = False
 
 
+# Lists whose item and metadata writes the wire app's ``*`` hook refuses
+# (``None``) while a test opens ``refusing_list()``.
+PROPERTY_REFUSE: dict[str, Any] = {"lists": set()}
+
+
+@contextlib.contextmanager
+def refusing_list(name: str) -> Any:
+    """Make the wire app's ``*`` property hook refuse ``put`` and ``delete``
+    on list ``name``'s items and metadata (a path of two segments)."""
+    PROPERTY_REFUSE["lists"].add(name)
+    try:
+        yield
+    finally:
+        PROPERTY_REFUSE["lists"].discard(name)
+
+
 @contextlib.contextmanager
 def trust_hooks_recorded() -> Any:
     """Record the trust lifecycle hooks' names and argument names."""

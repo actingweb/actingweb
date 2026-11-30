@@ -372,6 +372,16 @@ The ``@mcp_tool`` decorator supports additional parameters for enhanced function
     def search(actor, action_name, params):
         pass
 
+``meta`` attaches a JSON-serialisable dict to the tool, listed as the tool's
+``_meta`` field in the MCP ``tools/list`` response and nowhere else (it is not
+part of the ``/actions`` listing). Use it for client-specific hints that MCP
+carries in ``_meta``, for example ``@mcp_tool(description="...",
+meta={"example.com/hint": 1})``. The dict is copied through a JSON round trip when the tool is declared,
+so what is listed is its JSON form (an ``int`` key becomes a string, a
+tuple a list);
+``None`` or ``{}`` lists no ``_meta``, and a value that is not a dict or does
+not serialise to JSON raises ``TypeError`` at the decorator.
+
 Per-Actor Tool Visibility and Descriptions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

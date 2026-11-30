@@ -242,6 +242,31 @@ class TestDeferredResolution:
         assert got == item
         assert fresh == pairs[1][0]
 
+    def test_a_body_free_read_returns_fields_and_reads_no_body_row(
+        self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
+    ) -> None:
+        """List-hooks plan, Phase 3 (AC-17): the declared fields come from
+        the head row; no body row is read for them."""
+        config.list_head_fields = {
+            "property_lists": {NAME: ["id"]},
+            "attribute_lists": {("parity", NAME): ["id"]},
+        }
+        lst = _lst(config)
+        lst.extend(["small", big("a")])
+        calls.clear()
+        pairs = _lst(config).items_with_handles(resolve=False)
+        assert pairs[1][1] is UNRESOLVED
+        assert pairs[1][0].head_fields == {"id": "a"}
+        assert pairs[0][0].head_fields is None
+        assert aux_reads(calls) == []
+        calls.clear()
+        from_rows = _lst(config).items_with_handles_from_rows(
+            actor_rows(store), resolve=False
+        )
+        assert from_rows == pairs
+        assert from_rows[1][0].head_fields == {"id": "a"}
+        assert aux_reads(calls) == []
+
     def test_to_list_from_rows_resolve_false(
         self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
     ) -> None:
@@ -1079,3 +1104,49 @@ class TestNoThreshold:
 def test_handle_defaults_are_plain() -> None:
     handle = ListItemHandle(rank="a0", raw_value='"x"')
     assert handle.spanned is False and handle.bytes is None
+
+
+class TestHookedDelete:
+    def test_a_hooked_delete_reads_one_body(
+        self, config: Config, store: dict[Any, Any], calls: list[tuple[Any, ...]]
+    ) -> None:
+        """4.0.0, list-hooks plan Phase 2 (AC-38): the ``delete`` hook is given
+        the deleted item, and only that item's body is read."""
+        from actingweb.handlers.properties import delete_list_item
+
+        lst = _lst(config)
+        for tag in ("a", "b", "c"):
+            lst.append(big(tag))
+        calls.clear()
+        seen: list[Any] = []
+
+        def approve(item: Any) -> bool:
+            seen.append(item)
+            return True
+
+        fields = delete_list_item(lst, 1, approve)
+        assert fields is not None and fields["index"] == 1
+        assert seen == [big("b")]
+        assert len(aux_reads(calls)) == 1, aux_reads(calls)
+        assert [i["id"] for i in lst.to_list()] == ["a", "c"]
+
+    def test_a_hooked_delete_of_an_item_gone_since_the_snapshot_is_contended(
+        self, config: Config, store: dict[Any, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review finding: deleted by another writer between the heads read
+        and the body read: a retryable contention, never a 500."""
+        from actingweb.handlers.properties import (
+            _ConcurrentlyModified,
+            delete_list_item,
+        )
+
+        lst = _lst(config)
+        lst.append(big("a"))
+
+        def gone(handle: Any) -> Any:
+            raise IndexError("no item at that rank any more")
+
+        monkeypatch.setattr(lst, "item_at", gone)
+        with pytest.raises(_ConcurrentlyModified):
+            delete_list_item(lst, 0, lambda item: True)
+        assert len(lst.to_list()) == 1

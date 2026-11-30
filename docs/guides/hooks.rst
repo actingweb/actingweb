@@ -27,6 +27,38 @@ Property Hooks
            return value.lower() if "@" in value else None
        return value
 
+A ``put`` or ``post`` hook refuses a write by returning ``None`` or by
+raising; a ``delete`` hook refuses only by returning ``None`` (an exception
+in it is logged and the delete goes ahead).
+
+**List properties.** Every item and metadata write, ``GET
+/properties/<list>/items`` and the path-form reads ask the list's hook
+(4.0); the web UI's list and item pages still read without the ``get`` hook,
+and ``GET /properties/<list>/metadata`` and the description and explanation
+in property listings are read without a hook. ``path`` says what the call is
+about: ``[name, "<n>"]`` for one
+item (``"<n>"`` is its index as a string; on an append it is only the index
+the item will most likely land at), ``[name, "metadata"]`` with a dict of
+the ``description`` and ``explanation`` sent, ``[]`` for a read of all
+items, and ``[name]`` for the whole list or the web UI's read-only probe,
+which sends ``{}``. A hook that treats every ``put`` value as the whole list
+or as an item dispatches on ``path``:
+
+.. code-block:: python
+
+   @app.property_hook("notes")
+   def notes(actor, operation, value, path):
+       if operation != "put" or len(path) < 2:
+           return value                 # the whole list, or the web UI's probe ({})
+       if path[1] == "metadata":
+           return value                 # {"description": ..., "explanation": ...}
+       return check_item(value)         # path[1] is the item's index as a string
+
+What a refusal answers on each list route is in :doc:`property-lists`
+("What a refusal answers"); the shapes are tabled in
+:doc:`../reference/hooks-reference` ("List properties: the shapes of
+``path`` and ``value``").
+
 .. note::
 
    Property hooks run for **every** accessor and cannot distinguish the owner

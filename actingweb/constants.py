@@ -108,6 +108,17 @@ DELETED_ACTORS_STORE = "_actingweb_deleted"
 READINESS_STORE = "_actingweb_readiness"
 READINESS_BUCKET = "_readiness"
 
+# The store layout this release reads and writes (4.0: 1). A later release
+# that re-lays stored rows (re-keyed attributes, a list format this release
+# cannot read) records the layout it moved the store to in this marker, in
+# its operator step and before its first new-layout write; this release
+# then refuses to start on that store (``StoreLayoutNewer``). The marker's
+# bucket holds no ``:`` or ``%``, so no attribute re-key can move it. 4.0
+# never writes it. Value: ``{"layout": n, "by": "<release>", "why": "...",
+# "at": "<iso time>"}``.
+STORE_LAYOUT = 1
+STORE_LAYOUT_MARKER = "store_layout"
+
 # Standard Bucket Names for Global Data
 # =====================================
 # These bucket names are used consistently across the system

@@ -2,14 +2,15 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-20 by thoughts/plans/2026-11-19-emm-4-0-adoption-findings.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md
 **ID prefix:** SRD
 
 ## Summary
 
 `ActingWebApp.check_ready()` (called by `integrate_*`) decides whether an
 application may serve on its store. This partial spec covers creator
-uniqueness at the first start and the handling of faults.
+uniqueness at the first start, the store-layout marker and the handling of
+faults.
 
 ## Creator uniqueness
 
@@ -29,6 +30,14 @@ uniqueness at the first start and the handling of faults.
   `enable --apply`) if that fails; a start whose own late pass fails removes
   only its own marker. [plan+test] `tests/integration/test_unique_creator_empty_store.py::test_a_failing_enable_never_removes_another_starts_marker`, `::test_a_fault_after_the_marker_removes_it`, `::test_a_start_that_finds_the_marker_records_what_was_created_meanwhile` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-50; iterations 4, 14, 20)
 
+## Store layout
+
+- **SRD-5** — When the store-layout marker (`READINESS_STORE`, bucket
+  `_readiness`, name `store_layout`) names a layout above the running
+  release's, start-up refuses with `StoreLayoutNewer`; absent or at the
+  release's layout, it starts; a marker that cannot be read fails closed.
+  [plan+test] `tests/test_store_layout_check.py::test_a_newer_layout_refuses_start`, `::test_no_marker_or_current_layout_starts`, `::test_an_unreadable_marker_fails_closed`, `tests/test_check_ready_command.py::test_the_store_layout_gate` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-51)
+
 ## Faults
 
 - **SRD-4** — When a check faults, it is tried three times; a refusal for a
@@ -41,6 +50,9 @@ uniqueness at the first start and the handling of faults.
 - **SRD-D2** — While an empty store enables itself, no older process may
   create actors in it; the second scan catches one that does. A start on a
   store that already enforces has no such rule. (plans/2026-11-19-emm-4-0-adoption-findings.md)
+- **SRD-D3** — A release that re-lays stored rows (re-keyed attributes, a
+  list format a previous release cannot read) sets the marker in its
+  operator step before its first new-layout write; 4.0.0's layout is 1. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md)
 
 ## Untested
 

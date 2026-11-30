@@ -8,6 +8,7 @@ to validate against.
 """
 
 import unittest
+from typing import Any
 from unittest.mock import Mock, patch
 
 from actingweb.config import Config
@@ -30,7 +31,11 @@ class FakeActor:
         # each test — the real auth path sets it there, not on the actor.
 
 
-def _list_tools(handler: MCPHandler, actor: FakeActor) -> list:
+def _list_tools(
+    handler: MCPHandler,
+    actor: FakeActor,
+    client_info: dict[str, Any] | None = None,
+) -> list:
     evaluator = Mock()
     evaluator.evaluate_permission = Mock(return_value=PermissionResult.ALLOWED)
     with (
@@ -41,6 +46,10 @@ def _list_tools(handler: MCPHandler, actor: FakeActor) -> list:
         patch(
             "actingweb.permission_evaluator.get_permission_evaluator",
             return_value=evaluator,
+        ),
+        patch(
+            "actingweb.runtime_context.get_client_info_from_context",
+            return_value=client_info,
         ),
     ):
         mock_mcp_context = Mock()
@@ -130,6 +139,89 @@ class TestToolSchemaFieldSerialisation(unittest.TestCase):
         tool = _list_tools(self.handler, self.actor)[0]
         self.assertNotIn("title", tool)
         self.assertEqual(tool.get("outputSchema"), schema)
+
+
+class TestToolMetaSerialisation(unittest.TestCase):
+    """``@mcp_tool(meta=...)`` is listed as the tool's ``_meta`` (AC-13..15)."""
+
+    def setUp(self) -> None:
+        self.actor = FakeActor()
+        self.handler = MCPHandler(config=Config(mcp=True, unique_creator=False))
+
+    def _register(self, **kwargs: Any) -> None:
+        hooks = HookRegistry()
+
+        @mcp_tool(description="x", **kwargs)
+        def hook(actor: Any, action_name: str, data: Any) -> dict[str, Any]:
+            return {}
+
+        hooks.register_action_hook("t", hook)
+        self.handler.hooks = hooks
+
+    def test_meta_is_listed_as__meta(self) -> None:
+        declared: dict[str, Any] = {"example.com/hint": 1, "nested": {"a": [1, 2]}}
+        self._register(meta=declared)
+
+        tool = _list_tools(self.handler, self.actor)[0]
+        self.assertEqual(
+            tool.get("_meta"), {"example.com/hint": 1, "nested": {"a": [1, 2]}}
+        )
+        self.assertNotIn("meta", tool)
+
+        # The listed dict is a copy: mutating either side leaves the other.
+        declared["example.com/hint"] = 2
+        declared["nested"]["a"].append(3)
+        tool["_meta"]["added"] = True
+        again = _list_tools(self.handler, self.actor)[0]
+        self.assertEqual(
+            again.get("_meta"), {"example.com/hint": 1, "nested": {"a": [1, 2]}}
+        )
+
+    def test_meta_survives_the_chatgpt_formatting(self) -> None:
+        self._register(meta={"example.com/hint": 1})
+
+        with self.assertLogs("actingweb.handlers.mcp", level="DEBUG") as logs:
+            tool = _list_tools(
+                self.handler,
+                self.actor,
+                client_info={"name": "ChatGPT", "version": "1"},
+            )[0]
+        # The ChatGPT branch was the one that answered.
+        self.assertTrue(
+            any("Applying ChatGPT formatting" in line for line in logs.output)
+        )
+        self.assertEqual(tool.get("_meta"), {"example.com/hint": 1})
+        self.assertNotIn("meta", tool)
+
+    def test_no_meta_or_empty_meta_means_no__meta_key(self) -> None:
+        for kwargs in ({}, {"meta": {}}, {"meta": None}):
+            with self.subTest(kwargs=kwargs):
+                self._register(**kwargs)
+                for client_info in (None, {"name": "chatgpt"}):
+                    tool = _list_tools(
+                        self.handler, self.actor, client_info=client_info
+                    )[0]
+                    self.assertNotIn("_meta", tool)
+                    self.assertNotIn("meta", tool)
+
+    def test_meta_must_be_a_serialisable_dict(self) -> None:
+        for bad in (["not", "a", "dict"], "text", 1, {"k": object()}, {"k": {1, 2}}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    mcp_tool(description="x", meta=bad)  # type: ignore[arg-type]
+
+    def test_meta_is_not_in_the_actions_listing(self) -> None:
+        hooks = HookRegistry()
+
+        @mcp_tool(description="x", meta={"example.com/hint": 1})
+        def hook(actor: Any, action_name: str, data: Any) -> dict[str, Any]:
+            return {}
+
+        hooks.register_action_hook("t", hook)
+        for entry in hooks.get_action_metadata_list():
+            self.assertNotIn("meta", entry)
+            self.assertNotIn("_meta", entry)
+            self.assertNotIn("example.com/hint", repr(entry))
 
 
 if __name__ == "__main__":

@@ -70,6 +70,8 @@ from actingweb.list_core import (
     _v2_is_rank as _v2_is_rank,
 )
 from actingweb.property_list_span import (
+    HEAD_FIELDS_DEFAULT_BYTES,
+    HeadFieldDeclarations,
     aux_partition,
     encoded_size,
     looks_like_envelope,
@@ -382,6 +384,23 @@ class PropertyListStorage:
     def key_scope(self) -> str:
         return self._actor_id
 
+    def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
+        """The head fields the application declares for property list
+        ``list_name`` (``with_list_head_fields(property_lists=...)``), or
+        ``None``. A config that is not a ``Config`` (a test's ``Mock()``)
+        declares none."""
+        declared = getattr(self.config, "list_head_fields", None)
+        if not isinstance(declared, HeadFieldDeclarations):
+            return None
+        return declared.for_property_list(list_name)
+
+    @property
+    def head_field_max_bytes(self) -> int:
+        declared = getattr(self.config, "list_head_fields", None)
+        if not isinstance(declared, HeadFieldDeclarations):
+            return HEAD_FIELDS_DEFAULT_BYTES
+        return declared.max_bytes
+
     @property
     def location(self) -> str:
         return f"actor {self._actor_id}"
@@ -629,6 +648,17 @@ class ListProperty(ListCore):
             "explanation": "",
             "format_ever_changed": False,
         }
+
+    def items_with_handles_from_rows(
+        self, rows: dict[str, Any], *, resolve: bool = True
+    ) -> list[tuple[ListItemHandle, Any]]:
+        """See ``ListCore.items_with_handles_from_rows()``.
+
+        v1: raises ``ValueError`` naming ``migrate_to_v2()``, as
+        ``items_with_handles()`` does -- a v1 list has no rank identity to
+        hand out a handle for (use ``to_list_from_rows()``), and no item of
+        it spans, so it has no head fields either."""
+        return super().items_with_handles_from_rows(rows, resolve=resolve)
 
     def sizes_from_rows(self, rows: dict[str, Any]) -> list[int]:
         """Each item's encoded size, in list order, from a dump -- no body

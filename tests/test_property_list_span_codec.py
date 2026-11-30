@@ -9,8 +9,10 @@ from typing import Any
 
 import pytest
 
+from actingweb import UNRESOLVED
 from actingweb.property_list_span import (
     GEN_RE,
+    HEAD_FIELDS_MAX_NAMES,
     KEY_ROW_RE,
     SPAN_ROW_RE,
     EnvelopeError,
@@ -268,3 +270,211 @@ class TestNeed:
 
     def test_a_marker_other_than_1_with_need_reads_as_a_user_item(self) -> None:
         assert parse(json.dumps({"__aw_env": 2, "need": ["x"]})) is None
+
+
+# One spanned item's rows exactly as 4.0.0rc4 stores them (its
+# ``property_list_span.py``, ``list_core.py`` and ``property_list.py`` are
+# byte-identical to this tree's before the list-hooks plan; generated once
+# with threshold 2,000, then pasted with its generation fixed).
+_RC4_GEN = "1795966804451-bc7a59188366e0af"
+_RC4_ITEM = {"id": "d1", "body": "b" * 5000}
+_RC4_TEXT = json.dumps(_RC4_ITEM)
+
+
+def _rc4_rows() -> dict[tuple[str, str], str]:
+    actor, aux = "rc4-actor", "rc4-actor$aux"
+    rows = {
+        (actor, "list:docs-meta"): (
+            '{"format": 2, "created_at": "2026-11-29T16:40:04.450989", '
+            '"updated_at": "2026-11-29T16:40:04.451074", "item_type": "json", '
+            '"chunk_size": 1, "version": "1.0", "count_hint": 1, '
+            '"description": "", "explanation": "", "format_ever_changed": false}'
+        ),
+        (actor, "list:docs-#a0"): (
+            '{"__aw_env": 1, "span": {"gen": "' + _RC4_GEN + '", "parts": 3, '
+            '"bytes": 5024, "sha256": '
+            '"6fc95dc90f46c4b6f9dad040e0de1c1f7ef977a55e409a9b0213c0bdf1e1f537"}}'
+        ),
+    }
+    for i in range(3):
+        rows[(aux, f"list:docs-$span-{_RC4_GEN}-p{i:04d}")] = _RC4_TEXT[
+            i * 2000 : (i + 1) * 2000
+        ]
+    return rows
+
+
+def test_an_rc4_span_reads_updates_and_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin (4.0.0, list-hooks plan, AC-23): a span with no ``head`` is
+    read, updated and deleted as before."""
+    from actingweb.config import Config
+    from actingweb.property_list import ListProperty
+    from tests.test_property_list_integrity import FakePropertyDb
+
+    store: dict[Any, Any] = dict(_rc4_rows())
+    monkeypatch.setattr(
+        "actingweb.property_list.get_property", lambda config: FakePropertyDb(store)
+    )
+    config = Config(
+        database="dynamodb", list_item_span_threshold=2_000, list_item_max_bytes=20_000
+    )
+    lst = ListProperty("rc4-actor", "docs", config)
+    assert lst.to_list() == [_RC4_ITEM]
+    # Phase 3: an rc4 head has no ``head``, so a declared list reads it as
+    # one without head fields.
+    declared = Config(
+        database="dynamodb",
+        list_item_span_threshold=2_000,
+        list_item_max_bytes=20_000,
+        list_head_fields={"property_lists": {"docs": ["id"]}},
+    )
+    ((handle, slot),) = ListProperty("rc4-actor", "docs", declared).items_with_handles(
+        resolve=False
+    )
+    assert handle.spanned and handle.head_fields is None
+    assert handle.head_fields_cut == frozenset()
+    assert slot is UNRESOLVED
+    assert ListProperty("rc4-actor", "docs", declared).item_at(handle)[1] == _RC4_ITEM
+    lst[0] = {"id": "d1", "body": "c" * 5000}
+    assert lst.to_list() == [{"id": "d1", "body": "c" * 5000}]
+    assert not any(_RC4_GEN in name for (_, name) in store)
+    del lst[0]
+    assert lst.to_list() == []
+    assert not any("$span-" in name for (_, name) in store)
+
+
+_RC4_HEAD = (
+    '{"__aw_env": 1, "span": {"gen": "' + _RC4_GEN + '", "parts": 3, '
+    '"bytes": 5024, "sha256": '
+    '"6fc95dc90f46c4b6f9dad040e0de1c1f7ef977a55e409a9b0213c0bdf1e1f537"}}'
+)
+_RC4_SPAN = SpanInfo(
+    gen=_RC4_GEN,
+    parts=3,
+    bytes=5024,
+    sha256="6fc95dc90f46c4b6f9dad040e0de1c1f7ef977a55e409a9b0213c0bdf1e1f537",
+)
+
+
+def test_wrap_without_a_head_is_the_rc4_literal() -> None:
+    """A pin (list-hooks plan, AC-18): a span with no head fields encodes
+    byte for byte as 4.0.0rc4 stores it."""
+    assert wrap(span=_RC4_SPAN) == _RC4_HEAD
+    env = parse(_RC4_HEAD)
+    assert env is not None and env.span is not None
+    assert env.span == _RC4_SPAN
+    assert env.span.head is None
+
+
+class TestSpanHead:
+    """``span.head`` (list-hooks plan, Phase 3): the declared fields of a
+    spanned item, stored in the head row."""
+
+    def _span(self, **head: Any) -> SpanInfo:
+        return SpanInfo(gen=GEN, parts=2, bytes=10, sha256="ab" * 32, **head)
+
+    def test_round_trip(self) -> None:
+        span = self._span(
+            head=(("id", "d1"), ("n", 3), ("ok", True), ("none", None)),
+            head_absent=("folder",),
+            head_cut=("preview",),
+        )
+        raw = wrap(span=span, key="k" * 64)
+        stored = json.loads(raw)["span"]["head"]
+        assert stored == {
+            "f": {"id": "d1", "n": 3, "ok": True, "none": None},
+            "no": ["folder"],
+            "cut": ["preview"],
+        }
+        env = parse(raw)
+        assert env is not None and env.span == span
+        assert env.key == "k" * 64
+
+    def test_an_empty_head_round_trips(self) -> None:
+        span = self._span(head=(), head_absent=("folder",))
+        env = parse(wrap(span=span))
+        assert env is not None and env.span is not None
+        assert env.span.head == ()
+        assert env.span.head_absent == ("folder",)
+
+    def test_a_head_with_fields_is_stored_unescaped(self) -> None:
+        span = self._span(head=(("title", "Привет мир"),))
+        raw = wrap(span=span)
+        assert "Привет мир" in raw
+        assert "\\u" not in raw
+        env = parse(raw)
+        assert env is not None and env.span == span
+        # A span without head fields is still written ASCII-only.
+        assert wrap(span=self._span()).isascii()
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            pytest.param("x", id="not-an-object"),
+            pytest.param({"f": "x"}, id="fields-not-an-object"),
+            pytest.param({"f": {"a": [1]}}, id="non-scalar-field"),
+            pytest.param({"f": {"a": {"b": 1}}}, id="nested-field"),
+            pytest.param({"no": ["a"]}, id="no-fields-key"),
+            pytest.param({"f": {}, "no": "a"}, id="no-not-a-list"),
+            pytest.param({"f": {}, "cut": [1]}, id="cut-not-names"),
+            pytest.param({"f": {f"k{i}": i for i in range(33)}}, id="over-32-names"),
+            pytest.param(
+                {"f": {"a": 1}, "no": [f"k{i}" for i in range(32)]},
+                id="over-32-names-in-all",
+            ),
+            pytest.param({"f": {"a": "x" * 5000}}, id="over-4096-bytes"),
+            pytest.param({"f": {"gen": GEN}}, id="a-field-named-gen"),
+            pytest.param({"f": {"": 1}}, id="an-empty-name"),
+            pytest.param({"f": {"a": 1}, "no": ["a"]}, id="f-and-no-overlap"),
+            pytest.param({"f": {}, "no": ["a"], "cut": ["a"]}, id="no-and-cut-overlap"),
+            pytest.param({"f": {"a": 1}, "cut": ["a"]}, id="f-and-cut-overlap"),
+            pytest.param({"f": {}, "no": ["a", "a"]}, id="repeated-in-no"),
+            pytest.param({"f": {}, "no": ["a"] * 100_000}, id="huge-no-list"),
+        ],
+    )
+    def test_a_malformed_head_parses_as_no_head(self, head: Any) -> None:
+        raw = json.dumps(
+            {
+                "__aw_env": 1,
+                "span": {"gen": GEN, "parts": 2, "bytes": 10, "head": head},
+            },
+            ensure_ascii=False,
+        )
+        env = parse(raw)  # never an EnvelopeError: the span itself is sound
+        assert env is not None and env.span is not None
+        assert env.span.head is None
+        assert env.span.head_absent == ()
+        assert env.span.head_cut == ()
+        assert env.span.gen == GEN and env.span.parts == 2
+
+
+def test_parse_checks_list_lengths_before_their_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A forged head's ``no``/``cut`` lists are bounded before they are
+    iterated (list-hooks plan review, finding 11)."""
+    import actingweb.property_list_span as span_module
+
+    seen: list[Any] = []
+    real = span_module._valid_field_name  # pyright: ignore[reportPrivateUsage]
+
+    def counting(name: Any) -> bool:
+        seen.append(name)
+        return real(name)
+
+    monkeypatch.setattr(span_module, "_valid_field_name", counting)
+    raw = json.dumps(
+        {
+            "__aw_env": 1,
+            "span": {
+                "gen": GEN,
+                "parts": 1,
+                "bytes": 1,
+                "head": {"f": {}, "no": ["a"] * 10_000},
+            },
+        }
+    )
+    env = parse(raw)
+    assert env is not None and env.span is not None and env.span.head is None
+    assert len(seen) <= HEAD_FIELDS_MAX_NAMES

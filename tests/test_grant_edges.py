@@ -265,32 +265,44 @@ def test_a_post_stopped_part_way_registers_what_it_applied() -> None:
     )
 
 
-def test_a_bulk_items_update_a_hook_refuses_still_reaches_subscribers() -> None:
-    """Outside voice 2026-11-10: the batch is applied before the hook runs
-    and is not rolled back; with no key in ``pair`` the stop registered no
-    diff and subscribers kept stale list contents."""
+def test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write() -> None:
+    """Outside voice 2026-11-10 found the batch written before the ``post``
+    hook ran and not rolled back. Since 4.0.0 (list-hooks plan, iteration
+    1) the hook is asked first, on the list as the batch would leave it:
+    a refusal is a 403 and nothing is read past the projection."""
     from actingweb.aw_web_request import AWWebObj
     from actingweb.handlers.properties import PropertiesHandler
 
     handler = PropertiesHandler(AWWebObj(), mock.Mock())
     handler.hooks = mock.Mock()
-    pair: dict[str, Any] = {}
     with (
         mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
-        mock.patch.object(handler, "_run_hooks", return_value=None),
+        mock.patch.object(handler, "_run_hooks", return_value=None) as run,
     ):
-        ok = handler._finish_bulk_list_update(
-            mock.Mock(), "notes", mock.Mock(), mock.Mock(), pair, 2, 1
+        ok = handler._bulk_post_hook_allows(
+            mock.Mock(),
+            "notes",
+            mock.Mock(),
+            lambda: ["a", "b", "c"],
+            [(0, "A"), (3, "D")],
+            [1],
+            once_per_index=True,
         )
     assert ok is False
     assert handler.response.status_code == 403
-    assert "notes" in pair
+    assert run.call_args.args[:5] == (
+        "notes",
+        "post",
+        mock.ANY,
+        ["A", "c", "D"],
+        ["notes"],
+    )
 
 
-def test_a_bulk_items_update_a_hook_denies_is_403_with_its_diff() -> None:
+def test_a_bulk_items_update_a_hook_denies_is_403() -> None:
     """Verification re-run 1 (Issue E): a hook answering PERMISSION_DENIED
     (``_run_hooks`` raises ``_HookDenied``) escaped to the bulk path's
-    generic handler: 500, and no key for the diff."""
+    generic handler as a 500."""
     from actingweb.access_decision import PERMISSION_DENIED
     from actingweb.aw_web_request import AWWebObj
     from actingweb.handlers.properties import PropertiesHandler
@@ -298,14 +310,12 @@ def test_a_bulk_items_update_a_hook_denies_is_403_with_its_diff() -> None:
     handler = PropertiesHandler(AWWebObj(), mock.Mock())
     handler.hooks = mock.Mock()
     handler.hooks.execute_property_hooks.return_value = PERMISSION_DENIED
-    pair: dict[str, Any] = {}
     with mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()):
-        ok = handler._finish_bulk_list_update(
-            mock.Mock(), "notes", mock.Mock(), mock.Mock(), pair, 2, 1
+        ok = handler._bulk_post_hook_allows(
+            mock.Mock(), "notes", mock.Mock(), list, [], [0], once_per_index=False
         )
     assert ok is False
     assert handler.response.status_code == 403
-    assert "notes" in pair
 
 
 @pytest.mark.parametrize("shape", ["json", "form"])
@@ -546,3 +556,105 @@ def test_the_owner_reads_undecodable_bytes_as_before() -> None:
     handler, result = _get_handler({"blob": b"caf\xe9"})
     _run_get(handler, result, "blob")
     assert handler.response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "route,body",
+    [
+        ("items", {"action": "add", "item_value": "x"}),
+        ("items", {"action": "update", "item_index": 0, "item_value": "x"}),
+        ("items", {"action": "delete", "item_index": 0}),
+        ("metadata", {"description": "x"}),
+    ],
+)
+def test_a_hook_permission_denial_on_items_is_403(
+    route: str, body: dict[str, Any]
+) -> None:
+    """4.0.0, list-hooks plan Phase 2 (AC-37): the hook's own permission
+    check (``PERMISSION_DENIED``) on ``/items`` or the metadata PUT answers
+    403, never the catch-all's 500; nothing is written and no diff."""
+    from actingweb.access_decision import PERMISSION_DENIED
+    from actingweb.aw_web_request import AWWebObj
+    from actingweb.handlers.properties import (
+        PropertyListItemsHandler,
+        PropertyMetadataHandler,
+    )
+
+    handle = mock.Mock(rank="a0", raw_value='"a"', spanned=False)
+    list_prop = mock.MagicMock()
+    list_prop.storage_format.return_value = 2
+    list_prop.items_with_handles.return_value = [(handle, "a")]
+    list_prop.__len__.return_value = 1
+    myself = mock.Mock()
+    myself.property_lists.exists.return_value = True
+    myself.property_lists.notes = list_prop
+    result = mock.Mock(success=True, actor=myself, auth_obj=mock.Mock())
+    handler: Any = (
+        PropertyListItemsHandler if route == "items" else PropertyMetadataHandler
+    )(AWWebObj(body=json.dumps(body)), mock.Mock())
+    handler.hooks = mock.Mock()
+    handler.hooks.execute_property_hooks.return_value = PERMISSION_DENIED
+    with (
+        mock.patch.object(handler, "authenticate_actor", return_value=result),
+        mock.patch.object(handler, "_check_property_permission", return_value=True),
+        mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
+        mock.patch("actingweb.handlers.properties.register_list_diff") as diff,
+    ):
+        if route == "items":
+            handler.post("actor1", "notes")
+        else:
+            handler.put("actor1", "notes")
+    assert handler.response.status_code == 403
+    for write in (
+        "append",
+        "append_indexed",
+        "update_by_handle",
+        "delete_by_handle",
+        "set_description",
+    ):
+        getattr(list_prop, write).assert_not_called()
+    diff.assert_not_called()
+
+
+@pytest.mark.parametrize("body", ["not json", "[]"])
+@pytest.mark.parametrize(
+    ("granted", "expected"),
+    [(set(), 403), ({"write"}, 400), ({"delete"}, 400)],
+)
+def test_an_ungranted_caller_gets_403_for_any_items_body(
+    body: str, granted: set[str], expected: int
+) -> None:
+    """Verification N2: ``/items`` POST judged the body before the grant,
+    so a caller that may neither write nor delete got 400 for a bad body;
+    a caller with either grant still gets the 400."""
+    from actingweb.aw_web_request import AWWebObj
+    from actingweb.handlers.properties import PropertyListItemsHandler
+
+    result = mock.Mock(success=True, actor=mock.Mock(), auth_obj=mock.Mock())
+    handler: Any = PropertyListItemsHandler(AWWebObj(body=body), mock.Mock())
+    with (
+        mock.patch.object(handler, "authenticate_actor", return_value=result),
+        mock.patch.object(
+            handler,
+            "_check_property_permission",
+            side_effect=lambda actor_id, check, name, operation: operation in granted,
+        ),
+    ):
+        handler.post("actor1", "notes")
+    assert handler.response.status_code == expected
+
+
+def test_items_indices_never_name_a_hidden_equal_row() -> None:
+    """Re-review: with equal values, a shown item was matched to the first
+    equal stored row, which could be the one the hook hid; such an item is
+    listed without an index."""
+    from actingweb.handlers.properties import _storage_indices
+
+    stored = [(0, "x"), (1, "x"), (2, "y")]
+    assert _storage_indices(stored, ["x", "y"]) == [(None, "x"), (2, "y")]
+    # Distinct values keep their indices; the same count stays positional.
+    assert _storage_indices([(0, "a"), (1, "b"), (2, "c")], ["a", "c"]) == [
+        (0, "a"),
+        (2, "c"),
+    ]
+    assert _storage_indices(stored, ["x", "x", "z"]) == [(0, "x"), (1, "x"), (2, "z")]

@@ -38,8 +38,9 @@ def _gates(
     email: Any = None,
     synced: bool = True,
     properties_empty: Any = None,
+    layout: Any = None,
 ) -> Iterator[dict[str, mock.MagicMock]]:
-    """Patch the five probes; a ``BaseException`` value is raised."""
+    """Patch the six probes; a ``BaseException`` value is raised."""
 
     def answer(value: Any) -> mock.MagicMock:
         if isinstance(value, BaseException):
@@ -63,6 +64,7 @@ def _gates(
         "_email_marker": answer(
             email if email is not None or not synced else {"state": "synced"}
         ),
+        "_layout_marker": answer(layout),
     }
     with mock.patch.multiple(P, create=True, **mocks):
         yield mocks
@@ -211,3 +213,49 @@ def test_the_lookup_gate_follows_the_properties_table(
     with _gates(lookup=["email"], actors=False, properties_empty=False):
         assert command.main(["--properties", "email"]) == 1
     assert "reverse lookup: REFUSED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "layout,state,code",
+    [
+        (None, "ready", 0),
+        ({"data": {"layout": 1}}, "ready", 0),
+        ({"data": {"layout": 2, "by": "4.3.0"}}, "REFUSED", 1),
+        ({"data": {"layout": "x"}}, "REFUSED", 1),
+        (DbError("throttled"), "could not be read", 2),
+    ],
+)
+def test_the_store_layout_gate(
+    capsys: pytest.CaptureFixture[str], layout: Any, state: str, code: int
+) -> None:
+    """4.0.0 (list-hooks plan, AC-51): the gate reports what the start-up
+    check will say about a store a later release has re-laid."""
+    with _gates(layout=layout):
+        assert command.main([]) == code
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if "store layout:" in ln)
+    assert state in line
+    if isinstance(layout, dict) and layout["data"].get("by"):
+        assert "4.3.0" in line
+
+
+def test_the_store_layout_gate_is_reported_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with _gates(layout={"data": {"layout": 2}}):
+        command.main([])
+    out = capsys.readouterr().out
+    gates = [ln.strip() for ln in out.split("Gates:", 1)[1].splitlines() if ": " in ln]
+    names = [
+        g.split(":")[0]
+        for g in gates
+        if g.split(":")[0]
+        in (
+            "store layout",
+            "reverse lookup",
+            "creator uniqueness",
+            "attribute lists",
+            "email as creator",
+        )
+    ]
+    assert names[0] == "store layout"

@@ -37,6 +37,7 @@ from ._wire import (
     WireHost,
     check,
     property_hook_paths,
+    refusing_list,
     trust_hooks_recorded,
 )
 
@@ -1106,6 +1107,22 @@ def test_a_wildcard_hook_receives_the_path_it_always_has(wire_pair):
         )
         requests.delete(f"{props}/color", auth=a.basic)
         requests.delete(f"{props}/settings/theme", auth=a.basic)
+        # 4.0.0: /items and the metadata PUT ask the hook too.
+        items = f"{props}/notes/items"
+        requests.post(
+            items, json={"action": "add", "item_value": "n2"}, headers=_bearer(secret)
+        )
+        requests.post(
+            items,
+            json={"action": "update", "item_index": 0, "item_value": "n0"},
+            headers=_bearer(secret),
+        )
+        requests.put(
+            f"{props}/notes/metadata",
+            json={"description": "d"},
+            headers=_bearer(secret),
+        )
+        requests.post(items, json={"action": "delete", "item_index": 1}, auth=a.basic)
     assert seen == [
         ("get", []),
         ("put", []),
@@ -1113,7 +1130,91 @@ def test_a_wildcard_hook_receives_the_path_it_always_has(wire_pair):
         ("put", ["notes", "0"]),
         ("delete", ["color"]),
         ("delete", ["settings", "theme"]),
+        ("put", ["notes", "1"]),
+        ("put", ["notes", "0"]),
+        ("put", ["notes", "metadata"]),
+        ("delete", ["notes", "1"]),
     ]
+
+
+def _owner_items(a: WireActor) -> list[Any]:
+    response = requests.get(f"{a.url}/properties/notes/items", auth=a.basic)
+    assert response.status_code == 200, response.text
+    return [entry["item"] for entry in response.json()["items"]]
+
+
+def test_a_granted_peer_is_refused_by_the_hook(wire_pair):
+    """4.0.0 (list-hooks plan, AC-5): a peer with a write grant adds through
+    ``/items``; once the application's hook refuses, nothing is stored."""
+    s = _world(wire_pair, subscribe=False)
+    a = s.publisher
+    _seed(a)
+    items = f"{a.url}/properties/notes/items"
+    add = {"action": "add", "item_value": {"text": "n2"}}
+    r = requests.post(items, json=add, headers=_bearer(s.trust_secret))
+    assert r.status_code == 201, r.text
+    before = _owner_items(a)
+    with refusing_list("notes"):
+        r = requests.post(
+            items,
+            json={"action": "add", "item_value": {"text": "n3"}},
+            headers=_bearer(s.trust_secret),
+        )
+    assert r.status_code == 400, r.text
+    assert _owner_items(a) == before
+
+
+def test_a_granted_peer_metadata_put_is_refused_by_the_hook(wire_pair):
+    s = _world(wire_pair, subscribe=False)
+    a = s.publisher
+    _seed(a)
+    url = f"{a.url}/properties/notes/metadata"
+    with refusing_list("notes"):
+        r = requests.put(
+            url, json={"description": "peer"}, headers=_bearer(s.trust_secret)
+        )
+    assert r.status_code == 400, r.text
+    meta = requests.get(url, auth=a.basic).json()
+    assert meta["description"] != "peer"
+
+
+def test_a_granted_peer_bulk_items_is_refused_by_the_hook(wire_pair):
+    """AC-32: a refused bulk entry is a 403 and nothing of the batch lands."""
+    s = _world(wire_pair, subscribe=False)
+    a = s.publisher
+    _seed(a)
+    before = _owner_items(a)
+    with refusing_list("notes"):
+        r = requests.post(
+            f"{a.url}/properties",
+            json={"notes": {"items": [{"index": 0, "text": "x"}]}},
+            headers=_bearer(s.trust_secret),
+        )
+    assert r.status_code == 403, r.text
+    assert _owner_items(a) == before
+
+
+def test_a_write_only_peer_cannot_delete_through_items(wire_pair):
+    """AC-36: F's grant allows read and write, not delete: ``/items`` delete
+    and an index-only bulk entry answer 403 and keep the item, as the path
+    form ``DELETE /properties/notes/0`` does."""
+    s = _world(wire_pair, subscribe=False)
+    a = s.publisher
+    _seed(a)
+    before = _owner_items(a)
+    r = requests.post(
+        f"{a.url}/properties/notes/items",
+        json={"action": "delete", "item_index": 0},
+        headers=_bearer(s.trust_secret),
+    )
+    assert r.status_code == 403, r.text
+    r = requests.post(
+        f"{a.url}/properties",
+        json={"notes": {"items": [{"index": 0}]}},
+        headers=_bearer(s.trust_secret),
+    )
+    assert r.status_code == 403, r.text
+    assert _owner_items(a) == before
 
 
 def test_a_subscriber_recovers_from_a_refused_diff(wire_pair):

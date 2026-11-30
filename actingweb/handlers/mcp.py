@@ -11,6 +11,7 @@ ActingWeb server supports MCP (and thus all actors can be accessed via MCP), or
 MCP is not available at all.
 """
 
+import copy
 import hashlib
 import json
 import logging
@@ -1531,6 +1532,13 @@ class MCPHandler(BaseHandler):
                     annotations = metadata.get("annotations")
                     if annotations:
                         tool_def["annotations"] = annotations
+
+                    # @mcp_tool(meta=...) is listed as MCP `_meta`, a fresh
+                    # copy per listing so a caller mutating the response
+                    # never reaches the declared metadata.
+                    tool_meta = metadata.get("meta")
+                    if tool_meta:
+                        tool_def["_meta"] = copy.deepcopy(tool_meta)
 
                     tools.append(tool_def)
 

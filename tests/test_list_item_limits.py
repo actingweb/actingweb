@@ -1237,3 +1237,318 @@ def test_trust_redirects_keep_the_base_path() -> None:
         handler.get("a1", "friend", "p1")
     assert webobj.response.status_code == 302
     assert webobj.response.redirect == "/base/a1/www/trust"
+
+
+def _recording_hooks(
+    name: str, answer: Any = None
+) -> tuple[Any, list[tuple[str, list[str], Any]]]:
+    """A hook registry with one recording hook for ``name``. ``answer(op,
+    value, path)`` returns what the hook answers (the value when None)."""
+    from actingweb.interface.hooks import HookRegistry
+
+    seen: list[tuple[str, list[str], Any]] = []
+    hooks = HookRegistry()
+
+    def hook(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        seen.append((operation, list(path), value))
+        if answer is None:
+            return value
+        return answer(operation, value, path)
+
+    hooks.register_property_hook(name, hook)
+    return hooks, seen
+
+
+@pytest.mark.property_only("the HTTP handlers, which build property lists")
+class TestWwwListActionsAskTheHook:
+    """4.0.0, list-hooks plan Phase 2: the web UI's list actions call the
+    hook with the real value after the read-only probe (``{}``)."""
+
+    def test_www_add_and_update_pass_the_item_to_the_hook(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.hooked
+        lst.append({"t": "a"})
+        hooks, seen = _recording_hooks(
+            "hooked",
+            lambda op, v, p: {**v, "h": 1} if op == "put" and v else v,
+        )
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/hooked/items",
+            {"action": "add", "item_value": '{"t": "b"}'},
+            hooks=hooks,
+        )
+        assert w.response.status_code == 302
+        assert ("put", ["hooked", "1"], {"t": "b"}) in seen
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/hooked/items",
+            {"action": "update", "item_index": "0", "item_value": '{"t": "A"}'},
+            hooks=hooks,
+        )
+        assert w.response.status_code == 302
+        assert ("put", ["hooked", "0"], {"t": "A"}) in seen
+        assert lst.to_list() == [{"t": "A", "h": 1}, {"t": "b", "h": 1}]
+
+    def test_www_a_rank_addressed_update_passes_the_position(self, live: Any) -> None:
+        from actingweb.property_list_span import value_digest
+
+        myself, config = live
+        lst = myself.property_lists.ranked
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        handle = lst.items_with_handles(resolve=False)[1][0]
+        hooks, seen = _recording_hooks("ranked")
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/ranked/items",
+            {
+                "action": "update",
+                "item_rank": handle.rank,
+                "item_digest": value_digest(handle.raw_value),
+                "item_value": '{"t": "B"}',
+            },
+            hooks=hooks,
+        )
+        assert w.response.status_code == 302
+        assert ("put", ["ranked", "1"], {"t": "B"}) in seen
+
+    def test_www_a_refused_item_is_not_read_only(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.picky
+        lst.append({"t": "a"})
+        # The probe ({}) passes; the real item is refused.
+        hooks, _ = _recording_hooks(
+            "picky", lambda op, v, p: None if op == "put" and v else v
+        )
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/picky/items",
+            {"action": "add", "item_value": '{"t": "b"}'},
+            hooks=hooks,
+        )
+        assert w.response.status_code == 400
+        body = (
+            w.response.body
+            if isinstance(w.response.body, str)
+            else w.response.body.decode()
+        )
+        assert "refused" in body and "read-only" not in body
+        assert "Back" in body
+        assert lst.to_list() == [{"t": "a"}]
+
+    def test_www_delete_runs_the_delete_hook(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.deleting
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        hooks, seen = _recording_hooks(
+            "deleting", lambda op, v, p: None if op == "delete" else v
+        )
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/deleting/items",
+            {"action": "delete", "item_index": "1"},
+            hooks=hooks,
+        )
+        assert w.response.status_code == 403
+        assert ("delete", ["deleting", "1"], {"t": "b"}) in seen
+        assert lst.to_list() == [{"t": "a"}, {"t": "b"}]
+
+    def test_www_a_vanished_ranked_item_is_409_not_out_of_range(
+        self, live: Any
+    ) -> None:
+        """Verification N4: a rank-addressed delete of a spanned item another
+        writer removed before its body was read answered 400 "Index None out
+        of range"; it is 409 "changed"."""
+        from unittest import mock
+
+        from actingweb.handlers.www import WwwHandler
+        from actingweb.property_list_span import value_digest
+
+        myself, config = live
+        lst = myself.property_lists.vanished
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        handle = lst.items_with_handles(resolve=False)[1][0]
+        hooks, _ = _recording_hooks("vanished")
+        with mock.patch.object(WwwHandler, "_target_value", side_effect=IndexError):
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/vanished/items",
+                {
+                    "action": "delete",
+                    "item_rank": handle.rank,
+                    "item_digest": value_digest(handle.raw_value),
+                },
+                hooks=hooks,
+            )
+        assert w.response.status_code == 409
+        assert lst.to_list() == [{"t": "a"}, {"t": "b"}]
+
+    def test_www_a_broken_span_on_a_ranked_delete_is_logged_as_corruption(
+        self, live: Any, caplog: Any
+    ) -> None:
+        """Re-verification: the N4 ``except IndexError`` also caught a broken
+        span (a ``ListItemSpanError`` is an ``IndexError``), reported it as
+        "changed" and never logged it."""
+        from unittest import mock
+
+        from actingweb.handlers.www import WwwHandler
+        from actingweb.list_core import ListItemSpanError
+        from actingweb.property_list_span import value_digest
+
+        myself, config = live
+        lst = myself.property_lists.broken
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        handle = lst.items_with_handles(resolve=False)[1][0]
+        hooks, _ = _recording_hooks("broken")
+        with (
+            caplog.at_level("ERROR"),
+            mock.patch.object(
+                WwwHandler,
+                "_target_value",
+                side_effect=ListItemSpanError("broken", handle.rank),
+            ),
+        ):
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/broken/items",
+                {
+                    "action": "delete",
+                    "item_rank": handle.rank,
+                    "item_digest": value_digest(handle.raw_value),
+                },
+                hooks=hooks,
+            )
+        assert w.response.status_code == 409
+        assert "has a broken span" in caplog.text
+
+    def test_www_metadata_update_runs_the_hook(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.described
+        lst.append("a")
+        lst.set_description("d0")
+        hooks, seen = _recording_hooks(
+            "described", lambda op, v, p: None if p[1:] == ["metadata"] else v
+        )
+        with mock.patch("actingweb.handlers.www.register_list_diff") as diff:
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/described/metadata",
+                {"action": "update", "description": "d1"},
+                hooks=hooks,
+            )
+        # The form's fields as posted (a missing one reads as "").
+        assert (
+            "put",
+            ["described", "metadata"],
+            {"description": "d1", "explanation": ""},
+        ) in seen
+        assert w.response.status_code == 400
+        body = (
+            w.response.body
+            if isinstance(w.response.body, str)
+            else w.response.body.decode()
+        )
+        assert "Back" in body
+        assert lst.get_description() == "d0"
+        diff.assert_not_called()
+
+    def test_the_hook_value_is_what_the_ceiling_checks(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.ceiling
+        lst.append("a")
+        hooks, _ = _recording_hooks(
+            "ceiling",
+            lambda op, v, p: (
+                ("x" * 30_000)
+                if op == "put" and v == "inflate"
+                else (
+                    "small"
+                    if op == "put" and isinstance(v, str) and len(v) > 20_000
+                    else v
+                )
+            ),
+        )
+        with mock.patch("actingweb.handlers.www.register_list_diff") as diff:
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/ceiling/items",
+                {"action": "add", "item_value": "inflate"},
+                hooks=hooks,
+            )
+        assert w.response.status_code == 413
+        assert lst.to_list() == ["a"]
+        diff.assert_not_called()
+        w = _www_call(
+            myself,
+            config,
+            "post",
+            "properties/ceiling/items",
+            {"action": "add", "item_value": "y" * 25_000},
+            hooks=hooks,
+        )
+        assert w.response.status_code == 302
+        assert lst.to_list() == ["a", "small"]
+
+    def test_www_whole_list_delete_passes_the_items(self, live: Any) -> None:
+        myself, config = live
+        lst = myself.property_lists.doomed
+        for t in ("a", "b"):
+            lst.append(t)
+        hooks, seen = _recording_hooks("doomed")
+        _www_call(
+            myself,
+            config,
+            "get",
+            "properties/doomed",
+            {"_method": "DELETE"},
+            hooks=hooks,
+            headers={"Sec-Fetch-Site": "same-origin"},
+        )
+        deletes = [v for op, p, v in seen if op == "delete" and p == ["doomed"]]
+        assert deletes == [["a", "b"]]
+
+    def test_www_whole_list_delete_of_an_unreadable_list_is_409(
+        self, live: Any
+    ) -> None:
+        """Review finding: the items read for the hook answers a list it
+        cannot read as the path form does (409), never a 500."""
+        from actingweb.property_list import ListItemNewerFormatError, ListProperty
+
+        myself, config = live
+        myself.property_lists.later.append("a")
+        hooks, _ = _recording_hooks("later")
+        with mock.patch.object(
+            ListProperty, "to_list", side_effect=ListItemNewerFormatError("later")
+        ):
+            w = _www_call(
+                myself,
+                config,
+                "get",
+                "properties/later",
+                {"_method": "DELETE"},
+                hooks=hooks,
+                headers={"Sec-Fetch-Site": "same-origin"},
+            )
+        assert w.response.status_code == 409

@@ -736,9 +736,11 @@ caller that lists items and opens one at a time can skip that:
 carry ``spanned`` and ``bytes``. ``item_at()`` reads whatever is at the
 handle's rank *now*; compare ``fresh_handle.raw_value`` to
 ``handle.raw_value`` if you need "unchanged since I read it" (a deleted
-item's trailing rank can be reissued, see ``ListItemHandle``). This only
-saves reads if the fields a listing shows (title, metadata) live outside the
-large item: keep them in the item's own small fields, or in their own list.
+item's trailing rank can be reissued, see ``ListItemHandle``). A listing
+that shows a few small fields of each large item (an id, a title, a date)
+does not need the bodies either: declare those fields and a body-free read
+returns them from the head row (see `Fields of a large item without its
+body`_ below).
 
 **Broken spans.** A head whose body rows are missing, or whose bodies do
 not match the size and SHA-256 digest the head records, raises
@@ -793,6 +795,184 @@ leaked bodies.
 envelope dict, and its ``clear()``/``delete()`` leave the bodies behind for
 the aged sweep. Deploy 4.0 everywhere before raising a client's size
 limit. ``downgrade_to_v1`` refuses a list holding spanned items.
+
+Fields of a large item without its body
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A list can declare a few small top-level fields of its items. When an item
+spans, the declared fields it has are stored in its head row, and a
+body-free read (``items_with_handles(resolve=False)``) returns them on the
+item's handle as ``handle.head_fields``, with ``UNRESOLVED`` in the item's
+slot. A listing of large documents then costs one read of the list's heads,
+not one body read per document.
+
+.. code-block:: python
+
+    app = (
+        ActingWebApp(...)
+        .with_list_head_fields(
+            property_lists={
+                "documents": ["id", "title", "updated"],
+                "archive_*": ["id", "title"],
+            },
+            attribute_lists={("remote:*", "documents"): ["id", "title"]},
+        )
+    )
+
+A key is an exact list name or a prefix ending in ``*``; an exact name
+wins, then the longest prefix. An attribute list's key is ``(bucket
+pattern, name pattern)``: the bucket decides first, then the name. A value
+names the fields, at most 32, each a non-empty name of at most 64
+characters other than ``gen``. A second call replaces the first. Anything
+else (a ``*`` inside a pattern, a bare string in place of a list of names,
+``max_bytes`` over 4,096) is refused when the application is configured,
+with an error naming the pattern. ``Config(list_head_fields={...})`` takes
+the same keywords.
+
+**What a field must be.** A top-level key of a dict item whose value is a
+JSON scalar (a string, a finite number, a boolean or ``null``). A field
+derived from the body (a word count, a summary) must be stored in the item
+as its own top-level scalar key; the library never computes one. An item
+that is not a dict, that JSON cannot encode (it is stored as its
+``str()``), or whose declared field holds a list, an object or a string
+with a lone surrogate gets no head fields at all.
+
+**Items under the threshold are read whole.** Only a spanned item has a
+head row separate from its value. An item at or under
+``list_item_span_threshold`` is in its slot already, decoded, and its
+handle's ``head_fields`` is ``None``. A read loop handles both, and an item
+whose head cannot answer:
+
+.. code-block:: python
+
+    from actingweb import UNRESOLVED, ListItemSpanError
+
+    NEEDED = {"id", "title"}
+
+    rows = []
+    for handle, item in lst.items_with_handles(resolve=False):
+        if item is not UNRESOLVED:              # small item: the value itself
+            rows.append((item.get("id"), item.get("title")))
+        elif handle.head_fields is not None and not (
+            NEEDED & handle.head_fields_cut     # a needed field was cut
+        ):
+            fields = handle.head_fields         # spanned, head answers
+            rows.append((fields.get("id"), fields.get("title")))
+        else:                                   # spanned, read its body
+            try:
+                _, full = lst.item_at(handle)
+            except ListItemSpanError:
+                continue                        # broken: report, skip
+            except IndexError:
+                continue                        # deleted since the read
+            rows.append((full.get("id"), full.get("title")))
+
+A field missing from ``head_fields`` is one of two things. If its name is
+in ``head_fields_cut``, the item has it but the head had no room (below):
+read the body when you need it, as the loop does. Otherwise the item did
+not have it when it was written: it is absent, not unknown, so ``.get()``
+answers ``None`` as the item itself would. The same loop works on DynamoDB
+and on PostgreSQL.
+
+**From a dump.** ``items_with_handles_from_rows(rows, resolve=False)``
+gives the same handles, slots and head fields from the rows a
+``list_all_with_rows()`` read already returned, with no further read. Its
+handles are for reading and for ``item_at()``: they carry the dump's raw
+values, so a write through one (``update_by_handle()``,
+``delete_by_handle()``) compares against bytes that may be stale, returns
+``False`` and leaves no body row. Read with ``items_with_handles()``
+before writing.
+
+**The bound.** The whole head object of one item (the fields, the names of
+fields it did not have, the names cut) is at most 1,024 bytes by default,
+counted as UTF-8, so a Cyrillic character costs two bytes, not six;
+``max_bytes=`` raises it to at most 4,096. A head with fields is stored as
+UTF-8 in a property list (both backends) and in an attribute list on
+PostgreSQL; the DynamoDB attribute backend re-encodes a row's data with
+ASCII escapes, so there the stored row is larger than the bound counts (the
+span threshold of an attribute list already leaves room for that). A head also never grows its row past the list's span threshold.
+Over the bound, the fields that fit are kept in declaration order: each
+field is added while the head stays under the bound, a field that would
+pass it is cut and the next one tried. The item is stored whole either way;
+``handle.head_fields_cut`` names the cut fields, and each write that cuts
+logs one WARNING on ``actingweb.property_list`` naming the list, the cut
+fields, the size and the bound (never a value). When not even the head's
+own list of names fits (a span threshold that leaves the head no room),
+the item gets no head and the WARNING says so. A declaration whose names
+alone cannot fit ``max_bytes`` is refused when it is made. Put the fields a
+listing cannot do without first.
+
+The bound is a writer's limit, and the heads share the actor's partition
+with its plain properties and small list items. For property lists on
+DynamoDB, where one Query page is 1 MB, a spanned head row without fields
+is about 250 bytes (about 4,000 heads a page); with 1,024 bytes of fields
+it is about 1,280 (about 815 a page), with 4,096 about 4,350 (about 240 a
+page). A read of every list in the partition pays for each page. (An
+attribute list on DynamoDB stores non-ASCII fields escaped, so its rows can
+be larger.)
+
+**When** ``head_fields`` **is** ``None``. The item does not span; it has
+no head (it was written before the declaration, by a process with no
+declaration for the list, or by an older release candidate); it gets no
+head (see "What a field must be"); or its head does not cover a field the
+list declares now. A cut field counts as covered. ``None`` always means
+"read the body": a read never returns some fields with others missing
+unmarked. Head fields are hints: they are not covered by the body's digest
+and do not prove the body exists (a head whose bodies are gone still
+returns its fields; ``item_at()`` then raises ``ListItemSpanError``), so
+never use them for identity or authorisation.
+
+**Counting and refreshing.** ``verify()`` called in the application
+reports ``spanned_items_with_head`` and ``spanned_items_without_head``
+under the application's declaration: "with" means a body-free read returns
+head fields. ``actingweb-verify-property-lists`` prints both counts too,
+but it runs with a bare ``Config()`` and no declaration, so its "with"
+counts every spanned item that has any stored head, whatever the
+application declares now. ``refresh_head_fields(handle)`` gives an item a
+head from its stored value without writing a body: it reads the body (its
+full read cost: about 288 strongly consistent read units on DynamoDB at
+1 MiB) and compare-and-sets the head row, keeping the body generation. It
+registers no diff. ``True`` means the row now holds the head the current
+declaration builds; ``False`` means the item changed or was deleted since
+the handle was read. Run it as one pass, not until every count is zero:
+an item that cannot get head fields (not a dict, a declared field that is
+not a scalar, a head over the bound) still reads as ``None`` after its
+refresh, and a loop that retried those would never end.
+
+.. code-block:: python
+
+    for handle, item in lst.items_with_handles(resolve=False):
+        if item is UNRESOLVED and handle.head_fields is None:
+            lst.refresh_head_fields(handle)     # one pass; False: changed
+
+**A changed declaration.** Adding a field makes every existing head read as
+``None`` until the item is written again or refreshed; removing one hides
+it at once (a read returns only the fields declared now) but the value
+stays in the stored head until the item is written. Rewriting stored items
+is the application's call; the library never sweeps.
+
+**Every process that writes the list carries the same declaration.** A
+write rebuilds the head from the writer's own declaration: a process with
+none, or with fewer fields, writes a head without them. An older release
+candidate drops them when it rewrites or moves an item (they then read as
+``None``, never stale). A compaction copies a moved head's fields as they
+are. A process with no declaration for the list reads every stored field.
+
+**Attribute lists and replicas.** ``attribute_lists`` declares fields for
+attribute lists. A subscription replica (bucket ``remote:<peer id>``)
+follows the **receiver's** declaration: the publisher's is not sent, and
+the wire carries no head fields. A list converted from the pre-4.0
+attribute layout gets heads as it converts, except an old item that carries
+the reserved ``__aw_env`` key: it is kept inside an envelope as it is and
+gets no head (``refresh_head_fields()`` does not give it one either).
+
+**PostgreSQL.** PostgreSQL has no row cap and never spans at its defaults,
+so its items are read whole and no item gets head fields. A deployment that
+sets ``with_list_item_limits(span_threshold=...)`` on PostgreSQL spans, and
+then gets head fields as on DynamoDB.
+
+Head fields never appear in an HTTP response, a subscription diff or the
+web UI: the wire is the same with and without a declaration.
 
 Idempotent appends
 ------------------
@@ -971,40 +1151,112 @@ Access is decided on the list name: a grant must allow the list itself,
 not only ``{list_name}/*``, and a peer that may not write a name gets the
 same 403 from the append whether or not the name is a list.
 
-**Three ways to address an item.** The path forms above, ``?index=N`` and
-``/items`` reach the same items; they differ in the hook they run and in
-what an index out of range answers. They are kept as they are (unifying
-them would change forms clients use):
+**Four ways to address an item.** The path forms above, ``?index=N``,
+``/items`` and the bulk update reach the same items, and since 4.0 every
+one of them asks the application's property hook (before 4.0 ``/items``,
+the metadata ``PUT`` and the bulk entries wrote without it). They differ in
+the hook's path and in what an index out of range answers. They are kept as
+they are (unifying them would change forms clients use):
 
 .. list-table::
    :header-rows: 1
-   :widths: 20 28 28 24
+   :widths: 16 22 18 24 20
 
    * - Operation
      - Path form
      - ``?index=N``
      - ``/items``
+     - Bulk ``POST /properties``
    * - Read one item
      - ``get`` hook with ``[str(n)]``; 404 out of range
      - ``get`` hook with ``[str(n)]``; 404 out of range
-     - no item read; ``GET /items`` lists all with their indices
+     - no item read; ``GET /items`` lists all with their indices, after
+       the whole-list ``get`` hook with ``[]`` (an item the hook made up
+       has ``"index": null``)
+     - not offered
    * - Replace or append
      - ``put`` hook with ``[name, str(n)]``; 404 beyond the length; an
        ``update`` or ``append`` diff
      - the same as the path form
-     - ``add`` and ``update`` actions, no hook; 400 out of range; an
-       ``append`` or ``update`` diff
+     - ``add`` and ``update`` actions: ``put`` hook with ``[name,
+       str(n)]``; 400 out of range (no hook runs); an ``append`` or
+       ``update`` diff
+     - an entry ``{"index": n, ...}``: ``put`` hook with ``[name,
+       str(n)]``; 400 beyond the length
    * - Append (``POST``)
      - ``put`` hook with ``[name, str(length)]``; 201 with ``Location``; an
        ``append`` diff
      - not offered
-     - ``add`` action, no hook, 201
+     - ``add`` action: ``put`` hook with ``[name, str(length)]``; 201
+     - an entry at the length, as above
    * - Delete one item
-     - ``delete`` hook with ``[name, str(n)]`` (its refusal is a 403); 404
-       out of range; a ``delete`` diff with ``old_item``
+     - ``delete`` hook with ``[name, str(n)]``; 404 out of range; a
+       ``delete`` diff with ``old_item``
      - not offered: ``DELETE ?index=N`` deletes the whole list
-     - ``delete`` action, no hook; 400 out of range; the same ``delete``
-       diff
+     - ``delete`` action: ``delete`` hook with ``[name, str(n)]``; 400 out
+       of range (no hook runs); the same ``delete`` diff
+     - an index-only entry ``{"index": n}``: ``delete`` hook with ``[name,
+       str(n)]``
+   * - Grant a peer needs
+     - ``read``, ``write``, or ``delete`` for a delete
+     - ``read`` or ``write``
+     - ``read`` for ``GET``; ``write`` for ``add`` and ``update``;
+       ``delete`` for ``delete`` (4.0; it was ``write``)
+     - ``write``, and ``delete`` as well for an index-only entry
+
+In every form the hook is given the item itself (the value sent, or for a
+delete the stored item) and the ``n`` it is about to address. On an append
+(``POST``, the ``add`` action, an entry at the length) ``n`` is the index
+the item will most likely land at, read before the write: two appends at
+the same time can both be given the same ``n``. The hook's return value is
+what is stored, what the item-size ceiling checks (413 when the hook
+inflates it past the limit) and what subscribers are told; a client that
+needs to know what was stored reads the item back. The bulk hooks all run
+before any entry is written: each entry's in the validation pass, then
+the whole-list ``post`` hook once, given the list as the batch will leave
+it (its return value is not stored). That list is worked out from the
+batch's own snapshot, so a check over the whole list (a cap on its length,
+an item that must stay) is not atomic: another writer's change that lands
+after the snapshot is neither shown to the hook nor undone. A batch that
+deletes one index twice answers 400 with nothing written, and on a v2
+list an item a batch both updates and deletes keeps its update (on a v1
+list the delete applies after the update). When the application
+registers no property hook nothing of this changes an answer.
+
+**What a refusal answers.** A hook refuses a ``put`` by returning ``None``
+or raising; it refuses a ``delete`` only by returning ``None`` (a raising
+``delete`` hook is logged and the delete goes ahead, as on every delete
+route). A hook's own permission check that denies the caller answers 403 on
+every route:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 45
+
+   * - Refused
+     - Status
+     - What stays
+   * - ``put`` of one item (path form, ``?index=N``, ``/items`` ``add``
+       or ``update``)
+     - 400 ``Item rejected by hooks``
+     - nothing stored, the item unchanged, no diff
+   * - ``delete`` of one item (path form, ``/items`` ``delete``)
+     - 403
+     - the item stays, no diff
+   * - any entry of a bulk update, or its whole-list ``post``
+     - 403
+     - nothing of that list's batch is applied (keys of the same ``POST``
+       written before it stay)
+   * - list metadata (``PUT .../metadata``, a ``_type: list`` ``POST``
+       that carries a description or explanation)
+     - 400 ``Metadata rejected by hooks``
+     - description and explanation unchanged, no diff
+
+On ``/items`` an index that is out of range, negative, not a canonical
+integer (``"1.9"``, ``"01"``) or not an integer at all (``1.9``,
+``true``) answers 400 before any hook runs, and so does a body that is not
+a JSON object (on ``/items`` and on the metadata ``PUT``). Before 4.0 a
+JSON number such as ``1.9`` or a ``true`` was truncated to an index.
 
 **GET all properties (default / format=short)**::
 
@@ -1028,6 +1280,17 @@ spec -- the spec addresses items by path index, the path forms above)::
   # Returns: {"items": [{"index": 0, "item": item0}, {"index": 1, "item": item1}, ...], "count": N}
   # "index" is the STORAGE index -- the same index accepted by the
   # update/delete actions below, so the two are always consistent.
+  # 4.0: the whole-list get hook runs first, with all items and path [],
+  # as on GET /properties/{list_name}. Its answer is what is served. When
+  # the hook keeps the order and either only drops items or only changes
+  # them in place, an index a client sends back names the item it was shown:
+  # the same number of items keeps their storage indices; a different number
+  # keeps the storage index of each item equal to one it was given (matched
+  # in order) and gives an item the hook made up, or one equal to more than
+  # one stored item, "index": null. Matching is by value, so a hook that
+  # both drops and changes items, or reorders them, can be given another
+  # item's index: give items an id field.
+  # None (or anything but a list) is a 404.
 
   POST /{actor_id}/properties/{list_name}/items
   Content-Type: application/json
@@ -1037,6 +1300,9 @@ spec -- the spec addresses items by path index, the path forms above)::
   # "update"/"delete" on a row that changed since the request read it:
   # 503 with Retry-After, same as PUT ?index=N below -- as of 3.14 these
   # are conditional writes, not unconditional overwrites.
+  # 4.0: each action asks the property hook (see "Four ways to address an
+  # item" above). "delete" needs the delete grant, as DELETE
+  # /properties/{list_name}/{n} does. The body must be a JSON object.
 
 **Bulk update items** (an implementation extension, like ``/items`` above)::
 
@@ -1050,6 +1316,10 @@ spec -- the spec addresses items by path index, the path forms above)::
   # Every "index" is interpreted against the list as it stood BEFORE the
   # batch. Updates apply first, in the given order; deletes apply last,
   # in descending index order.
+  # 4.0: each entry's put hook (an index-only entry: its delete hook, and
+  # the delete grant) runs before anything is written, and the hook's
+  # value is what is stored. One refusal answers 403 and applies nothing
+  # of this list's batch.
 
 As of 3.14, a batch that concurrently races another writer no longer
 silently overwrites or misapplies what it finds -- **each item is
@@ -1074,10 +1344,10 @@ relying on batch semantics:
 - **Duplicate indices in one batch resolve to one write, later entry
   wins**: two updates addressing the same index -- pre-existing or
   batch-created -- store the second value in a single row (the response
-  still counts each request entry). Two *deletes* at the same
-  pre-existing index remove one row, with the second reported as skipped
-  -- unlike pre-3.14, where position shift between the two deletes could
-  take a neighbouring row with it.
+  still counts each request entry). Two *deletes* of the same index
+  answer 400 with nothing written (4.0; from 3.14 a v2 list removed one
+  row and reported the second as skipped, and a v1 list removed the
+  neighbouring row too).
 
 **PUT item at index**::
 
@@ -1125,6 +1395,19 @@ library the same condition raises ``ListNameTakenError``, a ``ValueError``.
   Content-Type: application/json
   {"description": "...", "explanation": "..."}
 
+The metadata ``PUT`` asks the list's ``put`` hook (4.0) with a dict of the
+fields sent and the path ``[name, "metadata"]``. The ``description`` and
+``explanation`` of the dict it returns are stored, as text; a field it
+leaves out, or answers ``None`` for, is not changed. ``None``, a raise or anything but a dict answers
+400 ``Metadata rejected by hooks`` and changes nothing. A ``_type: list``
+``POST`` carrying a description or an explanation asks the same hook with
+the fields it carries (from a form, only the fields that are not empty),
+with the same 400, whether it creates the list or the list already exists;
+a refusal for a new list creates nothing. On a list that already exists such a
+``POST`` writes only the fields the hook returned: a bare ``{"<list>":
+{"_type": "list"}}`` leaves the metadata as it is (before 4.0 it blanked
+the description), and a hook that returns ``{}`` changes nothing.
+
 **What subscribers receive.** Each list edit above, and each list form in
 the web UI, registers a list diff on the list's own subtarget (4.0; the
 HTTP responses are unchanged): ``append`` from the ``/items`` ``add``
@@ -1144,7 +1427,8 @@ fields and what a subscriber's replica does with them.
 Every item-writing path above (PUT ``?index=N``, the path forms and the
 append, the ``/items`` ``add`` and ``update`` actions, and the bulk update)
 answers 413 when an item's
-encoded size is over the configured limit. Nothing is written::
+encoded size is over the configured limit. The size checked is that of the
+value the property hook returned, when one runs. Nothing is written::
 
   {"error": "list_item_too_large", "list": "notes", "bytes": 2097154,
    "limit": 2097152, "detail": "...",

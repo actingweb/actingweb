@@ -296,6 +296,14 @@ rows of items over the span threshold and the key rows of ``append_once()``. Cod
 that enumerates an actor's buckets sees these ``$aux`` buckets; leave them alone, the
 list owns them (``clear()`` and ``delete()`` remove them with the list).
 
+**Head fields.** ``with_list_head_fields(attribute_lists={(bucket pattern, name
+pattern): [field, ...]})`` declares fields of a spanned item that a body-free read
+returns from its head row, as for property lists (the bucket pattern decides first,
+then the name). A ``remote:{peer_id}`` replica follows the receiving application's
+declaration, never the publisher's; a list converted from the old layout gets heads
+as it converts. See :doc:`../guides/property-lists` ("Fields of a large item without
+its body").
+
 **The old layout.** Before 4.0 an attribute list was ``list:<name>:meta`` and
 ``list:<name>:<i>``. Such a list is read in place and converted on its first change,
 its metadata included; reads never convert. ``ListAttributeIterator`` is removed:

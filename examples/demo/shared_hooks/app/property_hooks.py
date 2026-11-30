@@ -84,15 +84,9 @@ def register_property_hooks(app):
     ) -> Any | None:
         """
         Hide and protect auth_token. Registered by exact name rather than
-        relying on the "*" wildcard hook below: the wildcard hook is only
-        ever called with (actor, operation, value, path) -- path is the
-        nested-subkey remainder, never the top-level property name (see
-        HookRegistry.execute_property_hooks in actingweb/interface/hooks.py)
-        -- so a wildcard hook has no way to identify "this is auth_token"
-        for an ordinary top-level access, where path is always []. A prior
-        version of this file tried to check path[0] for that purpose, which
-        only ever matched a nested subkey name, never the property itself,
-        and so silently never fired.
+        relying on the "*" wildcard hook below: a wildcard hook is not given
+        the property's name (``path`` is ``[]`` for an ordinary top-level
+        access), so it cannot tell "this is auth_token" apart.
         """
         if operation in ("get", "put", "post", "delete"):
             logger.warning(
@@ -135,15 +129,16 @@ def register_property_hooks(app):
         Triggered: On any property operation (after specific hooks like
         'email', 'auth_token', 'created_at', 'actor_type' above).
 
-        This hook cannot enforce per-property hiding/protection itself: the
-        wildcard "*" hook is called with (actor, operation, value, path),
-        where `path` is only the nested-subkey remainder, never the
-        top-level property name -- see the comment on
-        handle_auth_token_property above. Protection for specific
-        properties is registered by exact name instead.
+        Protection for specific properties is registered by exact name
+        (see the hooks above). `path` is what the route addressed: ``[]``
+        for a whole property, a list item ``[name, "<index>"]``, a list's
+        metadata ``[name, "metadata"]`` (4.0; see the hooks reference).
 
         Behaviors:
-        - Parses JSON strings into objects for PUT/POST
+        - Parses JSON strings into objects for PUT/POST of a whole property.
+          A list item or a list's metadata (``len(path) > 1``) is left as
+          it is: the web UI saves a text item as text, and metadata is a
+          dict of text fields.
 
         Parameters:
             actor: The ActorInterface instance
@@ -154,6 +149,9 @@ def register_property_hooks(app):
         Returns:
             Transformed value to allow, None to block
         """
+        if len(path) > 1:
+            # A list item or a list's metadata: stored as the route gave it.
+            return value
         # Handle JSON string conversion for PUT/POST
         if operation in ["put", "post"]:
             if isinstance(value, str):

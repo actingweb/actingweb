@@ -30,6 +30,10 @@ DATABASE_BACKEND = os.environ.get("DATABASE_BACKEND", "dynamodb")
 # the hook for that operation return None.
 EVENTS: list[tuple[str, str, list[str]]] = []
 REFUSE: set[str] = set()
+# An operation in TRANSFORM has its value replaced by the function's answer;
+# SEEN_VALUES records (operation, value) as the hook received it.
+TRANSFORM: dict[str, Any] = {}
+SEEN_VALUES: list[tuple[str, Any]] = []
 
 
 def _basic(username: str, password: str) -> dict[str, str]:
@@ -49,11 +53,18 @@ def _aw_app(kind: str) -> ActingWebApp:
         .with_web_ui(enable=False)
     )
 
+    @app.property_hook("old")
+    def old_hook(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        return notes_hook(actor, operation, value, path)
+
     @app.property_hook("notes")
     def notes_hook(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
         EVENTS.append(("notes", operation, list(path)))
+        SEEN_VALUES.append((operation, value))
         if operation in REFUSE:
             return None
+        if operation in TRANSFORM:
+            return TRANSFORM[operation](value)
         return value
 
     return app
@@ -112,6 +123,8 @@ def client(request: pytest.FixtureRequest, worker_info: dict) -> Iterator[_Clien
         os.environ["PG_DB_PREFIX"] = worker_info["db_prefix"]
     EVENTS.clear()
     REFUSE.clear()
+    TRANSFORM.clear()
+    SEEN_VALUES.clear()
     c = _Client(request.param)
     r = c.request(
         "POST", "/", json={"creator": f"items-{uuid.uuid4().hex[:8]}@example.com"}
@@ -132,7 +145,10 @@ def client(request: pytest.FixtureRequest, worker_info: dict) -> Iterator[_Clien
         )
         assert c.status(r) == 201, c.text(r)
     EVENTS.clear()
+    SEEN_VALUES.clear()
     yield c
+    TRANSFORM.clear()
+    REFUSE.clear()
     c.request("DELETE", f"/{c.actor_id}")
 
 
@@ -627,3 +643,426 @@ def test_an_index_too_long_for_an_int_is_not_an_item_path() -> None:
 
     assert item_index("1" * 5000) is None
     assert item_index("123") == 123
+
+
+# ---------------------------------------------------------------------------
+# /items and the metadata PUT ask the hook (4.0.0, list-hooks plan Phase 2)
+# ---------------------------------------------------------------------------
+
+
+def _seed_v1(c: _Client, name: str, items: list[Any]) -> None:
+    """A v1 list (meta and dense integer rows), written directly: the API
+    creates v2 lists."""
+    import datetime
+
+    from actingweb.db import get_property
+
+    db = get_property(c.aw.get_config())
+    now = datetime.datetime.now().isoformat()
+    meta = {
+        "length": len(items),
+        "created_at": now,
+        "updated_at": now,
+        "item_type": "json",
+        "chunk_size": 1,
+        "version": "1.0",
+        "description": "",
+        "explanation": "",
+    }
+    assert db.set(actor_id=c.actor_id, name=f"list:{name}-meta", value=json.dumps(meta))
+    for i, item in enumerate(items):
+        assert db.set(
+            actor_id=c.actor_id, name=f"list:{name}-{i}", value=json.dumps(item)
+        )
+
+
+def _items_of(c: _Client, name: str) -> list[Any]:
+    r = c.request("GET", _p(c, f"/{name}"))
+    assert c.status(r) == 200, c.text(r)
+    return c.body(r)
+
+
+def _post_items(c: _Client, body: Any, name: str = "notes") -> Any:
+    return c.request("POST", _p(c, f"/{name}/items"), json=body)
+
+
+def test_items_add_runs_the_put_hook_and_stores_its_value(
+    client: _Client, diffs: list
+) -> None:
+    TRANSFORM["put"] = lambda v: {**v, "hooked": True}
+    r = _post_items(client, {"action": "add", "item_value": {"t": "d"}})
+    assert client.status(r) == 201, client.text(r)
+    assert client.body(r)["index"] == 3
+    assert ("notes", "put", ["notes", "3"]) in EVENTS
+    assert _items(client)[-1] == {"t": "d", "hooked": True}
+    assert [(n, op) for n, op, _ in diffs] == [("notes", "append")]
+    assert diffs[0][2]["item"] == {"t": "d", "hooked": True}
+
+
+def test_a_refused_items_add_stores_nothing(client: _Client, diffs: list) -> None:
+    REFUSE.add("put")
+    r = _post_items(client, {"action": "add", "item_value": {"t": "d"}})
+    assert client.status(r) == 400
+    REFUSE.clear()
+    assert _items(client) == [{"t": "a"}, {"t": "b"}, {"t": "c"}]
+    assert diffs == []
+
+
+@pytest.mark.parametrize("fmt", ["v1", "v2"])
+def test_items_update_runs_the_put_hook(client: _Client, diffs: list, fmt: str) -> None:
+    name = "notes"
+    if fmt == "v1":
+        name = "old"
+        _seed_v1(client, name, [{"t": "a"}, {"t": "b"}])
+    TRANSFORM["put"] = lambda v: {**v, "hooked": True}
+    r = _post_items(
+        client, {"action": "update", "item_index": 1, "item_value": {"t": "B"}}, name
+    )
+    assert client.status(r) == 204, client.text(r)
+    assert ("notes", "put", [name, "1"]) in EVENTS
+    assert _items_of(client, name)[1] == {"t": "B", "hooked": True}
+    assert [(n, op) for n, op, _ in diffs] == [(name, "update")]
+    assert diffs[0][2]["item"] == {"t": "B", "hooked": True}
+    if fmt == "v2":  # v1 announces by index (``old_item`` is optional)
+        assert diffs[0][2]["old_item"] == {"t": "b"}
+    TRANSFORM.clear()
+    REFUSE.add("put")
+    r = _post_items(
+        client, {"action": "update", "item_index": 0, "item_value": {"t": "X"}}, name
+    )
+    assert client.status(r) == 400
+    REFUSE.clear()
+    assert _items_of(client, name)[0] == {"t": "a"}
+
+
+def test_items_delete_runs_the_delete_hook(client: _Client, diffs: list) -> None:
+    r = _post_items(client, {"action": "delete", "item_index": 1})
+    assert client.status(r) == 204, client.text(r)
+    assert ("notes", "delete", ["notes", "1"]) in EVENTS
+    assert SEEN_VALUES[-1] == ("delete", {"t": "b"})
+    assert _items(client) == [{"t": "a"}, {"t": "c"}]
+    REFUSE.add("delete")
+    r = _post_items(client, {"action": "delete", "item_index": 0})
+    assert client.status(r) == 403
+    REFUSE.clear()
+    assert _items(client) == [{"t": "a"}, {"t": "c"}]
+    assert [(n, op) for n, op, _ in diffs] == [("notes", "delete")]
+
+
+@pytest.mark.parametrize("fmt", ["v1", "v2"])
+@pytest.mark.parametrize("bad", [3, -1, "1.9", True])
+def test_a_bad_index_answers_400_and_calls_no_hook(
+    client: _Client, diffs: list, fmt: str, bad: Any
+) -> None:
+    name = "notes"
+    if fmt == "v1":
+        name = "old"
+        _seed_v1(client, name, [{"t": "a"}, {"t": "b"}, {"t": "c"}])
+    for body in (
+        {"action": "update", "item_index": bad, "item_value": {"t": "X"}},
+        {"action": "delete", "item_index": bad},
+    ):
+        EVENTS.clear()
+        r = _post_items(client, body, name)
+        assert client.status(r) == 400, (body, client.text(r))
+        assert [e for e in EVENTS if e[1] != "get"] == []
+    assert len(_items_of(client, name)) == 3
+    assert diffs == []
+
+
+def test_a_non_object_body_answers_400(client: _Client) -> None:
+    for tail in ("/notes/items", "/notes/metadata"):
+        method = "POST" if tail.endswith("items") else "PUT"
+        r = client.request(method, _p(client, tail), json=["action", "add"])
+        assert client.status(r) == 400, (tail, client.text(r))
+
+
+def test_metadata_put_runs_the_put_hook(client: _Client, diffs: list) -> None:
+    TRANSFORM["put"] = lambda v: (
+        {**v, "description": v["description"].upper()} if isinstance(v, dict) else v
+    )
+    r = client.request(
+        "PUT", _p(client, "/notes/metadata"), json={"description": "my notes"}
+    )
+    assert client.status(r) == 204, client.text(r)
+    assert ("notes", "put", ["notes", "metadata"]) in EVENTS
+    assert SEEN_VALUES[-1] == ("put", {"description": "my notes"})
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert meta["description"] == "MY NOTES"
+    assert [(n, op) for n, op, _ in diffs] == [("notes", "metadata")]
+
+
+def test_a_metadata_hook_answering_none_for_a_field_keeps_it(
+    client: _Client,
+) -> None:
+    """Verification N1: a field the hook answered ``None`` for was stored as
+    the text "None"."""
+    r = client.request("PUT", _p(client, "/notes/metadata"), json={"description": "d0"})
+    assert client.status(r) == 204
+    TRANSFORM["put"] = lambda v: (
+        {"description": None, "explanation": "e1"} if isinstance(v, dict) else v
+    )
+    r = client.request("PUT", _p(client, "/notes/metadata"), json={"description": "d1"})
+    assert client.status(r) == 204, client.text(r)
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert (meta["description"], meta["explanation"]) == ("d0", "e1")
+
+
+def test_a_metadata_hook_leaving_a_key_out_keeps_it(client: _Client) -> None:
+    r = client.request(
+        "PUT",
+        _p(client, "/notes/metadata"),
+        json={"description": "d0", "explanation": "e0"},
+    )
+    assert client.status(r) == 204
+    TRANSFORM["put"] = lambda v: {"description": v["description"]}
+    r = client.request(
+        "PUT",
+        _p(client, "/notes/metadata"),
+        json={"description": "d1", "explanation": "e1"},
+    )
+    assert client.status(r) == 204, client.text(r)
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert (meta["description"], meta["explanation"]) == ("d1", "e0")
+
+
+@pytest.mark.parametrize("answer", ["none", "raise", "non-dict"])
+def test_a_refused_metadata_put_changes_nothing(
+    client: _Client, diffs: list, answer: str
+) -> None:
+    def refuse(v: Any) -> Any:
+        if answer == "raise":
+            raise RuntimeError("no")
+        return None if answer == "none" else ["not", "a", "dict"]
+
+    TRANSFORM["put"] = refuse
+    r = client.request(
+        "PUT",
+        _p(client, "/notes/metadata"),
+        json={"description": "x", "explanation": "y"},
+    )
+    assert client.status(r) == 400
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert (meta["description"], meta["explanation"]) == ("", "")
+    assert diffs == []
+
+
+def test_list_type_post_to_an_existing_list_runs_the_metadata_hook(
+    client: _Client,
+) -> None:
+    REFUSE.add("put")
+    r = client.request(
+        "POST", _p(client), json={"notes": {"_type": "list", "description": "x"}}
+    )
+    assert client.status(r) in (400, 403), client.text(r)
+    REFUSE.clear()
+    assert ("notes", "put", ["notes", "metadata"]) in EVENTS
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert meta["description"] == ""
+    EVENTS.clear()
+    REFUSE.add("put")
+    r = client.request(
+        "POST",
+        _p(client),
+        data="property=notes&property_type=list&description=y",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    REFUSE.clear()
+    assert client.status(r) == 400, client.text(r)
+    assert ("notes", "put", ["notes", "metadata"]) in EVENTS
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert meta["description"] == ""
+
+
+@pytest.mark.parametrize("form", [False, True])
+def test_a_new_lists_metadata_runs_the_metadata_hook(
+    client: _Client, form: bool
+) -> None:
+    """Verification V5: a ``_type: list`` POST creating a list wrote its
+    description without the metadata hook; only an existing list asked it."""
+    name = "notes"  # the hooked list, deleted first so the POST creates it
+    assert client.status(client.request("DELETE", _p(client, f"/{name}"))) in (
+        200,
+        204,
+    )
+
+    def create(description: str) -> Any:
+        if form:
+            return client.request(
+                "POST",
+                _p(client),
+                data=f"property={name}&property_type=list&description={description}",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        return client.request(
+            "POST",
+            _p(client),
+            json={name: {"_type": "list", "description": description}},
+        )
+
+    REFUSE.add("put")
+    r = create("refused")
+    REFUSE.clear()
+    assert client.status(r) == 400, client.text(r)
+    assert (name, "put", [name, "metadata"]) in EVENTS
+    # Asked before the post hook, so that one never heard of this list.
+    assert (name, "post", [name]) not in EVENTS
+    assert client.status(client.request("GET", _p(client, f"/{name}/metadata"))) == 404
+
+    TRANSFORM["put"] = lambda v: (
+        {**v, "description": v["description"].upper()} if isinstance(v, dict) else v
+    )
+    r = create("kept")
+    assert client.status(r) in (200, 201), client.text(r)
+    meta = client.body(client.request("GET", _p(client, f"/{name}/metadata")))
+    assert meta["description"] == "KEPT"
+
+
+def test_items_get_runs_the_get_hook(client: _Client) -> None:
+    TRANSFORM["get"] = lambda v: [{**i, "seen": True} for i in v]
+    r = client.request("GET", _p(client, "/notes/items"))
+    assert client.status(r) == 200, client.text(r)
+    assert ("notes", "get", []) in EVENTS
+    body = client.body(r)
+    assert [e["item"] for e in body["items"]] == [
+        {"t": "a", "seen": True},
+        {"t": "b", "seen": True},
+        {"t": "c", "seen": True},
+    ]
+    assert [e["index"] for e in body["items"]] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("answer", ["none", "non-list"])
+def test_a_refused_items_get_returns_no_item(client: _Client, answer: str) -> None:
+    TRANSFORM["get"] = lambda v: None if answer == "none" else {"no": 1}
+    r = client.request("GET", _p(client, "/notes/items"))
+    assert client.status(r) == 404
+    assert "items" not in client.text(r)
+
+
+def test_a_raising_put_hook_refuses(client: _Client, diffs: list) -> None:
+    def boom(v: Any) -> Any:
+        raise RuntimeError("hook bug")
+
+    TRANSFORM["put"] = boom
+    r = _post_items(client, {"action": "add", "item_value": {"t": "d"}})
+    assert client.status(r) == 400
+    r = _post_items(
+        client, {"action": "update", "item_index": 0, "item_value": {"t": "X"}}
+    )
+    assert client.status(r) == 400
+    TRANSFORM.clear()
+    assert _items(client) == [{"t": "a"}, {"t": "b"}, {"t": "c"}]
+    assert diffs == []
+
+
+def test_a_raising_delete_hook_does_not_refuse(client: _Client) -> None:
+    def boom(v: Any) -> Any:
+        raise RuntimeError("hook bug")
+
+    TRANSFORM["delete"] = boom
+    r = _post_items(client, {"action": "delete", "item_index": 0})
+    assert client.status(r) == 204, client.text(r)
+    assert _items(client) == [{"t": "b"}, {"t": "c"}]
+
+
+def test_an_async_hook_on_fastapi(worker_info: dict) -> None:
+    if DATABASE_BACKEND == "postgresql":
+        os.environ["PG_DB_PREFIX"] = worker_info["db_prefix"]
+    c = _Client("fastapi")
+
+    @c.aw.property_hook("anotes")
+    async def anotes(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        if operation == "put" and len(path) > 1 and path[1] != "metadata":
+            return {**value, "async": True}
+        return value
+
+    r = c.request(
+        "POST", "/", json={"creator": f"a-{uuid.uuid4().hex[:8]}@example.com"}
+    )
+    data = c.body(r)
+    c.actor_id = data["id"]
+    c.headers = _basic(data["creator"], data["passphrase"])
+    try:
+        r = c.request("POST", _p(c), json={"anotes": {"_type": "list"}})
+        assert c.status(r) == 201, c.text(r)
+        r = _post_items(c, {"action": "add", "item_value": {"t": "x"}}, "anotes")
+        assert c.status(r) == 201, c.text(r)
+        assert _items_of(c, "anotes") == [{"t": "x", "async": True}]
+    finally:
+        c.request("DELETE", f"/{c.actor_id}")
+
+
+def test_a_get_hook_that_hides_an_item_keeps_storage_indices(client: _Client) -> None:
+    """Review finding: an index a client sends back names the item it was
+    shown, also when the ``get`` hook hid one."""
+    TRANSFORM["get"] = lambda v: [i for i in v if i != {"t": "b"}]
+    r = client.request("GET", _p(client, "/notes/items"))
+    assert client.status(r) == 200
+    assert client.body(r)["items"] == [
+        {"index": 0, "item": {"t": "a"}},
+        {"index": 2, "item": {"t": "c"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            # A transform in place keeps every index.
+            lambda v: [{**i, "seen": True} for i in v],
+            [
+                (0, {"t": "a", "seen": True}),
+                (1, {"t": "b", "seen": True}),
+                (2, {"t": "c", "seen": True}),
+            ],
+        ),
+        (
+            # A changed item equal to another original stays at its own
+            # index (re-verification: equality matching mislabelled this).
+            lambda v: [{"t": "b"}, {"t": "c"}, {"t": "d"}],
+            [(0, {"t": "b"}), (1, {"t": "c"}), (2, {"t": "d"})],
+        ),
+        (
+            # Hidden items: the rest keep theirs, in order.
+            lambda v: [v[0], v[2]],
+            [(0, {"t": "a"}), (2, {"t": "c"})],
+        ),
+    ],
+    ids=["in-place", "in-place-equal-to-another", "hidden"],
+)
+def test_an_order_keeping_get_hook_keeps_each_items_index(
+    client: _Client, answer: Any, expected: list[tuple[int | None, Any]]
+) -> None:
+    """A ``get`` hook that keeps the items' order (drops or changes items)
+    lists each with its own storage index, so a client's next update or
+    delete names the item it was shown."""
+    TRANSFORM["get"] = answer
+    r = client.request("GET", _p(client, "/notes/items"))
+    assert client.status(r) == 200
+    assert client.body(r)["items"] == [
+        {"index": i, "item": item} for i, item in expected
+    ]
+
+
+@pytest.mark.parametrize("shape", ["bare", "hook-leaves-both-out"])
+def test_a_list_type_post_to_an_existing_list_keeps_its_metadata(
+    client: _Client, shape: str
+) -> None:
+    """Review findings: a ``_type: list`` POST on an existing list changes
+    no metadata the hook did not return (a bare one, or a hook answering
+    ``{}``)."""
+    r = client.request(
+        "PUT", _p(client, "/notes/metadata"), json={"description": "kept"}
+    )
+    assert client.status(r) == 204
+    body: dict[str, Any] = {"_type": "list"}
+    if shape == "hook-leaves-both-out":
+        TRANSFORM["put"] = lambda v: (
+            {} if isinstance(v, dict) and "_type" not in v else v
+        )
+        body["description"] = "new"
+    r = client.request("POST", _p(client), json={"notes": body})
+    assert client.status(r) in (200, 201), client.text(r)
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert meta["description"] == "kept"

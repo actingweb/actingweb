@@ -1212,8 +1212,9 @@ the same time can both be given the same ``n``. The hook's return value is
 what is stored, what the item-size ceiling checks (413 when the hook
 inflates it past the limit) and what subscribers are told; a client that
 needs to know what was stored reads the item back. The bulk hooks all run
-in the validation pass, before any entry is written, and the whole-list
-``post`` hook still runs once after the batch. When the application
+before any entry is written: each entry's in the validation pass, then
+the whole-list ``post`` hook once, given the list as the batch will leave
+it (its return value is not stored). When the application
 registers no property hook nothing of this changes an answer.
 
 **What a refusal answers.** A hook refuses a ``put`` by returning ``None``
@@ -1236,7 +1237,7 @@ every route:
    * - ``delete`` of one item (path form, ``/items`` ``delete``)
      - 403
      - the item stays, no diff
-   * - any entry of a bulk update
+   * - any entry of a bulk update, or its whole-list ``post``
      - 403
      - nothing of that list's batch is applied (keys of the same ``POST``
        written before it stay)

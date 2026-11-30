@@ -26,6 +26,15 @@ Signature: ``func(actor, operation: str, value: Any, path: List[str]) -> Optiona
   the handlers answer 403; ``None`` keeps its meaning. An error in the check
   denies. ``path`` is passed as it was before 4.0 (on some routes it starts
   with the property name); a hook that reads a name from it keeps working.
+- To be given the name on every route, declare a keyword-only
+  ``property_name`` parameter: ``func(actor, operation, value, path, *,
+  property_name)`` (4.0). It is the property the request addresses, and
+  ``"*"`` for the whole collection (``GET`` or ``DELETE /properties``).
+  Routes such as a bulk ``POST /properties`` of plain values, or ``GET
+  /properties/<name>``, pass ``path=[]``, so this is how a ``"*"`` hook
+  tells which property it guards. Only a hook that declares it is given
+  it: ``**kwargs`` is not enough, and a hook with the four-argument
+  signature is called as before.
 - In a bulk ``POST /properties`` every name is authorised before any hook
   runs; a hook that rejects a later name does not undo earlier ones.
 - An exception in a ``put`` or ``post`` hook refuses the write, as ``None``
@@ -72,7 +81,8 @@ calls apart by ``path``:
      - ``GET /properties/<list>``, ``GET /properties/<list>/items``, the
        properties root with ``format=full``
    * - ``[name]``
-     - the whole list (``post`` after a bulk update, ``delete`` of the
+     - the whole list (``post`` of a bulk update: the list as the batch
+       will leave it, asked before anything is written; ``delete`` of the
        whole list), or ``{}`` for the web UI's read-only probe (``put``)
      - the bulk update, the whole-list delete, the web UI
 
@@ -110,7 +120,9 @@ as an item, sees items, metadata dicts and the probe since 4.0. Dispatch on
 
 A ``"*"`` hook is given the same paths, so for a ``put`` or ``delete`` of
 an item, and for metadata, ``path[0]`` names the list. On a read of one
-item ``path[0]`` is the index, and a read of all items passes ``[]``.
+item ``path[0]`` is the index, and a read of all items passes ``[]``; a
+``"*"`` hook that must know the list on those reads declares
+``property_name`` (above).
 
 Example:
 

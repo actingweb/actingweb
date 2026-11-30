@@ -919,3 +919,138 @@ class TestBulkEntriesAskTheHook:
         )
         assert webobj.response.status_code in (200, 201), webobj.response.status_message
         assert myself.property_lists.netted.to_list() == [{"n": 0}]
+
+
+def _v1_list(myself, config, name: str, items: list) -> None:
+    """A genuine v1 list, written directly (the API creates v2)."""
+    db = get_property(config)
+    for i, item in enumerate(items):
+        db.set(actor_id=myself.id, name=f"list:{name}-{i}", value=json.dumps(item))
+    db.set(
+        actor_id=myself.id,
+        name=f"list:{name}-meta",
+        value=json.dumps(
+            {
+                "format": 1,
+                "length": len(items),
+                "created_at": "2026-01-01T00:00:00",
+                "updated_at": "2026-01-01T00:00:00",
+                "item_type": "json",
+                "chunk_size": 1,
+                "version": "1.0",
+                "description": "",
+                "explanation": "",
+            }
+        ),
+    )
+
+
+class TestBulkPostHookRunsBeforeTheWrite:
+    """4.0.0, list-hooks plan iteration 1 (a consumer's report): the
+    ``post`` hook of a bulk ``items`` update ran after the batch was
+    written, and a refusal answered 403 with the batch stored."""
+
+    @pytest.mark.parametrize("fmt", ["v1", "v2"])
+    def test_a_post_hook_refusal_writes_nothing(self, myself, config, fmt):
+        name = f"post_refused_{fmt}"
+        start = [{"n": 0}, {"n": 1}, {"n": 2}]
+        if fmt == "v1":
+            _v1_list(myself, config, name, start)
+        else:
+            for item in start:
+                getattr(myself.property_lists, name).append(item)
+        lst = getattr(myself.property_lists, name)
+        assert lst.storage_format() == (1 if fmt == "v1" else 2)
+
+        def hook(actor, operation, value, path):
+            return None if operation == "post" else value
+
+        with mock.patch("actingweb.handlers.properties.register_list_diff") as diff:
+            webobj = _post_bulk_hooked(
+                myself,
+                config,
+                name,
+                [{"index": 0, "n": "u0"}, {"index": 3, "n": "new"}, {"index": 1}],
+                hook,
+            )
+        assert webobj.response.status_code == 403
+        assert webobj.response.status_message == "Bulk update rejected by hooks"
+        assert lst.to_list() == start
+        diff.assert_not_called()
+
+    @pytest.mark.parametrize("fmt", ["v1", "v2"])
+    @pytest.mark.parametrize(
+        "batch",
+        [
+            [{"index": 0, "n": "u0"}, {"index": 3, "n": "new"}, {"index": 1}],
+            [{"index": 1, "n": "updated"}, {"index": 1}],
+            [{"index": 3, "n": "a"}, {"index": 3}, {"index": 0}, {"index": 0}],
+            [{"index": 2}, {"index": 0, "n": "x"}, {"index": 9}],
+        ],
+        ids=["mixed", "update-and-delete", "netted-and-twice", "past-the-end"],
+    )
+    def test_the_post_hook_sees_the_list_the_batch_leaves(
+        self, myself, config, fmt, batch
+    ):
+        name = f"post_seen_{fmt}_{uuid.uuid4().hex[:6]}"
+        start = [{"n": 0}, {"n": 1}, {"n": 2}]
+        if fmt == "v1":
+            _v1_list(myself, config, name, start)
+        else:
+            for item in start:
+                getattr(myself.property_lists, name).append(item)
+        lst = getattr(myself.property_lists, name)
+        seen: list[tuple[object, list[str], list]] = []
+
+        def hook(actor, operation, value, path):
+            if operation == "post":
+                seen.append((value, list(path), lst.to_list()))
+            return value
+
+        webobj = _post_bulk_hooked(myself, config, name, batch, hook)
+        assert webobj.response.status_code in (200, 201), webobj.response.status_message
+        assert len(seen) == 1
+        projected, path, stored_when_asked = seen[0]
+        assert path == [name]
+        assert stored_when_asked == start  # asked before any write
+        # A fresh object: ``lst`` caches the length it read (v1).
+        after = ListProperty(myself.id, name, config).to_list()
+        assert projected == after  # what the writes then produced
+
+
+class TestWildcardHookIsToldTheName:
+    """4.0.0, list-hooks plan iteration 2: a bulk ``POST /properties`` of a
+    plain value asks the hook with ``path=[]``; a ``"*"`` hook that
+    declares ``property_name`` is told which property it guards."""
+
+    def test_a_plain_value_post_names_the_property(self, myself, config):
+        from actingweb.interface.hooks import HookRegistry
+
+        seen: list[tuple[str, list[str], str]] = []
+
+        def hook(actor, operation, value, path, *, property_name):
+            seen.append((operation, list(path), property_name))
+            return None if property_name == "guarded" else value
+
+        hooks = HookRegistry()
+        hooks.register_property_hook("*", hook)
+        body = json.dumps({"free": "a", "guarded": "b"})
+        webobj = AWWebObj(params={}, body=body)
+        handler = PropertiesHandler(webobj, config, hooks=hooks)
+        auth_result = mock.Mock()
+        auth_result.success = True
+        auth_result.actor = myself
+        auth_result.auth_obj = mock.Mock()
+        auth_result.authorize = mock.Mock(return_value=True)
+        with (
+            mock.patch.object(handler, "authenticate_actor", return_value=auth_result),
+            mock.patch.object(handler, "_check_property_permission", return_value=True),
+            mock.patch.object(
+                handler, "_get_actor_interface", return_value=mock.Mock()
+            ),
+        ):
+            handler.post(myself.id, "")
+        assert ("post", [], "free") in seen
+        assert ("post", [], "guarded") in seen
+        assert myself.property["free"] == "a"
+        assert myself.property["guarded"] is None

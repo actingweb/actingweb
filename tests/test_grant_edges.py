@@ -265,32 +265,44 @@ def test_a_post_stopped_part_way_registers_what_it_applied() -> None:
     )
 
 
-def test_a_bulk_items_update_a_hook_refuses_still_reaches_subscribers() -> None:
-    """Outside voice 2026-11-10: the batch is applied before the hook runs
-    and is not rolled back; with no key in ``pair`` the stop registered no
-    diff and subscribers kept stale list contents."""
+def test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write() -> None:
+    """Outside voice 2026-11-10 found the batch written before the ``post``
+    hook ran and not rolled back. Since 4.0.0 (list-hooks plan, iteration
+    1) the hook is asked first, on the list as the batch would leave it:
+    a refusal is a 403 and nothing is read past the projection."""
     from actingweb.aw_web_request import AWWebObj
     from actingweb.handlers.properties import PropertiesHandler
 
     handler = PropertiesHandler(AWWebObj(), mock.Mock())
     handler.hooks = mock.Mock()
-    pair: dict[str, Any] = {}
     with (
         mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
-        mock.patch.object(handler, "_run_hooks", return_value=None),
+        mock.patch.object(handler, "_run_hooks", return_value=None) as run,
     ):
-        ok = handler._finish_bulk_list_update(
-            mock.Mock(), "notes", mock.Mock(), mock.Mock(), pair, 2, 1
+        ok = handler._bulk_post_hook_allows(
+            mock.Mock(),
+            "notes",
+            mock.Mock(),
+            lambda: ["a", "b", "c"],
+            [(0, "A"), (3, "D")],
+            [1],
+            once_per_index=True,
         )
     assert ok is False
     assert handler.response.status_code == 403
-    assert "notes" in pair
+    assert run.call_args.args[:5] == (
+        "notes",
+        "post",
+        mock.ANY,
+        ["A", "c", "D"],
+        ["notes"],
+    )
 
 
-def test_a_bulk_items_update_a_hook_denies_is_403_with_its_diff() -> None:
+def test_a_bulk_items_update_a_hook_denies_is_403() -> None:
     """Verification re-run 1 (Issue E): a hook answering PERMISSION_DENIED
     (``_run_hooks`` raises ``_HookDenied``) escaped to the bulk path's
-    generic handler: 500, and no key for the diff."""
+    generic handler as a 500."""
     from actingweb.access_decision import PERMISSION_DENIED
     from actingweb.aw_web_request import AWWebObj
     from actingweb.handlers.properties import PropertiesHandler
@@ -298,14 +310,12 @@ def test_a_bulk_items_update_a_hook_denies_is_403_with_its_diff() -> None:
     handler = PropertiesHandler(AWWebObj(), mock.Mock())
     handler.hooks = mock.Mock()
     handler.hooks.execute_property_hooks.return_value = PERMISSION_DENIED
-    pair: dict[str, Any] = {}
     with mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()):
-        ok = handler._finish_bulk_list_update(
-            mock.Mock(), "notes", mock.Mock(), mock.Mock(), pair, 2, 1
+        ok = handler._bulk_post_hook_allows(
+            mock.Mock(), "notes", mock.Mock(), list, [], [0], once_per_index=False
         )
     assert ok is False
     assert handler.response.status_code == 403
-    assert "notes" in pair
 
 
 @pytest.mark.parametrize("shape", ["json", "form"])

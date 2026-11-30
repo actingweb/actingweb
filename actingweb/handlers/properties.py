@@ -564,6 +564,40 @@ def _storage_indices(
     return out
 
 
+def project_bulk_batch(
+    items: list[Any],
+    updates: list[tuple[int, Any]],
+    deletes: list[int],
+    *,
+    once_per_index: bool,
+) -> list[Any]:
+    """The list a bulk ``items`` update leaves, worked out before it is
+    written, in the order the writes run: updates in the order given (an
+    index at the end appends), then deletes, highest index first, each
+    against the list as the updates left it. ``once_per_index`` is the v2
+    rule: an index named twice is deleted once, and a pre-batch item the
+    batch also updates is kept (its delete is reported concurrently
+    modified); v1 deletes at the position each time. An index past the end
+    is skipped, as the writes skip it."""
+    out = list(items)
+    for index, value in updates:
+        if index < len(out):
+            out[index] = value
+        else:
+            out.append(value)
+    if once_per_index:
+        updated = {index for index, _ in updates}
+        deletes = [
+            index
+            for index in set(deletes)
+            if not (index < len(items) and index in updated)
+        ]
+    for index in sorted(deletes, reverse=True):
+        if index < len(out):
+            del out[index]
+    return out
+
+
 def body_index(value: Any) -> int | None:
     """An item index sent in a JSON body: a non-negative integer, or a
     string that is a canonical one (``item_index``); None for anything else
@@ -993,61 +1027,45 @@ class PropertiesHandler(_PropertyHandlerBase):
         for recorder in lists.values():
             recorder.register(myself, self.config)
 
-    def _finish_bulk_list_update(
+    def _bulk_post_hook_allows(
         self,
-        myself,
+        myself: Any,
         key: str,
-        list_prop,
-        check,
-        pair: dict[str, Any],
-        items_updated: int,
-        items_deleted: int,
+        check: Any,
+        items_before: Callable[[], list[Any]],
+        updates: list[tuple[int, Any]],
+        deletes: list[int],
+        *,
+        once_per_index: bool,
     ) -> bool:
-        """Shared tail of the bulk list-item update path (POST with an
-        ``items`` array): runs the property post hook, if any, against the
-        full post-batch list, then sets the per-key response summary.
-
-        Shared by both the v1 (positional) and v2 (handle-based) branches
-        of the bulk update -- identical hook/response logic either way,
-        only how the batch itself was applied differs between them.
-
-        Returns ``False`` (having already set a 403 response) if a hook
-        rejected the update -- the caller must ``return`` immediately. The
-        batch was applied before the hook ran (it is not rolled back), so
-        ``pair[key]`` is set either way and the caller registers the diff:
-        subscribers learn what changed (4.0; a refusal left them stale).
-        """
-        if self.hooks:
-            actor_interface = self._get_actor_interface(myself)
-            if actor_interface:
-                # Pass the entire list for hook validation
-                current_items = list_prop.to_list()
-                auth_context = self._create_auth_context(check, "write")
-                try:
-                    transformed = self._run_hooks(
-                        key, "post", actor_interface, current_items, [key], auth_context
-                    )
-                    denied = transformed is None
-                except _HookDenied:
-                    # The canonical refusal (PERMISSION_DENIED) answers as a
-                    # None does: inside the bulk try it was a 500 with no
-                    # diff (verification re-run 1).
-                    denied = True
-                if denied:
-                    # The batch is applied already (not rolled back): what
-                    # changed still reaches the subscribers, then 403.
-                    pair[key] = (
-                        f"[Bulk update: {items_updated} items updated, "
-                        f"{items_deleted} items deleted]"
-                    )
-                    if self.response:
-                        self.response.set_status(403, "Bulk update rejected by hooks")
-                    return False
-
-        pair[key] = (
-            f"[Bulk update: {items_updated} items updated, {items_deleted} items deleted]"
+        """The bulk ``items`` update's ``post`` hook, asked before anything
+        of the batch is written (4.0.0): it is given the list as the batch
+        will leave it and ``[key]``. ``False`` (403 set, nothing written)
+        when it refuses; before 4.0.0 it ran after the writes, which were not
+        rolled back, so a refusal answered 403 with the batch stored."""
+        if not self.hooks:
+            return True
+        actor_interface = self._get_actor_interface(myself)
+        if not actor_interface:
+            return True
+        projected = project_bulk_batch(
+            items_before(), updates, deletes, once_per_index=once_per_index
         )
-        return True
+        auth_context = self._create_auth_context(check, "write")
+        try:
+            denied = (
+                self._run_hooks(
+                    key, "post", actor_interface, projected, [key], auth_context
+                )
+                is None
+            )
+        except _HookDenied:
+            # The canonical refusal (PERMISSION_DENIED) answers as a None
+            # does (verification re-run 1).
+            denied = True
+        if denied and self.response:
+            self.response.set_status(403, "Bulk update rejected by hooks")
+        return not denied
 
     def _delete_item(self, myself: Any, check: Any, name: str, index: int) -> None:
         """``DELETE /properties/<list>/<n>`` (4.0): the item goes and the
@@ -2660,6 +2678,19 @@ class PropertiesHandler(_PropertyHandlerBase):
                                     list_prop.check_item_size(item_data)
                                     pending_updates_v2.append((index, item_data))
 
+                            # The post hook, on the list as the batch
+                            # will leave it, before anything is written.
+                            if not self._bulk_post_hook_allows(
+                                myself,
+                                key,
+                                check,
+                                list_prop.to_list,
+                                pending_updates_v2,
+                                pending_deletes_v2,
+                                once_per_index=True,
+                            ):
+                                return
+
                             # Resolve the final value for each targeted
                             # index before writing anything, and write
                             # each distinct index at most once. This
@@ -2788,16 +2819,10 @@ class PropertiesHandler(_PropertyHandlerBase):
                                     )
                                     # Don't fail the entire operation, just log warning
 
-                            if not self._finish_bulk_list_update(
-                                myself,
-                                key,
-                                list_prop,
-                                check,
-                                pair,
-                                items_updated,
-                                items_deleted,
-                            ):
-                                return
+                            pair[key] = (
+                                f"[Bulk update: {items_updated} items updated, "
+                                f"{items_deleted} items deleted]"
+                            )
                             continue
 
                         # v1: unchanged from before Phase 11 -- dense
@@ -2899,6 +2924,16 @@ class PropertiesHandler(_PropertyHandlerBase):
                                 list_prop.check_item_size(item_data)
                                 pending_updates.append((index, item_data))
 
+                        if not self._bulk_post_hook_allows(
+                            myself,
+                            key,
+                            check,
+                            list_prop.to_list,
+                            pending_updates,
+                            pending_deletes,
+                            once_per_index=False,
+                        ):
+                            return
                         recorder.resync = (
                             len(pending_updates) + len(pending_deletes)
                             > BULK_LIST_DIFF_LIMIT
@@ -2956,16 +2991,10 @@ class PropertiesHandler(_PropertyHandlerBase):
                                 )
                                 # Don't fail the entire operation for delete errors
 
-                        if not self._finish_bulk_list_update(
-                            myself,
-                            key,
-                            list_prop,
-                            check,
-                            pair,
-                            items_updated,
-                            items_deleted,
-                        ):
-                            return
+                        pair[key] = (
+                            f"[Bulk update: {items_updated} items updated, "
+                            f"{items_deleted} items deleted]"
+                        )
 
                     except ListItemNewerFormatError as e:
                         _write_list_newer_format_response(self.response, key, e)

@@ -3180,9 +3180,10 @@ also given to its property hook, and an index-only entry from a peer needs
 the ``delete`` grant (see `Hooks`_); those are asked when that list's
 entries are validated, so their 403 applies nothing of that list's batch,
 while keys of the same body applied before it stay. The whole-list
-``post`` hook after a bulk list update still runs after the write, as
-before: its refusal answers 403 with the batch applied and its diff
-registered. Only the per-entry hooks run before anything is written.
+``post`` hook of a bulk list update is asked before anything of the batch
+is written too, given the list as the batch will leave it and ``[name]``:
+its refusal answers 403 with nothing of that list's batch applied and no
+diff. Before 4.0 it ran after the writes, which a refusal did not undo.
 Before 4.0 a refused name was skipped silently. ``POST /properties/<name>`` is 400 for a name that is not a
 list (it answered 400 and wrote the body anyway); post to the collection. For
 a list it appends one item (see `List items by path, and text values`_).

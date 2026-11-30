@@ -35,11 +35,14 @@ SECURITY
   hook that returns ``{}`` changes nothing), ``GET
   /items`` asks the whole-list ``get`` with all items and ``[]``, and each
   bulk entry asks its hook in the validation pass, before anything is
-  written. The hook's return value is what is stored, announced to
+  written. The bulk update's whole-list ``post`` hook is asked with the
+  list as the batch will leave it and ``[name]``, also before anything is
+  written; it ran after the writes, so a refusal answered 403 with the
+  batch stored. The hook's return value is what is stored, announced to
   subscribers and checked against the item-size ceiling (413). A refused
   ``add`` or ``update`` answers 400 ``Item rejected by hooks``, a refused
-  delete 403 (the item stays), a refused bulk entry 403 with nothing of that
-  list's batch applied, a refused metadata change 400 ``Metadata rejected
+  delete 403 (the item stays), a refused bulk entry or bulk ``post`` 403
+  with nothing of that list's batch applied, a refused metadata change 400 ``Metadata rejected
   by hooks``, and a hook's own permission check that denies answers 403.
   An application that
   registers no property hook sees no change. **Behavior change:** a hook
@@ -87,6 +90,16 @@ SECURITY
 ADDED
 ~~~~~
 
+- **A ``"*"`` property hook could not tell which property it was guarding
+  on some routes.** A bulk ``POST /properties`` of plain values, ``GET
+  /properties/<name>`` and a read of a list's items call the hook with
+  ``path=[]`` (as before 4.0), and the four-argument signature
+  carries no name. A property hook that declares a keyword-only
+  ``property_name`` parameter (``func(actor, operation, value, path, *,
+  property_name)``) is now given the name the request addresses on every
+  route, sync or async, and ``"*"`` for the whole collection. Opt-in: a hook
+  without the parameter, or with only ``**kwargs``, is called exactly as
+  before, so ``path`` keeps its shape on every route.
 - **A start of this release refuses a store a later release has re-laid,
   instead of misreading it.** Nothing told a 4.0 process that a later
   release's operator step had moved stored rows (re-keyed attributes, a

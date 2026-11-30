@@ -23,6 +23,7 @@ from actingweb.handlers.properties import (
 from actingweb.property_list import (
     LIST_DIFF_OPERATIONS,
     UNSET,
+    ListProperty,
     build_list_diff,
 )
 
@@ -366,15 +367,15 @@ class TestBulk:
         # No suspension row either way.
         assert myself.is_subscription_suspended("properties", "notes") is False
 
-    def test_a_hook_rejected_batch_still_announces_what_landed(
+    def test_a_hook_rejected_batch_writes_and_announces_nothing(
         self, myself, config
     ) -> None:
         lst = myself.property_lists.notes
         lst.extend(["a"])
         hooks = mock.Mock()
-        # The whole-list ``post`` hook after the batch refuses; each entry's
-        # ``put`` hook (4.0.0, in the validation pass) passes, so the batch
-        # lands first.
+        # The whole-list ``post`` hook refuses; each entry's ``put`` hook
+        # passes. Since 4.0.0 the ``post`` hook is asked before the write
+        # (list-hooks plan, iteration 1): before, the batch landed first.
         hooks.execute_property_hooks.side_effect = (
             lambda name, operation, actor, value, path, context=None: (
                 None if operation == "post" else value
@@ -394,7 +395,8 @@ class TestBulk:
         ):
             handler.post(myself.id, "")
         assert handler.response.status_code == 403
-        assert [x["operation"] for x in d.list_diffs("notes")] == ["append"]
+        assert d.list_diffs("notes") == []
+        assert ListProperty(myself.id, "notes", config).to_list() == ["a"]
 
 
 class TestWebUiRows:

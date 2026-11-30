@@ -2,6 +2,7 @@
 status: done
 approved: 2026-11-29 by Greger Wedel (again 2026-11-29, after the Phase 1 changes: AC-51, AC-52, partial heads)
 iterations: thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.iterations.md
+verified: thoughts/verifications/2026-11-30-large-list-items-unhooked-routes-and-bodyless-reads.md
 ---
 
 # Implementation Plan: hooks on every list route, a spanned item's fields without its body
@@ -213,7 +214,7 @@ the list API calls; `trust.py:1835` lists names only, no handler outside
 | `/items` delete | `:3266` | none, `write` grant | `delete`, `delete` grant (AC-4, AC-36) |
 | Bulk `POST` with `items` | `:2252-2600` | `post` on the whole list, after the batch | per-entry hooks first (AC-31, AC-32); the `post` hook stays |
 | Whole-list `DELETE` | `:2749-2775` | `delete`, all items | unchanged |
-| List creation (`_type: list`, JSON and form) | `:1959-1991`, `:2217-2245` | `post`, `[]` | unchanged for a new list; metadata hook for an existing one (AC-33) |
+| List creation (`_type: list`, JSON and form) | `:1959-1991`, `:2217-2245` | `post`, `[]` | unchanged for a new list; metadata hook for an existing one (AC-33) [Updated 2026-11-30, iteration 7: for a new list too, AC-59] |
 | Metadata `PUT` | `:2979-2981` | none | `put`, `[name, "metadata"]` (AC-8) |
 | Metadata `GET`, and description/explanation in listings | `:2885`, `:1062`, `:1425`, `:1478` | none | none: no route asks a hook to read a list's description; out of scope |
 | Web UI list page and item page (reads) | `www.py:202-252`, `:502`, `:709` | the read-only probe only | unchanged: the web UI is the owner's own session and shows what is stored |
@@ -308,6 +309,27 @@ Hooks on the list routes:
   request addresses (`"*"` for the whole collection), including the routes
   that pass `path=[]`; a hook without it, or with only `**kwargs`, is
   called with the four arguments as before.
+- **AC-55** (added in iteration 3: verification V1) — When a bulk `items`
+  update names one index in two index-only entries, the answer is 400
+  "Index N is deleted twice", no hook is asked and nothing of the request
+  is written, on both list formats.
+- **AC-56** (added in iteration 4: verification V2) — When a v2 bulk
+  `items` update updates and deletes one pre-batch index, the update is
+  stored and the item stays, also when the update writes the same value.
+- **AC-57** (added in iteration 5: verification V3) — When another writer
+  changes a v2 list after a bulk `items` update read its snapshot, the
+  `post` hook is given the projection of that snapshot, not of the changed
+  list.
+- **AC-58** (added in iteration 6: verification V4) — When the whole-list
+  `get` hook answers the same number of items but sorted, or with one
+  hidden and another made up, `GET /items` lists each item with the storage
+  index of the item it shows (`null` for a made-up one); an in-place
+  transform keeps every index.
+- **AC-59** (added in iteration 7: verification V5) — When a `_type: list`
+  POST (JSON or form) that creates a list carries a description or
+  explanation, the metadata hook is asked with `[name, "metadata"]`; its
+  refusal answers 400 and creates nothing, and its answer is what is
+  stored.
 - **AC-33** (added in plan: evaluation 2) — When a `_type: list` POST
   (JSON or form) carries a description or explanation for a list that
   exists, the hook of AC-8 runs, and its refusal leaves the metadata
@@ -474,8 +496,8 @@ Head fields:
 | AC | Phase | Test | Status |
 | --- | --- | --- | --- |
 | AC-1 | 2 | `tpip::test_items_add_runs_the_put_hook_and_stores_its_value` (hook args, stored item, diff item, response index) | Passing (red before the change) |
-| AC-2 | 2 | `tpip::test_a_refusing_hook_stops_each_form` (extended: `/items` add 400, list and diffs unchanged) | Passing (red before the change) |
-| AC-3 | 2 | `tpip::test_items_update_runs_the_put_hook` (v1 and v2; stored, diff `item` and `old_item`), `::test_a_refusing_hook_stops_each_form` | Passing (red before the change) |
+| AC-2 | 2 | `tpip::test_a_refused_items_add_stores_nothing` (`/items` add 400, list and diffs unchanged; the row named `test_a_refusing_hook_stops_each_form`, which covers the path forms, corrected 2026-11-30) | Passing (red before the change) |
+| AC-3 | 2 | `tpip::test_items_update_runs_the_put_hook` (v1 and v2; stored, diff `item`, and `old_item` on v2, where it is carried; refusal 400 with the item unchanged) | Passing (red before the change) |
 | AC-4 | 2 | `tpip::test_items_delete_runs_the_delete_hook` (value and path), `::test_a_refusing_hook_stops_each_form` (exactly 403) | Passing (red before the change) |
 | AC-5 | 2 | `tests/integration/test_wire_grants.py::test_a_granted_peer_is_refused_by_the_hook` (control 201, then 400; owner's `GET /items` unchanged), `::test_a_granted_peer_metadata_put_is_refused_by_the_hook` | Passing (red before the change) |
 | AC-6 | 2 | `tests/integration/test_flask_items_route_parity.py::TestFlaskItemsRoute` (extended: update, delete, metadata PUT; statuses and stored result) | Passing (pin: green before and after) |
@@ -505,7 +527,12 @@ Head fields:
 | AC-30 | 2 | `tests/test_verify_property_lists.py::test_an_item_over_the_commands_ceiling_is_verified`, `::test_an_item_over_the_commands_ceiling_survives_repair` (pins: pass before coding) | Passing (pin: green before and after) |
 | AC-31 | 2 | `tests/test_bulk_list_update_handles.py::test_each_entry_runs_its_hook_before_any_write` | Passing (red before the change) |
 | AC-32 | 2 | `tests/test_bulk_list_update_handles.py::test_one_refused_entry_applies_nothing`, `tests/integration/test_wire_grants.py::test_a_granted_peer_bulk_items_is_refused_by_the_hook` | Passing (red before the change) |
-| AC-54 | iteration 2 | `tests/test_property_hook_property_name.py` (keyword-only, named hook, four-argument unchanged, `**kwargs` and an early positional not opted in, async), `tests/test_bulk_list_update_handles.py::TestWildcardHookIsToldTheName::test_a_plain_value_post_names_the_property` | Passing (red before the change) |
+| AC-54 | iteration 2 | `tests/test_property_hook_property_name.py` (keyword-only, named hook, four-argument unchanged, `**kwargs` and an early positional not opted in, async; a `functools.wraps` wrapper judged by its own signature, iteration 8; `"*"` for the whole collection, `::test_the_whole_collection_is_named_star`), `tests/test_bulk_list_update_handles.py::TestWildcardHookIsToldTheName::test_a_plain_value_post_names_the_property` | Passing (red before the change) |
+| AC-55 | iteration 3 | `tests/test_bulk_list_update_handles.py::TestABatchMayNotDeleteAnIndexTwice::test_a_twice_deleted_index_is_400_with_nothing_written` (v1, v2: stored items, no hook, no diff), `::test_duplicate_delete_of_the_same_pre_existing_index_is_refused` | Passing (red before the change) |
+| AC-56 | iteration 4 | `tests/test_bulk_list_update_handles.py::TestAnUnchangedUpdateWinsOverItsDelete::test_the_item_stays`, `::test_the_post_hook_sees_the_list_the_batch_leaves[unchanged-update-and-delete-v2]` | Passing (red before the change) |
+| AC-57 | iteration 5 | `tests/test_bulk_list_update_handles.py::TestThePostHookSeesTheWriteSnapshot::test_a_concurrent_append_is_not_in_the_projection` | Passing (red before the change) |
+| AC-58 | iteration 6 | `tests/integration/test_property_item_paths.py::test_a_same_count_get_hook_keeps_each_items_index` (sorted, hidden-and-made-up, in-place; Flask and FastAPI) | Passing (red before the change) |
+| AC-59 | iteration 7 | `tests/integration/test_property_item_paths.py::test_a_new_lists_metadata_runs_the_metadata_hook` (JSON, form; Flask and FastAPI), `::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (form leg now asserts 400 and the hook call) | Passing (red before the change) |
 | AC-53 | iteration 1 | `tests/test_bulk_list_update_handles.py::TestBulkPostHookRunsBeforeTheWrite::test_a_post_hook_refusal_writes_nothing` (v1, v2: stored items, no diff), `::test_the_post_hook_sees_the_list_the_batch_leaves` (4 batches × v1, v2), `tests/test_list_diff_publishers.py::TestBulk::test_a_hook_rejected_batch_writes_and_announces_nothing`, `tests/test_grant_edges.py::test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write` | Passing (red before the change) |
 | AC-33 | 2 | `tpip::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (JSON and form) | Passing (red before the change) |
 | AC-34 | 2 | `tpip::test_items_get_runs_the_get_hook` | Passing (red before the change) |
@@ -519,14 +546,14 @@ Head fields:
 | AC-42 | 2 | `tpip::test_an_async_hook_on_fastapi` | Passing (red before the change) |
 | AC-43 | 2 | the wire recordings (`WG*`, `WL*`) unchanged; `tests/integration/test_wire_grants.py::test_a_wildcard_hook_receives_the_path_it_always_has` (extended) | Passing (recordings unchanged; wildcard test red before) |
 | AC-50 | 2 | `tlil::test_www_whole_list_delete_passes_the_items` | Passing (red before the change) |
-| AC-52 | 3 | `thf::test_non_ascii_fields_count_utf8_bytes`, `tests/test_property_list_span_codec.py::test_a_head_with_fields_is_stored_unescaped` | Passing (red on the stubs before the change) |
+| AC-52 | 3 | `thf::test_non_ascii_fields_count_utf8_bytes`, `thf::test_the_bound_is_bytes_not_characters` (added 2026-11-30: tells byte counting from character counting), `tests/test_property_list_span_codec.py::test_a_head_with_fields_is_stored_unescaped` | Passing (red on the stubs before the change) |
 | AC-51 | 3 | `tests/test_store_layout_check.py::test_a_newer_layout_refuses_start`, `::test_no_marker_or_current_layout_starts`, `::test_an_unreadable_marker_fails_closed`, `::test_the_marker_bucket_cannot_be_re_keyed`; `tests/test_check_ready_command.py::test_the_store_layout_gate` | Passing (red: the symbol was missing, a collection error, not an assertion) |
 | AC-44 | 3 | `thf::test_an_update_without_a_declaration_drops_the_fields` | Passing (pin: green on the stubs) |
 | AC-45 | 3 | `tests/test_property_list_span_codec.py::test_a_malformed_head_parses_as_no_head` (parametrised) | Passing (pin: green on the stubs) |
 | AC-46 | 3 | `thf::test_fields_do_not_prove_the_body` | Passing (red on the stubs before the change) |
 | AC-47 | 3 | `thf::test_refresh_writes_the_head_only`, `::test_refresh_under_a_concurrent_change` | Passing (red on the stubs before the change) |
 | AC-48 | 3 | `tests/test_verify_property_lists.py::test_head_field_counts_are_reported` | Passing (red on the stubs before the change) |
-| AC-49 | 3 | `thf::test_clear_delete_and_actor_deletion_leave_no_row` | Passing (pin: green on the stubs) |
+| AC-49 | 3 | `thf::test_clear_delete_and_actor_deletion_leave_no_row` (clear, delete), `tests/integration/test_property_list_spans.py` (actor deletion, :307-313) | Passing (pin: green on the stubs) |
 
 ## Spec Delta
 
@@ -551,6 +578,20 @@ Head fields:
 - **ADDED** (Hooks; added in iteration 2) — A property hook that declares
   a keyword-only `property_name` is given the name the request addresses
   on every route; `path` keeps its pre-4.0 shape for every hook. (AC-54)
+- **ADDED** (HTTP; iteration 3) — A bulk `items` update that deletes one
+  index twice answers 400 with nothing written. (AC-55)
+- **MODIFIED** (HTTP; iteration 4) — On v2 an index a batch both updates
+  and deletes keeps its update; the delete is reported, not applied, also
+  for an unchanged value. (AC-56)
+- **MODIFIED** (HTTP; iteration 5) — The bulk `post` hook's list is
+  projected from the batch's own snapshot; a whole-list check in it is not
+  atomic against other writers. (AC-57)
+- **MODIFIED** (HTTP; iteration 6) — `GET /items` matches a `get` hook's
+  answer to storage indices by equality unless the hook transformed items
+  in place. (AC-58)
+- **MODIFIED** (HTTP; iteration 7) — A `_type: list` POST that creates a
+  list asks the metadata hook for the description and explanation it
+  carries. (AC-59)
 - **DECISION** — The property name is opt-in through the hook's signature,
   never added to `path`: the hooks reference promises `path` as it was
   before 4.0.
@@ -1165,6 +1206,12 @@ PostgreSQL (8,695), docs build, benchmarks.
   `post` hook moved before the write (AC-53), and property hooks gained an
   opt-in `property_name` (AC-54), both from a consumer's report; see the
   iterations log.
+- [Updated 2026-11-30, iterations 3-16, after the first verification] A
+  batch deleting an index twice is 400 (AC-55); on v2 an update wins over a
+  delete of the same index explicitly (AC-56); the post hook sees the write
+  snapshot (AC-57); `GET /items` matches indices by equality (AC-58); a new
+  list's metadata asks the hook (AC-59); a `"*"` hook runs once for the
+  whole collection; plus V6, V7 and nits N1-N6.
 
 ### Learnings
 - The consumer's production numbers (15.4 MB in one partition, read whole

@@ -316,6 +316,17 @@ def test_non_ascii_fields_count_utf8_bytes(store: dict[Any, Any]) -> None:
     assert title in raw  # stored unescaped
 
 
+def test_the_bound_is_bytes_not_characters(store: dict[Any, Any]) -> None:
+    """Verification (AC-52 coverage): 540 characters fit a 1,024 bound,
+    1,080 UTF-8 bytes do not, so the field is cut only when bytes count."""
+    title = "Привет" * 90
+    config = _config(["id", "title"], max_bytes=1024)
+    _lst(config).append(doc(title=title))
+    handle = _only_handle(config)
+    assert handle.head_fields_cut == frozenset({"title"})
+    assert handle.head_fields == {"id": "d1"}
+
+
 # --- AC-22: items that get no head ------------------------------------------
 
 

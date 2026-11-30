@@ -150,3 +150,19 @@ def test_names_that_cannot_fit_the_bound_are_refused() -> None:
     with pytest.raises(ValueError, match="docs"):
         _app().with_list_head_fields(property_lists={"docs": names}, max_bytes=1024)
     _app().with_list_head_fields(property_lists={"docs": names}, max_bytes=4096)
+
+
+def test_the_bound_covers_a_head_with_both_no_and_cut() -> None:
+    """Verification N6: the worst case was measured as ``{"f": {}, "cut":
+    names}`` only; a head that names some fields under ``no`` and the rest
+    under ``cut`` is longer, so a declaration exactly at the bound stored
+    no head for such an item."""
+    from actingweb.property_list_span import head_bytes
+
+    names = ["alpha", "beta", "gamma"]
+    one_list = head_bytes({"f": {}, "cut": names})
+    both = head_bytes({"f": {}, "no": names[:1], "cut": names[1:]})
+    assert both > one_list
+    with pytest.raises(ValueError, match="docs"):
+        _app().with_list_head_fields(property_lists={"docs": names}, max_bytes=one_list)
+    _app().with_list_head_fields(property_lists={"docs": names}, max_bytes=both)

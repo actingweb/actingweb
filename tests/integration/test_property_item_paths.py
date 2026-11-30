@@ -723,6 +723,8 @@ def test_items_update_runs_the_put_hook(client: _Client, diffs: list, fmt: str) 
     assert _items_of(client, name)[1] == {"t": "B", "hooked": True}
     assert [(n, op) for n, op, _ in diffs] == [(name, "update")]
     assert diffs[0][2]["item"] == {"t": "B", "hooked": True}
+    if fmt == "v2":  # v1 announces by index (``old_item`` is optional)
+        assert diffs[0][2]["old_item"] == {"t": "b"}
     TRANSFORM.clear()
     REFUSE.add("put")
     r = _post_items(
@@ -790,6 +792,22 @@ def test_metadata_put_runs_the_put_hook(client: _Client, diffs: list) -> None:
     assert [(n, op) for n, op, _ in diffs] == [("notes", "metadata")]
 
 
+def test_a_metadata_hook_answering_none_for_a_field_keeps_it(
+    client: _Client,
+) -> None:
+    """Verification N1: a field the hook answered ``None`` for was stored as
+    the text "None"."""
+    r = client.request("PUT", _p(client, "/notes/metadata"), json={"description": "d0"})
+    assert client.status(r) == 204
+    TRANSFORM["put"] = lambda v: (
+        {"description": None, "explanation": "e1"} if isinstance(v, dict) else v
+    )
+    r = client.request("PUT", _p(client, "/notes/metadata"), json={"description": "d1"})
+    assert client.status(r) == 204, client.text(r)
+    meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
+    assert (meta["description"], meta["explanation"]) == ("d0", "e1")
+
+
 def test_a_metadata_hook_leaving_a_key_out_keeps_it(client: _Client) -> None:
     r = client.request(
         "PUT",
@@ -850,8 +868,52 @@ def test_list_type_post_to_an_existing_list_runs_the_metadata_hook(
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
     REFUSE.clear()
+    assert client.status(r) == 400, client.text(r)
+    assert ("notes", "put", ["notes", "metadata"]) in EVENTS
     meta = client.body(client.request("GET", _p(client, "/notes/metadata")))
     assert meta["description"] == ""
+
+
+@pytest.mark.parametrize("form", [False, True])
+def test_a_new_lists_metadata_runs_the_metadata_hook(
+    client: _Client, form: bool
+) -> None:
+    """Verification V5: a ``_type: list`` POST creating a list wrote its
+    description without the metadata hook; only an existing list asked it."""
+    name = "notes"  # the hooked list, deleted first so the POST creates it
+    assert client.status(client.request("DELETE", _p(client, f"/{name}"))) in (
+        200,
+        204,
+    )
+
+    def create(description: str) -> Any:
+        if form:
+            return client.request(
+                "POST",
+                _p(client),
+                data=f"property={name}&property_type=list&description={description}",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        return client.request(
+            "POST",
+            _p(client),
+            json={name: {"_type": "list", "description": description}},
+        )
+
+    REFUSE.add("put")
+    r = create("refused")
+    REFUSE.clear()
+    assert client.status(r) == 400, client.text(r)
+    assert (name, "put", [name, "metadata"]) in EVENTS
+    assert client.status(client.request("GET", _p(client, f"/{name}/metadata"))) == 404
+
+    TRANSFORM["put"] = lambda v: (
+        {**v, "description": v["description"].upper()} if isinstance(v, dict) else v
+    )
+    r = create("kept")
+    assert client.status(r) in (200, 201), client.text(r)
+    meta = client.body(client.request("GET", _p(client, f"/{name}/metadata")))
+    assert meta["description"] == "KEPT"
 
 
 def test_items_get_runs_the_get_hook(client: _Client) -> None:
@@ -938,6 +1000,44 @@ def test_a_get_hook_that_hides_an_item_keeps_storage_indices(client: _Client) ->
     assert client.body(r)["items"] == [
         {"index": 0, "item": {"t": "a"}},
         {"index": 2, "item": {"t": "c"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            # A sort: same count, items moved.
+            lambda v: list(reversed(v)),
+            [(2, {"t": "c"}), (1, {"t": "b"}), (0, {"t": "a"})],
+        ),
+        (
+            # One hidden, a made-up item in its place.
+            lambda v: [v[0], v[2], {"t": "summary"}],
+            [(0, {"t": "a"}), (2, {"t": "c"}), (None, {"t": "summary"})],
+        ),
+        (
+            # A transform in place keeps every index.
+            lambda v: [{**i, "seen": True} for i in v],
+            [
+                (k, {**i, "seen": True})
+                for k, i in enumerate([{"t": "a"}, {"t": "b"}, {"t": "c"}])
+            ],
+        ),
+    ],
+    ids=["sorted", "hidden-and-made-up", "in-place"],
+)
+def test_a_same_count_get_hook_keeps_each_items_index(
+    client: _Client, answer: Any, expected: list[tuple[int | None, Any]]
+) -> None:
+    """Verification V4: the same number of items was matched by position,
+    so a hook that sorts, or hides one and adds another, labelled items with
+    other items' indices and a client's delete hit the wrong item."""
+    TRANSFORM["get"] = answer
+    r = client.request("GET", _p(client, "/notes/items"))
+    assert client.status(r) == 200
+    assert client.body(r)["items"] == [
+        {"index": i, "item": item} for i, item in expected
     ]
 
 

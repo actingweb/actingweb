@@ -614,3 +614,31 @@ def test_a_hook_permission_denial_on_items_is_403(
     ):
         getattr(list_prop, write).assert_not_called()
     diff.assert_not_called()
+
+
+@pytest.mark.parametrize("body", ["not json", "[]"])
+@pytest.mark.parametrize(
+    ("granted", "expected"),
+    [(set(), 403), ({"write"}, 400), ({"delete"}, 400)],
+)
+def test_an_ungranted_caller_gets_403_for_any_items_body(
+    body: str, granted: set[str], expected: int
+) -> None:
+    """Verification N2: ``/items`` POST judged the body before the grant,
+    so a caller that may neither write nor delete got 400 for a bad body;
+    a caller with either grant still gets the 400."""
+    from actingweb.aw_web_request import AWWebObj
+    from actingweb.handlers.properties import PropertyListItemsHandler
+
+    result = mock.Mock(success=True, actor=mock.Mock(), auth_obj=mock.Mock())
+    handler: Any = PropertyListItemsHandler(AWWebObj(body=body), mock.Mock())
+    with (
+        mock.patch.object(handler, "authenticate_actor", return_value=result),
+        mock.patch.object(
+            handler,
+            "_check_property_permission",
+            side_effect=lambda actor_id, check, name, operation: operation in granted,
+        ),
+    ):
+        handler.post("actor1", "notes")
+    assert handler.response.status_code == expected

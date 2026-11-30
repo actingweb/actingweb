@@ -1367,8 +1367,10 @@ class WwwHandler(base_handler.BaseHandler):
                     logger.debug(f"Getting list property: {prop_name}")
                     list_prop = getattr(myself.property_lists, prop_name)
                     if self.hooks:
+                        # Advisory position: the metadata's length, not a
+                        # whole-list count (verification N5).
                         parsed_value = self._item_hook(
-                            myself, prop_name, parsed_value, len(list_prop)
+                            myself, prop_name, parsed_value, list_length_hint(list_prop)
                         )
                         if parsed_value is None:
                             self._list_action_error(
@@ -1569,12 +1571,25 @@ class WwwHandler(base_handler.BaseHandler):
                                 )
                                 return
                             target = handle
-                            if not self._delete_hook(
-                                myself,
-                                prop_name,
-                                lambda: self._target_value(list_prop, target),
-                                self._target_position or 0,
-                            ):
+                            try:
+                                allowed = self._delete_hook(
+                                    myself,
+                                    prop_name,
+                                    lambda: self._target_value(list_prop, target),
+                                    self._target_position or 0,
+                                )
+                            except IndexError:
+                                # A spanned item addressed by rank that
+                                # another writer removed before its body
+                                # was read: it changed, not out of range
+                                # (verification N4).
+                                self._list_action_error(
+                                    409,
+                                    "The item changed or was removed since "
+                                    "the page was loaded; nothing was deleted",
+                                )
+                                return
+                            if not allowed:
                                 self._list_action_error(
                                     403,
                                     "The application refused the delete; "

@@ -1214,7 +1214,12 @@ inflates it past the limit) and what subscribers are told; a client that
 needs to know what was stored reads the item back. The bulk hooks all run
 before any entry is written: each entry's in the validation pass, then
 the whole-list ``post`` hook once, given the list as the batch will leave
-it (its return value is not stored). When the application
+it (its return value is not stored). That list is worked out from the
+batch's own snapshot, so a check over the whole list (a cap on its length,
+an item that must stay) is not atomic: another writer's change that lands
+after the snapshot is neither shown to the hook nor undone. A batch that
+deletes one index twice answers 400 with nothing written, and an item a
+batch both updates and deletes keeps its update. When the application
 registers no property hook nothing of this changes an answer.
 
 **What a refusal answers.** A hook refuses a ``put`` by returning ``None``
@@ -1241,8 +1246,8 @@ every route:
      - 403
      - nothing of that list's batch is applied (keys of the same ``POST``
        written before it stay)
-   * - list metadata (``PUT .../metadata``, a ``_type: list`` ``POST`` for
-       an existing list that carries a description or explanation)
+   * - list metadata (``PUT .../metadata``, a ``_type: list`` ``POST``
+       that carries a description or explanation)
      - 400 ``Metadata rejected by hooks``
      - description and explanation unchanged, no diff
 
@@ -1275,11 +1280,12 @@ spec -- the spec addresses items by path index, the path forms above)::
   # "index" is the STORAGE index -- the same index accepted by the
   # update/delete actions below, so the two are always consistent.
   # 4.0: the whole-list get hook runs first, with all items and path [],
-  # as on GET /properties/{list_name}. Its answer is what is served: the
-  # same number of items keeps their storage indices; a different number
-  # keeps the storage index of each item equal to one it was given
-  # (matched in order) and gives an item the hook made up "index": null,
-  # so an index a client sends back always names the item it was shown.
+  # as on GET /properties/{list_name}. Its answer is what is served: a
+  # hook that transforms items in place keeps their storage indices;
+  # otherwise each item keeps the storage index of an item it was given
+  # that it equals (a filter, a sort, a substitution), and an item the hook
+  # made up gets "index": null, so an index a client sends back always
+  # names the item it was shown.
   # None (or anything but a list) is a 404.
 
   POST /{actor_id}/properties/{list_name}/items
@@ -1388,12 +1394,12 @@ library the same condition raises ``ListNameTakenError``, a ``ValueError``.
 The metadata ``PUT`` asks the list's ``put`` hook (4.0) with a dict of the
 fields sent and the path ``[name, "metadata"]``. The ``description`` and
 ``explanation`` of the dict it returns are stored, as text; a field it
-leaves out is not changed. ``None``, a raise or anything but a dict answers
+leaves out, or answers ``None`` for, is not changed. ``None``, a raise or anything but a dict answers
 400 ``Metadata rejected by hooks`` and changes nothing. A ``_type: list``
-``POST`` for a list that already exists, carrying a description or an
-explanation, asks the same hook with the fields it carries (from a form,
-only the fields that are not empty), with the same 400; the ``POST`` that
-creates the list does not ask it. On a list that already exists such a
+``POST`` carrying a description or an explanation asks the same hook with
+the fields it carries (from a form, only the fields that are not empty),
+with the same 400, whether it creates the list or the list already exists;
+a refusal for a new list creates nothing. On a list that already exists such a
 ``POST`` writes only the fields the hook returned: a bare ``{"<list>":
 {"_type": "list"}}`` leaves the metadata as it is (before 4.0 it blanked
 the description), and a hook that returns ``{}`` changes nothing.

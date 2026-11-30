@@ -1365,6 +1365,39 @@ class TestWwwListActionsAskTheHook:
         assert ("delete", ["deleting", "1"], {"t": "b"}) in seen
         assert lst.to_list() == [{"t": "a"}, {"t": "b"}]
 
+    def test_www_a_vanished_ranked_item_is_409_not_out_of_range(
+        self, live: Any
+    ) -> None:
+        """Verification N4: a rank-addressed delete of a spanned item another
+        writer removed before its body was read answered 400 "Index None out
+        of range"; it is 409 "changed"."""
+        from unittest import mock
+
+        from actingweb.handlers.www import WwwHandler
+        from actingweb.property_list_span import value_digest
+
+        myself, config = live
+        lst = myself.property_lists.vanished
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        handle = lst.items_with_handles(resolve=False)[1][0]
+        hooks, _ = _recording_hooks("vanished")
+        with mock.patch.object(WwwHandler, "_target_value", side_effect=IndexError):
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/vanished/items",
+                {
+                    "action": "delete",
+                    "item_rank": handle.rank,
+                    "item_digest": value_digest(handle.raw_value),
+                },
+                hooks=hooks,
+            )
+        assert w.response.status_code == 409
+        assert lst.to_list() == [{"t": "a"}, {"t": "b"}]
+
     def test_www_metadata_update_runs_the_hook(self, live: Any) -> None:
         myself, config = live
         lst = myself.property_lists.described

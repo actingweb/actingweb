@@ -20,7 +20,9 @@ def _registry(name: str, hook: Any) -> HookRegistry:
 def test_a_keyword_only_property_name_is_given_the_name() -> None:
     seen: list[tuple[str, list[str], str]] = []
 
-    def hook(actor, operation, value, path, *, property_name):
+    def hook(
+        actor: Any, operation: str, value: Any, path: list[str], *, property_name: str
+    ) -> Any:
         seen.append((operation, list(path), property_name))
         return value
 
@@ -33,7 +35,13 @@ def test_a_keyword_only_property_name_is_given_the_name() -> None:
 def test_a_named_hook_for_one_property_is_given_it_too() -> None:
     seen: list[str | None] = []
 
-    def hook(actor, operation, value, path, property_name=None):
+    def hook(
+        actor: Any,
+        operation: str,
+        value: Any,
+        path: list[str],
+        property_name: str | None = None,
+    ) -> Any:
         seen.append(property_name)
         return value
 
@@ -44,7 +52,7 @@ def test_a_named_hook_for_one_property_is_given_it_too() -> None:
 def test_the_four_argument_hook_is_called_as_before() -> None:
     calls: list[tuple[Any, ...]] = []
 
-    def hook(actor, operation, value, path):
+    def hook(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
         calls.append((actor, operation, value, path))
         return value
 
@@ -55,11 +63,15 @@ def test_the_four_argument_hook_is_called_as_before() -> None:
 def test_kwargs_and_an_early_positional_do_not_opt_in() -> None:
     got: list[Any] = []
 
-    def kwargs_hook(actor, operation, value, path, **kwargs):
+    def kwargs_hook(
+        actor: Any, operation: str, value: Any, path: list[str], **kwargs: Any
+    ) -> Any:
         got.append(dict(kwargs))
         return value
 
-    def positional_hook(actor, operation, value, property_name):
+    def positional_hook(
+        actor: Any, operation: str, value: Any, property_name: Any
+    ) -> Any:
         # Its fourth parameter has always been given the path.
         got.append(property_name)
         return value
@@ -74,7 +86,9 @@ def test_kwargs_and_an_early_positional_do_not_opt_in() -> None:
 def test_the_async_dispatch_gives_the_name() -> None:
     seen: list[str] = []
 
-    async def hook(actor, operation, value, path, *, property_name):
+    async def hook(
+        actor: Any, operation: str, value: Any, path: list[str], *, property_name: str
+    ) -> Any:
         seen.append(property_name)
         return value
 
@@ -84,3 +98,38 @@ def test_the_async_dispatch_gives_the_name() -> None:
     )
     assert result == "x"
     assert seen == ["email"]
+
+
+def test_a_wrapper_is_judged_by_its_own_signature() -> None:
+    """Verification V6: ``inspect.signature`` followed ``__wrapped__``, so a
+    four-argument wrapper was passed ``property_name`` and raised; a ``get``
+    hook that raises keeps the unfiltered value."""
+    import functools
+
+    def hide(
+        actor: Any, operation: str, value: Any, path: list[str], *, property_name: str
+    ) -> Any:
+        return None if property_name == "secret" else value
+
+    @functools.wraps(hide)
+    def wrapper(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        return hide(actor, operation, value, path, property_name="secret")
+
+    hooks = _registry("*", wrapper)
+    assert hooks.execute_property_hooks("secret", "get", None, "TOPSECRET", []) is None
+
+
+def test_the_whole_collection_is_named_star() -> None:
+    """Verification (AC-54 coverage): a request for the whole collection
+    (``GET`` or ``DELETE /properties``) is dispatched as ``"*"``, and a hook
+    that declared ``property_name`` is told so."""
+    seen: list[str] = []
+
+    def hook(
+        actor: Any, operation: str, value: Any, path: list[str], *, property_name: str
+    ) -> Any:
+        seen.append(property_name)
+        return value
+
+    _registry("*", hook).execute_property_hooks("*", "delete", None, {"a": 1}, [])
+    assert seen == ["*"]

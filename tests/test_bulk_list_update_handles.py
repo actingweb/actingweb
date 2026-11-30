@@ -593,26 +593,21 @@ class TestSameBatchDuplicateIndices:
         result = lst.to_list()
         assert result == [{"n": 0}, {"n": 1}, {"n": 2}, {"n": "b"}]
 
-    def test_duplicate_delete_of_the_same_pre_existing_index_deletes_one_row(
-        self, myself, config, caplog
+    def test_duplicate_delete_of_the_same_pre_existing_index_is_refused(
+        self, myself, config
     ):
-        """Deliberate v2 divergence from v1, pinned: v1's live-length
-        delete pass shifts positions between the two deletes, so the
-        second `del lst[2]` removes the NEXT row too (two rows gone) --
-        the positional-skew class this release exists to kill. Under v2
-        the second delete presents a handle the first delete already
-        consumed, is reported as a conflict, and exactly one row is gone.
-        """
+        """Was a deliberate v2 divergence (one row gone on v2, two on v1).
+        Since 4.0.0 (list-hooks plan, iteration 3) a batch that deletes an
+        index twice is 400 on both formats, with nothing written: on v1 the
+        second delete removed an item its delete hook never saw."""
         lst = myself.property_lists.dup_delete
         for i in range(6):
             lst.append({"n": i})
 
-        with caplog.at_level("WARNING"):
-            _post_bulk(myself, config, "dup_delete", [{"index": 2}, {"index": 2}])
+        webobj = _post_bulk(myself, config, "dup_delete", [{"index": 2}, {"index": 2}])
 
-        assert "concurrently modified" in caplog.text  # the second delete
-        result = lst.to_list()
-        assert result == [{"n": 0}, {"n": 1}, {"n": 3}, {"n": 4}, {"n": 5}]
+        assert webobj.response.status_code == 400
+        assert lst.to_list() == [{"n": i} for i in range(6)]
 
 
 class TestItemsActionEndpointContract:
@@ -984,10 +979,17 @@ class TestBulkPostHookRunsBeforeTheWrite:
         [
             [{"index": 0, "n": "u0"}, {"index": 3, "n": "new"}, {"index": 1}],
             [{"index": 1, "n": "updated"}, {"index": 1}],
-            [{"index": 3, "n": "a"}, {"index": 3}, {"index": 0}, {"index": 0}],
+            [{"index": 3, "n": "a"}, {"index": 3}, {"index": 0}],
             [{"index": 2}, {"index": 0, "n": "x"}, {"index": 9}],
+            [{"index": 1, "n": 1}, {"index": 1}],
         ],
-        ids=["mixed", "update-and-delete", "netted-and-twice", "past-the-end"],
+        ids=[
+            "mixed",
+            "update-and-delete",
+            "netted",
+            "past-the-end",
+            "unchanged-update-and-delete",
+        ],
     )
     def test_the_post_hook_sees_the_list_the_batch_leaves(
         self, myself, config, fmt, batch
@@ -1054,3 +1056,82 @@ class TestWildcardHookIsToldTheName:
         assert ("post", [], "guarded") in seen
         assert myself.property["free"] == "a"
         assert myself.property["guarded"] is None
+
+
+class TestABatchMayNotDeleteAnIndexTwice:
+    """4.0.0, list-hooks plan iteration 3 (verification V1): on a v1 list
+    an index named twice by index-only entries deleted the item after it
+    too, which its delete hook never saw. The batch is refused whole."""
+
+    @pytest.mark.parametrize("fmt", ["v1", "v2"])
+    def test_a_twice_deleted_index_is_400_with_nothing_written(
+        self, myself, config, fmt
+    ):
+        name = f"twice_{fmt}"
+        start = [{"n": 0}, {"n": 1}, {"locked": True}]
+        if fmt == "v1":
+            _v1_list(myself, config, name, start)
+        else:
+            for item in start:
+                getattr(myself.property_lists, name).append(item)
+        asked: list[object] = []
+
+        def hook(actor, operation, value, path):
+            if operation == "delete":
+                asked.append(value)
+                if isinstance(value, dict) and value.get("locked"):
+                    return None
+            return value
+
+        with mock.patch("actingweb.handlers.properties.register_list_diff") as diff:
+            webobj = _post_bulk_hooked(
+                myself, config, name, [{"index": 1}, {"index": 1}], hook
+            )
+        assert webobj.response.status_code == 400
+        assert "deleted twice" in webobj.response.status_message
+        assert ListProperty(myself.id, name, config).to_list() == start
+        assert asked == []  # refused before any hook
+        diff.assert_not_called()
+
+
+class TestAnUnchangedUpdateWinsOverItsDelete:
+    """4.0.0, list-hooks plan iteration 3 (verification V2): on v2 an
+    update that wrote the same bytes left the delete's handle valid, so
+    the item was deleted though the post hook was shown it kept."""
+
+    def test_the_item_stays(self, myself, config):
+        lst = myself.property_lists.unchanged_updel
+        for i in range(3):
+            lst.append({"n": i})
+        _post_bulk(
+            myself, config, "unchanged_updel", [{"index": 1, "n": 1}, {"index": 1}]
+        )
+        after = ListProperty(myself.id, "unchanged_updel", config).to_list()
+        assert after == [{"n": 0}, {"n": 1}, {"n": 2}]
+
+
+class TestThePostHookSeesTheWriteSnapshot:
+    """4.0.0, list-hooks plan iteration 5 (verification V3): on v2 the
+    projection was built from a second read, so a write landing after the
+    batch's snapshot showed the post hook a list the batch would not leave."""
+
+    def test_a_concurrent_append_is_not_in_the_projection(self, myself, config):
+        name = "snapshot_post"
+        lst = myself.property_lists.snapshot_post
+        for i in range(3):
+            lst.append({"n": i})
+        projected: list[object] = []
+
+        def hook(actor, operation, value, path):
+            if operation == "put":
+                # Another writer, after the snapshot was read.
+                ListProperty(myself.id, name, config).append({"n": "other"})
+            if operation == "post":
+                projected.append(value)
+            return value
+
+        webobj = _post_bulk_hooked(
+            myself, config, name, [{"index": 0, "n": "u0"}], hook
+        )
+        assert webobj.response.status_code in (200, 201), webobj.response.status_message
+        assert projected == [[{"n": "u0"}, {"n": 1}, {"n": 2}]]

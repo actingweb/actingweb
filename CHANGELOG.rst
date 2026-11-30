@@ -11,8 +11,9 @@ SECURITY
 - **A peer with a write grant on a list could store, change or delete items
   the application's property hook refuses.** ``POST
   /properties/<list>/items`` (``add``, ``update``, ``delete``), ``PUT
-  /properties/<list>/metadata``, a ``_type: list`` ``POST`` for an existing
-  list and the item entries of a bulk ``POST /properties`` wrote without
+  /properties/<list>/metadata``, a ``_type: list`` ``POST`` carrying a
+  description or explanation (for a new list or one that exists) and the
+  item entries of a bulk ``POST /properties`` wrote without
   asking the hook, the web UI's list forms asked it only with the read-only
   probe (``{}``), never with the item, and ``GET
   /properties/<list>/items`` served every item without the ``get`` hook,
@@ -57,11 +58,11 @@ SECURITY
   update can get 400 or 403 where they got 201 or 204; a client that needs
   to know what the hook stored reads it back. **Behavior change:** ``GET
   /properties/<list>/items`` serves the whole-list ``get`` hook's answer
-  (the same number of items keeps their storage indices; a different
-  number keeps the storage index of each item equal to one it was given,
-  matched in order, and lists an item the hook made up with ``"index":
-  null``, so an index a client sends back always names the item it was
-  shown) and answers 404 for ``None`` or anything but a list.
+  (a hook that transforms items in place keeps their storage indices;
+  otherwise each item keeps the storage index of an item it was given that
+  it equals, so a filter, a sort or a substitution keeps the right index,
+  and an item the hook made up is listed with ``"index": null``; an index a
+  client sends back always names the item it was shown) and answers 404 for ``None`` or anything but a list.
   **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
   that already exists writes only the metadata the hook returned; a bare
   ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
@@ -159,6 +160,16 @@ ADDED
   threshold are read whole, as before, and PostgreSQL spans only with a
   configured threshold. See ``docs/guides/property-lists.rst`` ("Fields of
   a large item without its body").
+
+FIXED
+~~~~~
+
+- **A ``"*"`` property hook ran twice for a request on the whole
+  collection.** ``GET /properties`` and ``DELETE /properties`` ask the
+  hooks for the name ``"*"``, so a ``"*"`` hook ran once as that name's hook
+  and again as the wildcard, and a transforming hook applied its change
+  twice. It runs once. **Behavior change:** a ``"*"`` hook that counted on
+  the second call (applying half its change each time, say) sees one.
 
 v4.0.0rc4: November 25, 2026
 ----------------------------

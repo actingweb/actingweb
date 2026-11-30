@@ -33,8 +33,10 @@ Signature: ``func(actor, operation: str, value: Any, path: List[str]) -> Optiona
   Routes such as a bulk ``POST /properties`` of plain values, or ``GET
   /properties/<name>``, pass ``path=[]``, so this is how a ``"*"`` hook
   tells which property it guards. Only a hook that declares it is given
-  it: ``**kwargs`` is not enough, and a hook with the four-argument
-  signature is called as before.
+  it: ``**kwargs`` is not enough, a hook with the four-argument signature
+  is called as before, and a decorator's wrapper is judged by its own
+  signature (one written as ``(actor, operation, value, path)`` is not given
+  the name, whatever the function it wraps declares).
 - In a bulk ``POST /properties`` every name is authorised before any hook
   runs; a hook that rejects a later name does not undo earlier ones.
 - An exception in a ``put`` or ``post`` hook refuses the write, as ``None``
@@ -70,8 +72,8 @@ calls apart by ``path``:
    * - ``[name, "metadata"]`` (``put``)
      - a dict of the fields sent, ``{"description": ..., "explanation":
        ...}`` (either may be missing)
-     - ``PUT /properties/<list>/metadata``, a ``_type: list`` ``POST`` for a
-       list that exists, the web UI's metadata form
+     - ``PUT /properties/<list>/metadata``, a ``_type: list`` ``POST``
+       carrying a description or explanation, the web UI's metadata form
    * - ``["<n>"]`` (``get``)
      - one item
      - ``GET /properties/<list>/<n>`` and ``GET /properties/<list>?index=n``
@@ -93,10 +95,12 @@ The value a ``put`` hook returns is what is stored and announced; for
 metadata, the ``description`` and ``explanation`` of the returned dict are
 stored as text, a field left out is not changed, and anything but a dict
 refuses. On ``GET /properties/<list>/items`` the hook's answer is what is
-served (``None`` or anything but a list is a 404): the same number of
-items keeps their storage indices; a different number keeps the storage
-index of each item equal to one the hook was given (matched in order), and
-an item the hook made up is listed with ``"index": null``.
+served (``None`` or anything but a list is a 404). A hook that transforms
+items in place (the same number, each item the one at its own position or
+equal to none it was given) keeps their storage indices; otherwise each
+item keeps the storage index of an item the hook was given that it equals,
+so a filter, a sort or a substitution keeps the right index, and an item
+the hook made up is listed with ``"index": null``.
 
 The web UI decides whether a list is read-only by asking the ``put`` hook
 with ``{}`` and ``[name]`` (the probe) before it writes; ``None`` there
@@ -120,9 +124,12 @@ as an item, sees items, metadata dicts and the probe since 4.0. Dispatch on
 
 A ``"*"`` hook is given the same paths, so for a ``put`` or ``delete`` of
 an item, and for metadata, ``path[0]`` names the list. On a read of one
-item ``path[0]`` is the index, and a read of all items passes ``[]``; a
-``"*"`` hook that must know the list on those reads declares
-``property_name`` (above).
+item ``path[0]`` is the index, and a read of all items passes ``[]``. A
+``"*"`` hook that decides by the property's name declares
+``property_name`` (above) rather than reading ``path[0]``: a nested write
+to a plain property (``PUT /properties/settings/inbox/0``) reaches it with
+``["inbox", "0"]``, the same shape as an item write to a list named
+``inbox``.
 
 Example:
 

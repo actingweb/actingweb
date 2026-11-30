@@ -507,8 +507,9 @@ def hooked_metadata(
     """The ``put`` hook for a list's metadata (4.0), with the fields sent
     (``description``, ``explanation``) and the path ``[name, "metadata"]``:
     the fields to store, as text, from the dict it returns (a field it
-    leaves out is not changed), or None when it refused (``None``, a raise
-    or anything but a dict). A permission denial raises ``_HookDenied``."""
+    leaves out, or answers ``None`` for, is not changed: it stored the text
+    "None"), or None when it refused (``None``, a raise or anything but a
+    dict). A permission denial raises ``_HookDenied``."""
     answer = _hook_answer(
         hooks.execute_property_hooks(
             name, "put", actor_interface, dict(fields), [name, "metadata"], auth_context
@@ -517,7 +518,9 @@ def hooked_metadata(
     if not isinstance(answer, dict):
         return None
     return {
-        key: str(answer[key]) for key in ("description", "explanation") if key in answer
+        key: str(answer[key])
+        for key in ("description", "explanation")
+        if answer.get(key) is not None
     }
 
 
@@ -542,25 +545,32 @@ def hooked_list_read(
 def _storage_indices(
     indexed: list[tuple[int, Any]], shown: list[Any]
 ) -> list[tuple[int | None, Any]]:
-    """The ``/items`` entries for what a whole-list ``get`` hook answered:
-    the same number of items keeps their storage indices (a hook that
-    transforms items); a different number keeps the storage index of each
-    item equal to one it was given, in order, and ``None`` for one it made
-    up, so an index a client sends back always names the item it was shown
-    (4.0)."""
-    if len(shown) == len(indexed):
+    """The ``/items`` entries for what a whole-list ``get`` hook answered,
+    so that an index a client sends back always names the item it was
+    shown (4.0). A hook that transforms items in place (the same number,
+    each item either the one at its own position or equal to none it was
+    given) keeps the storage indices by position. Otherwise each item takes
+    the storage index of an unused item it was given that it equals, so a
+    filter, a reorder or a substitution keeps the right index, and an item
+    the hook made up gets ``None``. Before the verification fix (V4) the
+    same number of items was always matched by position."""
+    given = [item for _, item in indexed]
+    if len(shown) == len(indexed) and all(
+        item == given[k] or item not in given for k, item in enumerate(shown)
+    ):
         return [(i, item) for (i, _), item in zip(indexed, shown, strict=True)]
+    used: set[int] = set()
     out: list[tuple[int | None, Any]] = []
-    cursor = 0
     for item in shown:
         position = next(
-            (k for k in range(cursor, len(indexed)) if indexed[k][1] == item), None
+            (k for k in range(len(indexed)) if k not in used and indexed[k][1] == item),
+            None,
         )
         if position is None:
             out.append((None, item))
         else:
+            used.add(position)
             out.append((indexed[position][0], item))
-            cursor = position + 1
     return out
 
 
@@ -736,6 +746,7 @@ def _items_problem(name: str, value: Any) -> str | None:
             f"Invalid 'items' field for property '{name}': expected list, "
             f"got {type(items).__name__}"
         )
+    deleted_at: dict[int, int] = {}
     for i, spec in enumerate(items):
         if not isinstance(spec, dict):
             return (
@@ -754,6 +765,15 @@ def _items_problem(name: str, value: Any) -> str | None:
             return (
                 f"Invalid index value in item at position {i}: {index} (must be >= 0)"
             )
+        if len(spec) == 1:
+            # An index deleted twice (4.0.0): on a v1 list the second delete
+            # removed the next item, which its delete hook never saw.
+            if index in deleted_at:
+                return (
+                    f"Index {index} is deleted twice (items at positions "
+                    f"{deleted_at[index]} and {i})"
+                )
+            deleted_at[index] = i
     return None
 
 
@@ -2253,7 +2273,9 @@ class PropertiesHandler(_PropertyHandlerBase):
                     # Set description and explanation if provided
                     description = self.request.get("description") or ""
                     explanation = self.request.get("explanation") or ""
-                    if existed and (description or explanation):
+                    # The metadata hook for a new list too (verification
+                    # V5): it ran only for one that existed.
+                    if description or explanation:
                         answer = self._metadata_hook_answer(
                             myself,
                             check,
@@ -2530,9 +2552,10 @@ class PropertiesHandler(_PropertyHandlerBase):
                             if transformed is None:
                                 continue
 
-                    if existed and ("description" in val or "explanation" in val):
-                        # An existing list's metadata changes: the metadata
-                        # hook, as ``PUT .../metadata`` asks it (4.0).
+                    if "description" in val or "explanation" in val:
+                        # The list's metadata is written: the metadata hook,
+                        # as ``PUT .../metadata`` asks it (4.0), for a new
+                        # list too (verification V5).
                         answer = self._metadata_hook_answer(
                             myself,
                             check,
@@ -2684,7 +2707,14 @@ class PropertiesHandler(_PropertyHandlerBase):
                                 myself,
                                 key,
                                 check,
-                                list_prop.to_list,
+                                # The snapshot the writes are pinned to, not
+                                # a second read (verification V3): a write
+                                # in between would show the hook another
+                                # list. A spanned item changed since is a
+                                # 503 (_ConcurrentlyModified).
+                                lambda lp=list_prop, hs=pairs: [
+                                    self._v2_item(lp, pair) for pair in hs
+                                ],
                                 pending_updates_v2,
                                 pending_deletes_v2,
                                 once_per_index=True,
@@ -2800,6 +2830,16 @@ class PropertiesHandler(_PropertyHandlerBase):
                             for index in sorted(pending_deletes_v2, reverse=True):
                                 if index in skip_new_indices:
                                     items_deleted += 1
+                                elif index in final_value_by_index:
+                                    # Updated in this batch: the update wins.
+                                    # Its handle was pinned before the update,
+                                    # but an update that wrote the same bytes
+                                    # left it valid, and the delete landed
+                                    # where the post hook was told it would
+                                    # not (4.0.0).
+                                    logger.warning(
+                                        f"Cannot delete item at index {index}: updated in the same batch, the update wins"
+                                    )
                                 elif index < snapshot_length:
                                     handle = pairs[index][0]
                                     old_fields = handle_old_item_fields(
@@ -3467,8 +3507,8 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
             return
 
         # The whole-list get hook, as the path form asks it (4.0). Its
-        # answer is what is served: the same number of items keeps their
-        # storage indices; a different number is indexed by position.
+        # answer is what is served, each item with the storage index of the
+        # item it shows (``_storage_indices``), or None for a made-up one.
         if self.hooks:
             actor_interface = self._get_actor_interface(myself)
             if actor_interface:
@@ -3518,19 +3558,29 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
         myself = auth_result.actor
         check = auth_result.auth_obj
 
-        # Parse request body
+        # Parse request body. A caller that may neither write nor delete on
+        # the list is 403 whatever it sent (verification N2: the body was
+        # judged first, so an ungranted caller got 400 for a bad one).
+        problem: str | None = None
+        params: Any = None
         try:
             body = self.request.body
             if isinstance(body, bytes):
                 body = body.decode("utf-8", "ignore")
             params = json.loads(body or "{}")
         except (TypeError, ValueError, KeyError, RecursionError):
+            problem = "Invalid JSON body"
+        if problem is None and not isinstance(params, dict):
+            problem = "The body must be a JSON object"
+        if problem is not None:
+            if not (
+                self._check_property_permission(actor_id, check, name, "write")
+                or self._check_property_permission(actor_id, check, name, "delete")
+            ):
+                self._forbid()
+                return
             if self.response:
-                self.response.set_status(400, "Invalid JSON body")
-            return
-        if not isinstance(params, dict):
-            if self.response:
-                self.response.set_status(400, "The body must be a JSON object")
+                self.response.set_status(400, problem)
             return
 
         action = params.get("action")
@@ -3576,7 +3626,9 @@ class PropertyListItemsHandler(_PropertyHandlerBase):
                         actor_interface,
                         name,
                         item_value,
-                        len(list_prop),
+                        # Advisory: the metadata's length, not a whole-list
+                        # count (verification N5).
+                        list_length_hint(list_prop),
                         auth_context,
                     )
                     if item_value is None:

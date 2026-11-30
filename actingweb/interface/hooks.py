@@ -205,9 +205,11 @@ def _declares_property_name(func: Callable[..., Any]) -> bool:
     keyword-only parameter, or a positional one after ``actor, operation,
     value, path``. ``**kwargs`` does not count (the name is opt-in), and a
     parameter in one of the first four places is the positional argument
-    it has always been given."""
+    it has always been given. The signature is the callable's own, not
+    the one ``functools.wraps`` points at: a wrapper with the four-argument
+    signature is not given the name (verification V6)."""
     try:
-        params = list(inspect.signature(func).parameters.values())
+        params = list(inspect.signature(func, follow_wrapped=False).parameters.values())
     except (TypeError, ValueError):
         return False
     for position, param in enumerate(params):
@@ -827,8 +829,10 @@ class HookRegistry:
                     if operation in ["put", "post"]:
                         return None
 
-        # Execute hooks for all properties
-        if "*" in self._property_hooks:
+        # Execute hooks for all properties; for the whole collection
+        # (``property_name == "*"``) they ran above, as its own hooks, and
+        # ran twice before 4.0.0.
+        if "*" in self._property_hooks and property_name != "*":
             hooks = self._property_hooks["*"].get(operation, [])
             for hook in hooks:
                 try:
@@ -1347,8 +1351,10 @@ class HookRegistry:
                     if operation in ["put", "post"]:
                         return None
 
-        # Execute hooks for all properties
-        if "*" in self._property_hooks:
+        # Execute hooks for all properties; for the whole collection
+        # (``property_name == "*"``) they ran above, as its own hooks, and
+        # ran twice before 4.0.0.
+        if "*" in self._property_hooks and property_name != "*":
             hooks = self._property_hooks["*"].get(operation, [])
             for hook in hooks:
                 try:

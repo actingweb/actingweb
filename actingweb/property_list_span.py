@@ -723,8 +723,14 @@ def _check_names(names: Any, where: str) -> tuple[str, ...]:
 
 def _check_fits(names: tuple[str, ...], max_bytes: int, where: str) -> None:
     """Refuse names whose head could never fit ``max_bytes``: the head of
-    an item that has none of them (or has every one cut) names them all."""
-    skeleton = head_bytes({"f": {}, "cut": list(names)})
+    an item that has none of them (or has every one cut) names them all, at
+    worst split between ``no`` and ``cut`` (both keys present: measured
+    without ``no`` before the verification, N6, so a declaration at the
+    bound could still store no head)."""
+    shapes: list[dict[str, Any]] = [{"f": {}, "cut": list(names)}]
+    if len(names) > 1:
+        shapes.append({"f": {}, "no": [names[0]], "cut": list(names[1:])})
+    skeleton = max(head_bytes(shape) for shape in shapes)
     if skeleton > max_bytes:
         raise ValueError(
             f"{where}: the names alone take {skeleton} bytes of a head, over "

@@ -390,6 +390,14 @@ def get_hook_metadata(func: Callable[..., Any]) -> HookMetadata:
 logger = logging.getLogger(__name__)
 
 
+def _run_hook_coroutine(
+    hook: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Create and run the hook's coroutine on this (worker) thread: created
+    here, it is never left un-awaited when the worker cannot start."""
+    return asyncio.run(hook(*args, **kwargs))
+
+
 class HookRegistry:
     """
     Registry for managing application hooks.
@@ -759,36 +767,46 @@ class HookRegistry:
         Returns:
             Result from the hook execution
         """
-        if inspect.iscoroutinefunction(hook):
-            try:
-                # Check if we're already in an async context
-                asyncio.get_running_loop()
-                # We're in an async context - caller should use _async variant
-                logger.warning(
-                    f"Async hook {hook.__name__} called from sync method in async context. "
-                    "Consider using execute_*_hooks_async() for better performance."
-                )
-                # Run in a thread pool to avoid event loop conflicts.
-                # Capture the calling thread's context (e.g. the MCP
-                # RuntimeContext set for this request) and run asyncio.run
-                # under it on the worker thread: a bare ThreadPoolExecutor
-                # does not inherit ContextVars automatically, and wrapping
-                # only the coroutine would be too late -- the coroutine's
-                # Task binds its context at creation, inside the worker
-                # thread, where the caller's context is not yet visible.
-                import concurrent.futures
-
-                ctx = contextvars.copy_context()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(
-                        ctx.run, asyncio.run, hook(*args, **kwargs)
-                    )
-                    return future.result()
-            except RuntimeError:
-                # No running loop - safe to create one
-                return asyncio.run(hook(*args, **kwargs))
-        else:
+        if not inspect.iscoroutinefunction(hook):
             return hook(*args, **kwargs)
+        try:
+            # Only the probe: a RuntimeError the hook raises is its own.
+            asyncio.get_running_loop()
+        except RuntimeError:
+            running = False
+        else:
+            running = True
+        name = getattr(hook, "__name__", repr(hook))
+        try:
+            if not running:
+                # No running loop (Flask, a script): one loop for this call.
+                return asyncio.run(hook(*args, **kwargs))
+            # We're in an async context - caller should use _async variant
+            logger.warning(
+                f"Async hook {name} called from sync method in async context. "
+                "Consider using execute_*_hooks_async() for better performance."
+            )
+            # Run in a thread pool to avoid event loop conflicts.
+            # Capture the calling thread's context (e.g. the MCP
+            # RuntimeContext set for this request) and run asyncio.run
+            # under it on the worker thread: a bare ThreadPoolExecutor
+            # does not inherit ContextVars automatically, and wrapping
+            # only the coroutine would be too late -- the coroutine's
+            # Task binds its context at creation, inside the worker
+            # thread, where the caller's context is not yet visible.
+            import concurrent.futures
+
+            ctx = contextvars.copy_context()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    ctx.run, _run_hook_coroutine, hook, args, kwargs
+                )
+                return future.result()
+        except asyncio.CancelledError as e:
+            # Cancelled inside its own loop (the caller's task is not
+            # waiting on that loop): an ordinary exception, so the callers'
+            # ``except Exception`` answers it (4.0).
+            raise RuntimeError(f"Async hook {name} was cancelled") from e
 
     def execute_property_hooks(
         self,

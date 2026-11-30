@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 approved: 2026-11-30 by Greger Wedel
 ---
 
@@ -249,9 +249,13 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   prompt hook (`prompts/get`).
 - **AC-22** (added in plan: the bridge) — The same for an `async def`
   resource hook (`resources/read`).
-- **AC-23** (added in plan: edge, the tool raises) — When that
+- ~~**AC-23** (added in plan: edge, the tool raises) — When that
   `async def` tool raises, the answer is the tool-failure result a
-  synchronous tool raising the same exception gets, with one ERROR line.
+  synchronous tool raising the same exception gets, with one ERROR line.~~
+  Corrected in implementation: ... with one log line, at the level the
+  synchronous tool's line has (a conflict or a deletion in progress is a
+  WARNING on both, as the existing AC-8 test of the tool-failure plan
+  asserts).
 - **AC-24** (added in plan: edge, context) — When that `async def` tool
   reads the MCP runtime context, it gets the request's context.
 - **AC-25** (added in plan: the write path) — When a spanned item is
@@ -316,17 +320,17 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
 | AC-11 | 1 | `tests/test_client_registration_trust.py::test_a_non_list_is_refused_and_nothing_is_stored` (parametrised: a string, `""`, a dict, `{}`, `0`, `False`, a list with a number, a list with `null`) | Passing |
 | AC-12 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_stored_string_matches_by_equality_only` (equal: valid; a prefix, a suffix, `""`: not), `::test_a_stored_string_with_userinfo_matches_nothing`, `::test_a_stored_non_list_matches_nothing` (a dict, `null`, a number) | Passing |
 | AC-13 | 1 | `tests/test_client_registration_redirect_uris.py::test_a_list_registers_and_validates_as_before` (`create_client`, a list and a tuple), `::test_a_list_registers_over_http_as_before`, `::test_absent_and_null_register_as_the_empty_list` | Passing |
-| AC-19 | 2 | `tests/test_mcp_tool_failure_results.py` (existing sync legs) and `tests/test_async_mcp_handler.py` (existing) | Not run |
-| AC-20 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_runs_and_answers_like_a_sync_one` (a plain `def` test: no loop running, the Flask path) and `::test_an_async_tool_runs_with_a_loop_running` | Not run |
-| AC-21 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_prompt_runs_and_answers_like_a_sync_one` (plain `def`) | Not run |
-| AC-22 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_resource_runs_and_answers_like_a_sync_one` (plain `def`) | Not run |
-| AC-23 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_a_raising_async_tool_answers_and_logs_like_a_sync_one` (plain `def`; parametrised over the exceptions of `tests/test_mcp_tool_failure_results.py:175`, `RuntimeError` among them; envelope equal, exactly one ERROR line), and the synchronous legs added at `tests/test_mcp_tool_failure_results.py:197`, `:245`, `:259` | Not run |
-| AC-24 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` (plain `def`; the context is set by the handler's own `_set_mcp_runtime_context`, not seeded by the test) | Not run |
+| AC-19 | 2 | `tests/test_mcp_tool_failure_results.py` (existing sync legs) and `tests/test_async_mcp_handler.py` (existing) | Passing |
+| AC-20 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_runs_and_answers_like_a_sync_one` (a plain `def` test: no loop running, the Flask path) and `::test_an_async_tool_runs_with_a_loop_running` | Passing |
+| AC-21 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_prompt_runs_and_answers_like_a_sync_one` (plain `def`) | Passing |
+| AC-22 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_resource_runs_and_answers_like_a_sync_one` (plain `def`) | Passing |
+| AC-23 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_a_raising_async_tool_answers_and_logs_like_a_sync_one` (plain `def`; parametrised over the exceptions of `tests/test_mcp_tool_failure_results.py:175`, `RuntimeError` among them; envelope equal, exactly one ERROR line), and the synchronous legs added at `tests/test_mcp_tool_failure_results.py:197`, `:245`, `:259` | Passing |
+| AC-24 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` (plain `def`; the context is set by the handler's own `_set_mcp_runtime_context`, not seeded by the test) | Passing |
 | AC-25 | 1 | `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (`new_gen` pinned, literal bytes) | Passing |
 | AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` | Passing |
-| AC-34 | 2 | `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited"), and `::test_a_public_caller_handles_it_once` (through `execute_action_hooks`: handled once, the hook not run again) | Not run |
-| AC-37 | 2 | `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` (parametrised: no loop running, a loop running), and `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` | Not run |
-| AC-38 | 2 | manual: read the hooks reference's Flask lines and the changelog entry; the docs build passes (text, no behaviour) | Not run |
+| AC-34 | 2 | `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited"), and `::test_a_public_caller_handles_it_once` (through `execute_action_hooks`: handled once, the hook not run again) | Passing |
+| AC-37 | 2 | `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` (parametrised: no loop running, a loop running), and `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` | Passing |
+| AC-38 | 2 | manual: read the hooks reference's Flask lines and the changelog entry; the docs build passes (text, no behaviour) | Done: `docs/reference/hooks-reference.rst` ("Framework-Specific Behavior", Flask) and the `FIXED` entry name the lost tasks, the subscription callbacks of the hook's writes and `with_sync_callbacks()`; the docs build passes |
 | AC-27 | 1 | `tests/test_sync_processed_none_log_line.py::test_all_duplicates_is_info` (parametrised: sync, async; asserts the baseline fetch was made) | Passing |
 | AC-28 | 1 | `tests/test_sync_processed_none_log_line.py::test_queued_or_refused_is_a_warning_with_counts` (parametrised: sync, async; one case each for queued, refused and resync-triggered) | Passing |
 | AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause` | Passing |
@@ -783,12 +787,48 @@ gets, and that the hook's body ran (a flag set after an `await`).
 
 ### Verification
 
-- [ ] Run the contract's `### Checks` fast tier verbatim
-- [ ] Before the pull request: the Full tier, both backends, and the docs build
+- [x] Run the contract's `### Checks` fast tier (7,110 passed, 202
+  skipped, 2026-11-30; `-n auto -p no:rerunfailures`)
+- [x] Before the pull request: the Full tier, both backends, and the docs
+  build (2026-11-30: `verify_groups.py` clean; DynamoDB 9,118 passed, 228
+  skipped; PostgreSQL 8,821 passed, 525 skipped; docs build clean)
 - [ ] The release PR is `Pre-release v4.0.0rc6`; the consumer's suite runs
-  on it before the final
+  on it before the final (a `/release` step, after verification; not
+  part of implementing the plan)
 
-### Implementation Status: Not Started
+### Implementation Notes (2026-11-30)
+
+Red first: with the library change stashed, 22 of the 23 new tests failed
+on behaviour (the handler answered the coroutine's `repr`; the bridge
+replaced the hook's `RuntimeError` and let `CancelledError` through). The
+one green case, `test_a_hooks_runtime_error_is_its_own[no loop]`, was
+already right: only the worker-thread branch replaced the error.
+
+- The bridge (`actingweb/interface/hooks.py`): the running-loop probe is
+  the only statement in its `try`; a `CancelledError` out of either
+  branch is raised as `RuntimeError("Async hook <name> was cancelled")`
+  from it. On the worker-thread branch the coroutine is now created on
+  the worker (`_run_hook_coroutine`), so it is never left un-awaited.
+  `concurrent.futures.CancelledError` is a different class from
+  `asyncio.CancelledError` on 3.14; the worker re-raises the asyncio one
+  through `future.result()`, which is what is caught.
+- The handler tests seed the MCP context as `_call` does (the handler
+  refuses a call with no trust otherwise); AC-24's test lets the
+  handler's own `_set_mcp_runtime_context` set it, with a trust stub.
+- AC-23: the log assertion compares the async tool's one line with the
+  synchronous twin's line and level (not always ERROR: a conflict or a
+  deletion in progress is a WARNING on both), as the existing AC-8 test
+  does. The existing tests (`tests/test_mcp_tool_failure_results.py`) now
+  send `failing_async` through both handlers, and the log test expects
+  one line per handler.
+- Docs: the hooks reference's Flask lines, the MCP applications guide
+  (the `repr` sentence replaced) and the quickstart note. The FIXED entry
+  carries the **Behavior change:** sentence and the bridge's two
+  corrections.
+- Todo `sync-mcp-handler-does-not-await-async-tool-hooks.md` deleted with
+  its row; `async-hooks-in-sync-context-lose-loop-tasks.md` stays.
+
+### Implementation Status: Complete
 
 ---
 
@@ -860,3 +900,44 @@ gets, and that the hook's body ran (a flag set after an `await`).
 - `actingweb/handlers/oauth2_endpoints.py:251` answers 500 with
   "Client registration failed" where `docs/reference/routing-overview.rst:254`
   describes `"error": "server_error"`; outside this plan.
+
+## Implementation Summary
+
+**Completed:** 2026-11-30
+**All phases:** Complete
+**Test status:** All passing (Full tier on both backends and the docs
+build after each phase)
+
+### Deviations from Plan
+- Phase 1 Part B: `InternalStore.set_confirmed`'s two "Could not confirm
+  the write" lines also named the row and are masked too (found by the
+  verification read), with a test.
+- Phase 1 Part C: the contention fault is a new public exception,
+  `DbContention` (`actingweb/db/exceptions.py`), listed in the migration
+  guide beside `DeletionInProgress`; a test through a real delivery (sync
+  and async) was added under AC-30.
+- Phase 1 Part B: a stored string `redirect_uris` that `urlparse` cannot
+  split matches nothing rather than raising.
+- Phase 2: the worker-thread branch creates the hook's coroutine on the
+  worker, so a failed submit leaves no un-awaited coroutine.
+- The fast tier was run with `-n auto -p no:rerunfailures`, not verbatim.
+- Phase 2: the handler tests (`tests/test_mcp_sync_handler_async_hooks.py`)
+  build their app and call the handler with their own `_app` and `_post`,
+  not the failure module's `_app` with `make_mcp_handler` as planned: the
+  tests need synchronous twins of each hook and a plain synchronous call
+  (the failure module's `_call` is `async def`). The raising-tool test
+  reuses that module's `_app` and `CASES`.
+- Phase 2: `test_a_public_caller_handles_it_once` asserts the caller's one
+  ERROR line carries the hook's own text (`execute_action_hooks` logs a
+  hook's exception, it does not raise it); red against the old bridge.
+- The Phase 1 and Phase 2 tests also pass on Python 3.11 (`.venv311`,
+  330 passed), the version of the required CI contexts.
+
+### Learnings
+- A byte-order mutation of the head is caught only by the byte literals;
+  the parse pins and `TestSpanHead` stay green on it.
+- `concurrent.futures.CancelledError` is not `asyncio.CancelledError`
+  (3.14); the bridge catches the asyncio one, which the worker re-raises.
+- The synchronous MCP handler refuses a call with no MCP trust context, so
+  a handler test either seeds it or runs the handler's own setter.
+- The Spec Delta is not merged here; `/verify_implementation` merges it.

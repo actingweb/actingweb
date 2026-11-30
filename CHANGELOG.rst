@@ -59,6 +59,23 @@ FIXED
   refused or triggering a resync stays a WARNING that gives each count.
   The baseline is fetched in both cases, as before. **Behavior change:**
   an alert on that WARNING now fires only when a diff was not applied.
+- **An ``async def`` MCP tool, prompt or resource never ran on Flask.**
+  The synchronous MCP handler, which serves ``/mcp`` under Flask, called
+  the hook without awaiting it and answered with the coroutine's ``repr``;
+  ``/actions`` and ``/methods`` already ran such hooks with
+  ``asyncio.run()``. ``/mcp`` now runs them the same way, and a raising
+  async tool gets the same tool-failure result and log line as a
+  synchronous one. **Behavior change:** the hook now runs, in an event
+  loop of its own for the call; like every ``async def`` hook run from
+  synchronous code, the tasks started on that loop are cancelled when it
+  returns, among them the subscription callbacks of its writes unless
+  ``with_sync_callbacks()`` is set (see the hooks reference,
+  "Framework-Specific Behavior"). The same bridge also replaced a
+  ``RuntimeError`` such a hook raised, when a loop was running in the
+  caller, with "asyncio.run() cannot be called from a running event
+  loop", and let a cancellation inside the hook's loop escape the
+  handlers' error handling; the hook's own error now reaches the caller,
+  and a cancellation is a ``RuntimeError`` naming the hook.
 - **Contention on a subscriber's callback pending queue was logged as a
   database fault.** Concurrent deliveries to one subscription write the
   same pending-queue row by compare-and-swap; a delivery that lost five

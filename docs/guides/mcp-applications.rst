@@ -594,9 +594,9 @@ do not name a template variable ``uri``. A resource matched by its
 only, so read any value the permission check must have judged from ``uri``,
 never from a param. Flask and FastAPI answer a read identically (a raising
 hook answers the fixed message "Resource read failed" on both, with no
-exception text), but on Flask the hook must be synchronous: an ``async def`` hook is not
-awaited there, and the read answers with the coroutine's ``repr`` as its
-text.
+exception text). An ``async def`` hook runs to completion on both: on Flask
+in an event loop of its own for the call, as on ``/actions`` (see the hooks
+reference, "Framework-Specific Behavior", for what that loop does not keep).
 
 Property Hooks for MCP Applications
 -----------------------------------

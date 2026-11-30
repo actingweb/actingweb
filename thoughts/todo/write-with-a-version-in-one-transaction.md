@@ -14,9 +14,11 @@ store calls. What that leaves:
   in between fails the write and nothing is lost. A lost swap or a failed
   write leaves a duplicate version, and at the limit that take has already
   trimmed an older one.
-- **Properties and attributes.** The public write is not conditional. A
-  writer between the take and the write is overwritten, and its value is
-  in no version unless it took one.
+- **Attributes and properties.** Corrected 2026-11-30: an attribute has
+  `conditional_update_attr`, and the plan adds `replace_if_equal` for a
+  property, so these too lose no value. The cost is the same duplicate
+  version after a lost swap. Only a plain write-back still overwrites a
+  writer in between.
 
 Wanted: one call that writes the new value and stores a version of the
 value it replaces, or neither. It serves "edit with history" and "restore"

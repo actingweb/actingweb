@@ -1,6 +1,5 @@
 ---
 status: proposed
-approved: 2026-11-27 by Greger Wedel
 ---
 
 # Implementation Plan: Version history for properties, attributes and list elements, restored by writing back
@@ -24,13 +23,25 @@ starts on `release/4.1.0-version-history`, cut from `master` after the
   carry its own `max_versions` (AC-75). The guide gains the consumer's
   patterns. Phases renumbered: 2 is list-element history, 3 is
   documentation. Approval removed; the owner approves the updated plan.
+- **2026-11-30**: Reviewed after `master` (4.0.0rc5) was merged into the
+  branch. The claim that only a list element's write can be conditional
+  was wrong for attributes (`attribute.py:495`, `:596`, `:643`), which left
+  properties as the one kind without a race-free edit or restore. The owner
+  decided: properties get public conditional writes (AC-77 to AC-81); a
+  version reports a content digest (AC-82), can carry the caller's
+  timestamp (AC-83) and can be pinned against the trim (AC-84, AC-85);
+  turning versioning on does not engage rc5's store-layout marker; the
+  release stays 4.1.0 and the three todos stay filed. Also: which writes
+  run a hook is stated per kind, a take inside a put hook is pinned
+  (AC-86), and the references in What Already Exists and Phase 1 are
+  re-pinned to the merged tree. Approval removed.
 
 ## Overview
 
 An application can keep explicit snapshots of a property, an attribute or a
-list element, list and read them, and write one back with the item's normal
-write, without the history showing up in a listing, on the
-wire, in a diff or in a reverse lookup. The library owns the store, the
+list element, list and read them, and write one back with the item's own
+write, plain or conditional on what was read, without the history showing
+up in a listing, on the wire, in a diff or in a reverse lookup. The library owns the store, the
 retention and the removal with the owner, so a consumer does
 not hand-roll an audit list. Headline measures: ordinary reads do the same
 store work with 0 or 1000 versions (AC-16), and a deployment that does not
@@ -60,10 +71,48 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   version and writes its content with the item's normal write, which runs
   that write's hooks, diff and reverse-lookup maintenance; it takes a
   version first when the current value is to be kept. The two steps are
-  not one transaction. A list element's write can be conditional
-  (`update_by_handle`); a property's and an attribute's public write is
-  not, so a writer landing between the take and the write is overwritten
-  as by any second write.
+  not one transaction. [Updated 2026-11-30, a correction] Every kind has
+  a conditional write, so an application that takes the value it read and
+  then writes on the condition that the item still holds it never
+  overwrites a value nobody versioned: `update_by_handle` for a list
+  element, `conditional_update_attr` for an attribute (it exists,
+  `attribute.py:495`), and `replace_if_equal` for a property (added here).
+  A plain write between a take and a plain write-back is overwritten as by
+  any second write.
+- **Conditional property writes** [Added 2026-11-30] (owner):
+  `actor.properties` gains `replace_if_equal(name, expected, value)`,
+  `set_if_absent(name, value)` and `delete_if_equal(name, expected)`, each
+  returning whether it wrote. They are the property counterparts of the
+  attribute calls, built on the three conditional backend calls every
+  backend has, and work with versioning off. A successful one runs the put
+  hook (not the delete) and registers the diff of the plain write. A name
+  that is reverse-lookup indexed is refused: the conditional backend calls
+  do no lookup maintenance (`db/protocols.py:616-618`).
+- **Which writes run a hook** [Added 2026-11-30, a correction]: only a
+  property's put does, in Python (`interface/property_store.py:136`). A
+  Python delete of a property, every attribute call and every Python list
+  call run none; they register a diff where the plain call does. The HTTP
+  routes ask the hooks before they call these. The guide says so per kind.
+- **Content digest** [Added 2026-11-30] (owner): every version records the
+  SHA-256 of its content's canonical JSON text (sorted keys, compact,
+  UTF-8); a listing reports it and `content_digest(value)` computes it for
+  any JSON value. The content itself is stored in the order passed.
+- **Caller timestamp** [Added 2026-11-30] (owner): a take can carry the
+  time the content is from, for importing existing history. Order is still
+  the order of the takes: `-1` is the version taken last, whatever its
+  timestamp, so an import takes oldest first.
+- **Pinned versions** [Added 2026-11-30] (owner): a version can be pinned
+  at the take or later. A trim keeps the newest N versions and every
+  pinned one; it removes the unpinned ones older than the newest N.
+  `remove`, `remove_all`, `delete_with_versions` and the purges remove a
+  pinned version as any other.
+- **Store layout** [Added 2026-11-30] (owner): versioning adds rows and
+  re-lays none, so the layout stays 1 and no marker is written
+  (`constants.py:111-119`). A 4.0.x process still starts on a store with
+  versions; the migration guide says when to turn versioning on.
+- **Release and the consumer's todos** [Added 2026-11-30] (owner): 4.1.0
+  stands. The rule of 2026-11-29 (a valid consumer request goes in the
+  release) is about 4.0.0 adoption; the three todos stay filed.
 - **List elements** (owner, after evaluation): history is filed under a key
   the application passes. A re-key call moves a history to a new key. The
   application writes a restored element back itself.
@@ -132,7 +181,8 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   transaction** (owner, 2026-11-27): deferred to
   `thoughts/todo/write-with-a-version-in-one-transaction.md`, designed once
   for all three kinds, starting from list elements. Blocks nothing here:
-  the two-call form works and its gap is stated in the guide.
+  with a conditional write for every kind (2026-11-30) the two-call form
+  loses no value; what it leaves is a duplicate version after a lost swap.
 - **A batch take, and an export and import of an actor's versions**
   (2026-11-27): `thoughts/todo/versions-batch-take.md` and
   `thoughts/todo/versions-export-import.md`. Block nothing here.
@@ -160,6 +210,20 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - A default for `max_versions` - unlimited is the owner's choice (AC-6);
   the guide states the storage risk.
 - An environment variable for versioning - a builder call is enough.
+- A conditional write of a reverse-lookup indexed property - the lookup
+  row and the value would need one conditional transaction on both
+  backends, which is a backend method; indexed names hold identities, not
+  edited content (2026-11-30).
+- Conditional property writes on the views handed to peers
+  (`AuthenticatedPropertyStore`) - a peer's write goes through the HTTP
+  routes, which have no conditional form (2026-11-30).
+- A hook for a Python delete or a Python list call - a change to what
+  every existing application's hooks receive; the guide names the gap
+  (2026-11-30).
+- Engaging the store-layout marker - see Decisions (owner, 2026-11-30).
+- A limit that counts pinned versions, or a cap on pins - a pinned version
+  is kept until it is unpinned or removed; the guide states the storage
+  and the read each old pin costs a limited take (2026-11-30).
 - Closing the "write during actor delete" race for good - it is the open
   row V2 of `thoughts/todo/list-items-conditional-create-ttl-and-retained-bodies.md`;
   this plan narrows it and gives the operator a purge.
@@ -167,27 +231,44 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 
 ## What Already Exists
 
-- `property_list_span.py:505` `aux_partition` and `property.py:490`
+- `property_list_span.py:550` `aux_partition` and `property.py:490`
   `_delete_side_partition` - the hidden-partition precedent, its `$` refusal
   and its pre-4.0 actor guard. `ver_partition()` copies the shape.
-- `property_list_span.split_parts` and `new_gen()` (`:471`) - splitting and
+- `property_list_span.split_parts` (`:480`) and `new_gen()` (`:516`) - splitting and
   id minting, reused. The span join with its length and digest check
-  (`list_core.py:1136-1141`) is extracted into one helper both use.
-- `list_core.py:2509` `_validate_append_key` - the 512-character,
+  (`list_core.py:1295-1305`) is extracted into one helper both use.
+- `list_core.py:2691` `_validate_append_key` - the 512-character,
   no-control-character key rule, reused for names and keys.
 - `DbPropertyProtocol` `set`, `get`, `get_range(keys_only=)`,
   `get_last_in_range`, `batch_delete` - all Phase 1 needs. `get_range` is
   inclusive at both ends and unordered (`db/protocols.py:386-411`), so the
   store passes a sentinel upper bound and sorts; it and
   `get_last_in_range` compare bytewise on PostgreSQL
-  (`db/postgresql/property.py:787`).
-- `db/postgresql/schema.py:237` `ix_attributes_list_rows` and
-  `_check_attribute_schema_ready` (`interface/app.py:2050`) - the pattern
+  (`db/postgresql/property.py:762-775`).
+- `db/postgresql/schema.py:238` `ix_attributes_list_rows` and
+  `_check_attribute_schema_ready` (`interface/app.py:2158`) - the pattern
   for an index a start-up gate requires.
 - `interface/property_store.py:136` `__setitem__` and `:149` `__delitem__`
   - the normal write an application restores with (hook, previous value,
   write, diff) and the delete `delete_with_versions` calls.
-- `maintenance/verify_orphans.py:210`, `maintenance/deletions.py`,
+- `DbPropertyProtocol.create_if_not_exists`, `set_if_value_equals`,
+  `delete_if_value_equals` (`db/protocols.py:518`, `:588`, `:545`) - what
+  the three conditional property writes call; `expected` is the raw stored
+  string, and none maintains the lookup table.
+- `attribute.py:495` `conditional_update_attr`, `:596`
+  `create_attr_if_absent`, `:643` `delete_attr_if_data_equals` - the
+  attribute's conditional writes, compared by JSON value (SFT-8); used as
+  they are.
+- `attribute.py:160` `InternalStore.replace_if_equal`, `:194`
+  `set_if_absent` - the names the property calls copy.
+- `db/dynamodb/property.py:233-243` and `_serialize_property_value`
+  (`:60`, and `db/postgresql/property.py:23`) - how a write encodes a value; the conditional writes encode
+  the same way.
+- `property_list_span.py:167` `value_digest` - the body digest; the
+  content digest is a second, canonical one.
+- `interface/app.py:2119` `_check_store_layout_ready` and the gate order
+  in `check_ready()` - where the versioning gate joins (rc5).
+- `maintenance/verify_orphans.py:181`, `maintenance/deletions.py`,
   `maintenance/check_ready.py` - operator tooling the plan extends.
 - `tests/_read_counters.py`, `tests/_adoption_helpers.make_config(database=)`
   - reused.
@@ -208,8 +289,8 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **AC-5** — Two takes of the same unchanged item give two versions.
 - **AC-6** — With no limit, the 1000th version is stored and all 1000 are
   listed.
-- **AC-7** — With a limit of N and N versions, a take succeeds and the
-  oldest is gone.
+- **AC-7** (reworded 2026-11-30: pins) — With a limit of N and N unpinned
+  versions, a take succeeds and the oldest is gone.
 - **AC-8** — A take with no value passed, of an item that does not exist,
   raises `NothingToVersion` and creates no version.
 - **AC-9** (reworded in plan: evaluation) — When the store faults during a
@@ -296,7 +377,7 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   versions are listed.
 - **AC-52** (added in plan: limit; reworded 2026-11-27) — After the limit
   is lowered, an item keeps its surplus until its next take and has exactly
-  the limit that take applies after it.
+  the limit that take applies after it, pinned versions aside (AC-84).
 - **AC-53** (added in plan: bounds) — Each listed version reports the bytes
   of its content.
 - ~~**AC-54**~~ — dropped 2026-11-27: no backend method is added, so no
@@ -351,8 +432,9 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **AC-74** (added in plan: evaluation) — The names and keys listed are
   exactly those with at least one version, after any order of concurrent
   takes and removals has finished.
-- **AC-75** (added 2026-11-27: owner, limit per take) — A take with
-  `max_versions=N` leaves that item with at most N versions, whatever the
+- **AC-75** (added 2026-11-27: owner, limit per take; reworded
+  2026-11-30: pins) — A take with `max_versions=N` leaves that item with
+  at most N versions beside its older pinned ones, whatever the
   app-wide limit and with none set, and never removes the version it
   wrote; N below 1 raises `ValueError` and stores nothing; a later take
   without it trims to the app-wide limit.
@@ -364,13 +446,52 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   item that was deleted since. A property written back fires the hooks
   and diff of that write.
 
+*Added 2026-11-30 (review after the merge of rc5)*
+- **AC-77** (owner: conditional write) —
+  `actor.properties.replace_if_equal(name, expected, value)` stores
+  `value` and returns `True` when the property holds `expected`;
+  otherwise it returns `False` and the stored value is unchanged.
+- **AC-78** (owner: conditional write) — `set_if_absent(name, value)`
+  stores `value` and returns `True` when the property does not exist;
+  otherwise `False`, value unchanged.
+- **AC-79** (owner: conditional write) — `delete_if_equal(name, expected)`
+  deletes the property and returns `True` when it holds `expected`;
+  otherwise `False`, value unchanged.
+- **AC-80** (owner: conditional write) — A conditional property write that
+  returns `True` registers the diff the plain write registers, and
+  `replace_if_equal` and `set_if_absent` store what the put hook returned;
+  one that returns `False` registers no diff.
+- **AC-81** (plan: bounds) — A conditional property write of a
+  reverse-lookup indexed name, a `list:` name, a name with a control
+  character, a value a write would store as a delete, or an `expected`
+  that is not a string raises `ValueError` and writes nothing;
+  `set_if_absent` on a name a list has taken raises `ListNameTakenError`.
+- **AC-82** (owner: digest) — Each listed version reports the SHA-256 of
+  its content's canonical JSON text, equal for two contents that differ
+  only in key order, equal to `content_digest()` of that content, and
+  read without a body row.
+- **AC-83** (owner: timestamp) — A take with `timestamp=` reports that
+  time, to the millisecond, on the version, and the version is still
+  `-1`; a naive datetime or a value that is not a datetime raises
+  `ValueError` and stores nothing.
+- **AC-84** (owner: pins) — A version taken with `pinned=True` is still
+  listed, with `pinned` true, after any number of later limited takes.
+- **AC-85** (owner: pins) — `pin(id)` and `unpin(id)` change only that
+  version's `pinned`; an unpinned version older than the newest N is gone
+  after the item's next limited take; an unknown id raises
+  `VersionNotFound` and `-x` raises `ValueError`.
+- **AC-86** (plan: hooks) — A take made inside a property's put hook holds
+  the value the write is about to replace.
+- **AC-87** (plan: no upgrade effect) — The conditional property writes
+  work with versioning not configured.
+
 ## Traceability
 
 `C` `tests/test_versions_config.py`, `S` `tests/test_versions_store.py`,
 `I` `tests/test_versions_invisibility.py`, `X`
 `tests/test_versions_removal.py`, `E`
 `tests/test_versions_elements.py`, `O` `tests/test_versions_command.py`,
-`H` `tests/integration/test_versions_http.py`. All but `H` build their
+`H` `tests/integration/test_versions_http.py`. `P` `tests/test_property_conditional_writes.py`. All but `H` build their
 config with `versions_config`, which follows `DATABASE_BACKEND`.
 
 | AC | Phase | Test | Status |
@@ -432,6 +553,17 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-74 | 1 | `S::test_a_take_racing_remove_all_stays_listed`; `S::test_concurrent_takes_leave_the_newest_in_the_listing`; `S::test_removing_the_only_version_unlists_the_item` | Not run |
 | AC-75 | 1, 2 | `S::test_a_take_can_carry_its_own_limit` (below and above the app-wide limit, and with none); `S::test_a_per_take_limit_below_one_is_refused`; `S::test_a_take_without_its_limit_falls_back_to_the_app_wide_one`; `E::test_an_element_take_can_carry_its_own_limit` | Not run |
 | AC-76 | 1 | `S::test_a_property_default_take_written_back_stores_the_same_string` (control: the hook and diff of a write fire); `S::test_an_attribute_version_written_back_equals_the_data_taken`; `S::test_a_deleted_item_is_written_back` | Not run |
+| AC-77 | 1 | `P::test_replace_if_equal_writes_only_over_the_expected_value` (a second store object wrote in between; control: the plain write overwrites) | Not run |
+| AC-78 | 1 | `P::test_set_if_absent_writes_only_a_missing_property`; `P::test_two_set_if_absent_calls_have_one_winner` | Not run |
+| AC-79 | 1 | `P::test_delete_if_equal_deletes_only_the_expected_value` | Not run |
+| AC-80 | 1 | `P::test_a_winning_conditional_write_registers_the_plain_writes_diff` (real subscription); `P::test_the_put_hooks_value_is_what_is_stored`; `P::test_a_losing_conditional_write_registers_no_diff` | Not run |
+| AC-81 | 1 | `P::test_conditional_writes_refuse_indexed_list_and_control_names`; `P::test_a_value_that_deletes_and_a_non_string_expected_are_refused`; `P::test_set_if_absent_on_a_list_name_raises_list_name_taken` | Not run |
+| AC-82 | 1, 2 | `S::test_all_reports_the_canonical_digest_and_reads_no_body_row`; `S::test_key_order_does_not_change_the_digest`; `S::test_content_digest_matches_a_stored_version` (a property's default take included); `E::test_an_element_version_reports_its_digest` | Not run |
+| AC-83 | 1, 2 | `S::test_a_take_can_carry_its_timestamp_and_is_still_newest`; `S::test_a_naive_or_non_datetime_timestamp_is_refused`; `E::test_an_element_take_can_carry_its_timestamp` | Not run |
+| AC-84 | 1, 2 | `S::test_a_pinned_version_survives_every_trim` (app-wide and per-take limits); `E::test_a_pinned_element_version_survives_every_trim` | Not run |
+| AC-85 | 1 | `S::test_pin_and_unpin_change_one_version`; `S::test_an_unpinned_old_version_goes_at_the_next_limited_take`; `S::test_pin_of_an_unknown_id_or_an_index_is_refused` | Not run |
+| AC-86 | 1 | `S::test_a_take_inside_a_put_hook_holds_the_replaced_value` (through `actor.properties[name] = v`, and through `replace_if_equal`) | Not run |
+| AC-87 | 1 | `P::test_conditional_writes_work_without_versioning` (the whole of `P` runs with versioning off) | Not run |
 
 The dropped criteria have no row. No criterion is manual-only.
 
@@ -445,16 +577,18 @@ The dropped criteria have no row. No criterion is manual-only.
   when it is on again. (AC-1 to AC-3, AC-51)
 - **ADDED** (Taking) — A version holds the passed JSON value, or the
   current value of a property or attribute read from the store, with an id
-  above every stored one, a timestamp, metadata and its bytes. (AC-4, AC-5,
-  AC-8, AC-9, AC-53)
+  above every stored one, a timestamp (the take's, or the one passed),
+  metadata, its bytes and the SHA-256 of its canonical JSON text. (AC-4,
+  AC-5, AC-8, AC-9, AC-53, AC-82, AC-83)
 - **ADDED** (Bounds) — Keys, metadata and content are bounded; content
   a write would store as a delete (any falsy value for an attribute, `None`
   and `""` for a property) and content the item's row cannot hold are
   refused. (AC-49, AC-50, AC-60, AC-68)
 - **ADDED** (Retention) — With `max_versions=N`, app-wide or passed to the
-  take, a take removes all versions past N except the one it wrote; the
-  take's own value wins; nothing else trims. (AC-6, AC-7, AC-52, AC-72,
-  AC-75)
+  take, a take removes the unpinned versions older than the newest N,
+  never the one it wrote; the take's own value wins; nothing else trims.
+  A version is pinned at the take or with `pin`, and unpinned with
+  `unpin`. (AC-6, AC-7, AC-52, AC-72, AC-75, AC-84, AC-85)
 - **ADDED** (Invisibility) — Versions appear in no listing, HTTP answer,
   peer answer, diff or reverse lookup, fire no hook, and cost a read of
   current values nothing. (AC-10 to AC-16, AC-43)
@@ -464,7 +598,8 @@ The dropped criteria have no row. No criterion is manual-only.
 - **ADDED** (Writing back) — There is no restore call. The content read
   from a version, written with the item's normal write, makes the current
   value what it was at the take; that write fires its own hooks and diff.
-  (AC-61, AC-76)
+  A take inside a property's put hook holds the value being replaced.
+  (AC-61, AC-76, AC-86)
 - **ADDED** (Removal) — Versions survive a normal delete; they go with
   `remove`, `remove_all`, `delete_with_versions`, `purge`, the bucket, the
   actor and an adoption clean. (AC-33, AC-35 to AC-39, AC-56, AC-64, AC-71)
@@ -476,14 +611,31 @@ The dropped criteria have no row. No criterion is manual-only.
 - **DECISION** — An attribute version holds data only; written back, it
   has a TTL only if the application passes one.
 - **DECISION** — A take and the write that follows it are two store
-  calls. Only a list element's write can be conditional; a property's or
-  attribute's write overwrites a value written in between.
+  calls. Each kind has a conditional write (`update_by_handle`,
+  `conditional_update_attr`, `replace_if_equal`); a plain write overwrites
+  a value written in between.
+- **DECISION** — Order is the order of the takes, not of their
+  timestamps.
+- **DECISION** — Versioning writes no store-layout marker: it adds rows
+  and re-lays none.
 - **DECISION** — A take racing an actor delete is not prevented: it can
   leave rows that `actingweb-versions purge` removes.
 - **DECISION** — A process on 4.0.x does not know `$ver`: versioning is
   turned on only when every process, operator commands included, runs 4.1.
 - **DECISION** — No automatic versioning and no wire surface; a later plan
   starts from the feature document's AC-41, AC-42 and Not In Scope.
+
+### `thoughts/specs/properties.md` (new spec, partial: conditional writes)
+
+- **ADDED** (Conditional writes) — `replace_if_equal`, `set_if_absent`
+  and `delete_if_equal` write only when the property holds the expected
+  stored string, or does not exist, and say whether they wrote; a write
+  that happened runs the put hook and registers the plain write's diff.
+  (AC-77 to AC-80, AC-87)
+- **ADDED** (Conditional writes) — A reverse-lookup indexed name, a
+  `list:` name, a value that would delete and a non-string `expected` are
+  refused. (AC-81)
+- **DECISION** — The views handed to peers have no conditional write.
 
 ### `thoughts/specs/property-lists.md`
 
@@ -544,16 +696,46 @@ actor.versions -> VersionStore   # also VersionStore(actor_id, config, *, proper
   .remove_list_elements(prefix) / .remove_attribute_list_elements(bucket, prefix) -> int
   .purge() -> int                                          # works with versioning off
 
-ItemVersions:    take(content=CURRENT, *, metadata=None, max_versions=None) -> VersionInfo
+ItemVersions:    take(content=CURRENT, *, metadata=None, max_versions=None,
+                      timestamp=None, pinned=False) -> VersionInfo
                  delete_with_versions() -> None
 ElementVersions: take(content, *, metadata=None, position=None, list_name=None,
-                      max_versions=None) -> VersionInfo
+                      max_versions=None, timestamp=None, pinned=False) -> VersionInfo
                  rename(new_key) -> int
 both:            all() -> list[VersionInfo]; get(ref: str | int) -> Version
                  __iter__ -> Iterator[Version]; remove(version_id) -> None; remove_all() -> int
+                 pin(version_id) -> None; unpin(version_id) -> None
 
-VersionInfo: id, timestamp, metadata, position, list_name, bytes;  Version: + content
+VersionInfo: id, timestamp, metadata, position, list_name, bytes, digest, pinned
+Version:     + content
+actingweb.versions.content_digest(value) -> str     # the digest a version of value reports
+
+# actor.properties (PropertyStore, and the core store without hook or diff);
+# versioning need not be on
+  .replace_if_equal(name, expected: str, value) -> bool
+  .set_if_absent(name, value) -> bool
+  .delete_if_equal(name, expected: str) -> bool
 ```
+
+`timestamp` is a timezone-aware `datetime`, stored as milliseconds and
+returned in UTC. `digest` is the SHA-256 over `json.dumps(content, sort_keys=True,
+separators=(",", ":"), ensure_ascii=False)` after the sanitising a write
+applies, as UTF-8; the head's own body check (`sha256`, by `value_digest`) stays a
+separate field. A string and a number are different contents: `1` and
+`1.0` have different digests.
+
+Conditional property writes: `expected` is the stored string, as
+`actor.properties[name]` returns it; `value` is encoded as a plain write
+encodes it. The order is guards, put hook (not for `delete_if_equal`),
+one conditional backend call, then on `True` the store object's cache and
+the diff, with `expected` as the previous value and no extra read. On
+`False` the cached value is dropped, so the next read is from the store.
+A fault raises `DbError`; a diff fault after the write raises
+`DbErrorAfterWrite`, as a plain write does. `False` covers "holds
+something else" and "does not exist" alike. The three names are methods
+on `PropertyStore`, so `actor.properties.replace_if_equal` no longer
+reads a property of that name; `actor.properties["replace_if_equal"]`
+does.
 
 Errors, in `actingweb/versions.py`, exported from `actingweb`, each carrying
 the item and reference: `VersioningError(Exception)`;
@@ -571,6 +753,7 @@ Rows in partition `{actor_id}$ver` (`<scope>` is `p/<name>`, `l/<key>`,
 ```text
 vn/<scope>                 marker: {"item":[full names],"newest":{"id","ts","meta"}}
 v/<scope>/h/<id>           head:   {"v":1,"item":[...],"ts","meta","pos","list","bytes","sha256",
+                                    "digest","pin",
                                     "content":<JSON value>}  or  "parts":<n> in place of content
 v/<scope>/c/<id>/<nnnn>    content body, 350,000 bytes each
 <id> = new_gen(), raised above the item's newest stored id
@@ -602,6 +785,13 @@ own calls). A property's default take holds the stored string (Decisions).
 `take(max_versions=N)`: N is an `int` of at least 1, not a `bool`; `None`
 means the app-wide value. A take cannot ask for "unlimited" when an
 app-wide limit is set.
+
+Pins: `pin` and `unpin` rewrite the head with `set_if_value_equals` and
+re-read on a lost compare; a head removed meanwhile is `VersionNotFound`.
+The marker does not carry the flag. A trim reads the item's head names,
+and for each one older than the newest N a point read of its head, as
+before; it now skips the pinned ones, so each pinned version older than
+the newest N costs every limited take one point read.
 
 ## Phase 1: Index, version store, removal and operator tooling
 
@@ -645,13 +835,34 @@ app-wide limit is set.
     that cannot have versions is skipped without a read.
   - The check that `{id}$ver` is not a live actor's own id runs once per
     `VersionStore`.
+  - A take stores `digest` and, when passed, the caller's `ts`; the id is
+    minted from the clock as before, so order is unchanged. `pinned=True`
+    sets `pin` in the head. The trim skips heads with `pin`.
+  - `pin`, `unpin`: a conditional rewrite of the head, as Interfaces says.
+  - `content_digest()`.
+- `actingweb/property.py` - the core `PropertyStore` gains
+  `replace_if_equal`, `set_if_absent` and `delete_if_equal`: the name
+  guards of `__setattr__` (`:293-325`), the indexed-name refusal (from the
+  config's indexed names, the test `_should_index_property` applies), one
+  call of `set_if_value_equals`, `create_if_not_exists` or
+  `delete_if_value_equals`, and the instance cache as Interfaces says.
+- `actingweb/db/utils.py`, `db/dynamodb/property.py`,
+  `db/postgresql/property.py` - the value encoding of `set`
+  (`db/dynamodb/property.py:233-243`) and `_serialize_property_value` of
+  both backends become one function, which the conditional writes call
+  too, so a conditional write stores the bytes a plain write stores.
+- `actingweb/interface/property_store.py` - the three methods on
+  `PropertyStore`: put hook as `__setitem__` (`:136-147`), the core call,
+  and on `True` `_register_diff` with `previous=expected`.
+  `AuthenticatedPropertyStore` gets none.
 - `actingweb/constants.py` - `LIBRARY_BUCKETS` and the `mcp_`, `spa_`
   prefixes; `oauth2_server/token_manager.py`, `client_registry.py` and
   `oauth_session.py` take their bucket names from it.
 - `actingweb/config.py`, `actingweb/interface/app.py` - `with_versioning`;
   `max_versions` below 1 is a `ValueError`; `_check_versioning_ready` as a
-  gate run only with versioning on (the PostgreSQL index);
-  `VersioningNotReady`.
+  gate run only with versioning on (the PostgreSQL index), after
+  `_check_store_layout_ready` (`interface/app.py:2119`);
+  `VersioningNotReady`. No store-layout marker is written.
 - `actingweb/interface/actor_interface.py` - the `versions` property, which
   passes `property_store=`.
 - `actingweb/actor.py` - `Actor.delete` purges once, directly before the
@@ -665,7 +876,7 @@ app-wide limit is set.
   rows go; `Buckets.delete()` purges every bucket's versions first, with
   the same fault order.
 - `actingweb/oauth2.py` - the adoption clean-in-place calls `purge` after
-  `purge_relationships` (`:3101`); a purge fault leaves the actor unvouched
+  `purge_relationships` (`:3099`); a purge fault leaves the actor unvouched
   for the next sign-in, as a failed relationship wipe does. The properties
   themselves stay, as today.
 - `actingweb/maintenance/versions.py` (new) and `pyproject.toml` -
@@ -677,7 +888,8 @@ app-wide limit is set.
 - `actingweb/maintenance/verify_orphans.py` - `classify_rows` strips `$ver`.
 - `actingweb/maintenance/property_lookup.py` - `properties_table_empty`
   ignores ids ending in `$ver` (both statements).
-- `actingweb/maintenance/check_ready.py` - the gate behind `--versioning`.
+- `actingweb/maintenance/check_ready.py` - the gate behind `--versioning`,
+  reported after the "store layout" gate.
 - `actingweb/__init__.py` - exports, with `tests/test_init_docstring.py`.
 - `thoughts/todo/bounded-list-read.md` - its index prerequisite is met.
 - `tests/_versions_helpers.py` (new) - `versions_config`,
@@ -734,6 +946,36 @@ app-wide limit is set.
 - `S::test_an_attribute_written_back_carries_no_ttl`;
   `S::test_a_write_back_onto_a_name_a_list_took_raises_list_name_taken`
   (the write's own refusal, pinned here because the guide relies on it).
+- Added 2026-11-30:
+  - `S::test_an_attribute_take_then_conditional_update_loses_no_value` -
+    take the data read, `conditional_update_attr(name, old_data=that)`; a
+    second writer in between makes it `False` and its data stays (the
+    attribute's own call, pinned because the guide relies on it);
+    `S::test_a_deleted_attribute_is_written_back_with_create_attr_if_absent`.
+  - `S::test_a_property_take_then_replace_if_equal_loses_no_value` and
+    `S::test_a_deleted_property_is_written_back_with_set_if_absent` - the
+    same for a property, on the real backends.
+  - `P::test_a_conditional_write_stores_the_bytes_a_plain_write_stores`
+    (a string, an object, a lone surrogate; both backends);
+    `P::test_replace_if_equal_of_a_missing_property_is_false`;
+    `P::test_a_losing_write_drops_the_cached_value`;
+    `P::test_a_fault_raises_db_error_and_writes_nothing`;
+    `P::test_a_diff_fault_after_a_winning_write_is_db_error_after_write`;
+    `P::test_delete_if_equal_runs_no_hook`;
+    `P::test_item_access_still_reads_a_property_named_like_a_method`.
+  - `tests/test_authenticated_views.py::test_the_property_view_has_no_conditional_write`
+    (each of the three names, for a peer and for the owner's view).
+  - `S::test_a_trim_reads_one_head_per_old_pinned_version` (DynamoDB call
+    counts); `S::test_remove_and_remove_all_remove_a_pinned_version`;
+    `S::test_pin_racing_a_remove_raises_version_not_found`;
+    `S::test_a_pin_survives_a_marker_repair`.
+  - `S::test_an_import_oldest_first_lists_in_timestamp_order` and
+    `S::test_a_later_take_with_an_earlier_timestamp_is_still_minus_one`.
+  - `S::test_the_digest_of_spanned_content_is_in_the_head`.
+  - `C::test_turning_versioning_on_writes_no_store_layout_marker`.
+  - `S::test_a_take_inside_a_delete_route_hook_holds_the_deleted_value`
+    (`H`: an HTTP `DELETE` whose hook takes a version; a Python `del` runs
+    no hook, pinned by `S::test_a_python_delete_runs_no_hook`).
 
 ### Failure Scenarios
 
@@ -758,6 +1000,27 @@ app-wide limit is set.
   its writer took one; stated in the guide.
 - `delete_with_versions` faults after the delete - the versions stay, as
   after a normal delete; a repeat removes them - tested.
+- A conditional write loses its compare after a take - the take is a
+  duplicate; the application removes it by the id the take returned, and
+  at the limit an older unpinned version is already gone - stated in the
+  guide (pin what must not be trimmed).
+- A conditional write whose answer was lost and was retried by the SDK -
+  `False` although this call wrote, as for the attribute calls
+  (`thoughts/todo/conditional-write-ambiguous-after-sdk-retry.md`); the
+  application re-reads before it treats `False` as a lost race - stated.
+- The put hook ran and the compare then failed - the hook saw a write
+  that did not happen; a hook with side effects of its own must tolerate
+  that, as it must for a write that faults - stated.
+- `pin` and a trim at once - the trim read the head before the pin
+  landed and removes it; `pin` then raises `VersionNotFound` or its
+  rewrite fails the compare and the re-read finds no head - tested.
+- Many pinned versions - each one older than the newest N is a point
+  read in every limited take of that item - pinned by the cost test,
+  stated in the guide.
+- A process on 4.0.x beside one that takes versions - it starts (no
+  marker), leaves versions behind at an actor delete and does not clear
+  them at a create; `actingweb-versions purge` from 4.1 removes them -
+  stated in the migration guide.
 
 ### Verification
 
@@ -776,7 +1039,8 @@ app-wide limit is set.
 ### Changes
 
 - `actingweb/versions.py` - the element scopes, `ElementVersions` (its
-  `take` carries `max_versions` as the item one does), `rename`, the key listings with a prefix, removal by prefix. No change to
+  `take` carries `max_versions`, `timestamp` and `pinned` as the item one
+  does; `pin`, `unpin` and `digest` likewise), `rename`, the key listings with a prefix, removal by prefix. No change to
   `list_core.py`, `property_list.py` or `attribute_list.py`.
   - `rename` first records the new key in the old key's marker, then
     copies each version to the new key, oldest first (bodies, head), writes
@@ -788,6 +1052,8 @@ app-wide limit is set.
     naming the pending key, and the listing shows it. Before the old marker
     goes, the old key's range is read again and anything a concurrent take
     left is copied too.
+  - `rename` copies a head as it is, so the id, timestamp, digest and pin
+    go with it.
   - Removal by prefix refuses an empty prefix.
   - A key is the application's string, stored as given; it is validated as
     an `append_once` key is.
@@ -806,6 +1072,10 @@ app-wide limit is set.
 - `E::test_a_take_that_slipped_past_the_record_is_carried_over_or_stays_listed`.
 - `E::test_rename_of_a_large_history_keeps_every_body`.
 - `E::test_element_calls_are_refused_for_replica_and_library_buckets`.
+- `E::test_rename_keeps_timestamp_digest_and_pin` (2026-11-30).
+- `E::test_an_element_take_then_update_by_handle_loses_no_value`, with a
+  handle from `items_with_handles(resolve=False)` resolved through
+  `item_at` before the take (2026-11-30).
 - `C::test_every_version_call_is_refused_when_off` - extended.
 
 ### Failure Scenarios
@@ -844,19 +1114,39 @@ built. `docs/` and the changelog name no consumer.
     after a take when the current value is to be kept; what that write
     fires; that the two calls are not one transaction, and that a property
     or attribute write is not conditional, so a writer in between is
-    overwritten; a put hook that transforms values runs again on stored
-    content; a property's default take is the stored string, to be decoded
+    overwritten; the conditional write of each kind
+    (`replace_if_equal` and `set_if_absent`, `conditional_update_attr` and
+    `create_attr_if_absent`, `update_by_handle`) and the loop built on it:
+    take what was read, write on that condition, on `False` remove the
+    version by its id, re-read and decide; a `False` can also be this
+    call's own write retried by the SDK; which writes run a hook, per
+    kind, and that a Python delete and the Python list calls run none;
+    taking a version inside a put or delete hook as the application's own
+    automatic versioning (a hook reaches the store with
+    `VersionStore(actor_id, config)`), and that the hook also runs for a
+    conditional write that then loses; a put hook that transforms values
+    runs again on stored content; a property's default take is the stored string, to be decoded
     first by an application that writes objects (what the hook and the
     subscribers get otherwise); an attribute comes back without its TTL;
   - the limit, its lazy lowering, the limit a take carries (pass it at
     every take of that kind) and the unlimited default's storage risk;
+  - pins: a checkpoint the limit never removes, pinning later, what each
+    old pin costs a limited take, and that nothing but `unpin`, `remove`
+    and the purges ever removes one;
+  - the digest: skipping a take of unchanged content
+    (`content_digest(value) == versions.all()[0].digest`), and that it is
+    of the content as a JSON value, so a property written as an object is
+    compared as the stored string unless both sides are decoded;
+  - importing existing history: `timestamp=`, oldest first, the original
+    author in the metadata; order is the order of the takes;
   - what one take costs: the store calls `S::test_take_cost_per_kind` pins,
     per kind, and one body row per 350,000 bytes of content over 4 KB;
   - a delete keeps history and `purge` erases; turned off means kept;
     rolling deploys;
   - list elements: choosing a key that is never reused and namespacing it;
-    editing with history (take the value the handle read, write with
-    `update_by_handle`, remove the version by its id when the write
+    editing with history (take the value the handle read, which for a
+    handle read with `resolve=False` means reading the item with `item_at`
+    first, write with `update_by_handle`, remove the version by its id when the write
     returns `False`, and what a duplicate costs at the limit); re-keying on
     a move, in an order that needs no record of a rename owed, and that a
     started rename is listed and finished by a repeat; passing what a
@@ -872,6 +1162,10 @@ built. `docs/` and the changelog name no consumer.
   `docs/reference/hooks-reference.rst`, `docs/reference/actor-deletion.rst`
   - the new names; a delete leaves history; versions go with the actor and
   the bucket; version calls fire no hook.
+- `docs/sdk/actor-interface.rst`, `docs/reference/interface-api.rst`,
+  `docs/sdk/developer-api.rst` - the three conditional property writes,
+  what `expected` is, what `False` means, the refusals, and that the peer
+  views have none.
 - `docs/quickstart/configuration.rst` - `with_versioning`.
 - `docs/reference/database-backends.rst` - the `$ver` partition, the
   index, the start-up refusal; a custom backend needs no new method;
@@ -885,14 +1179,20 @@ built. `docs/` and the changelog name no consumer.
 - `docs/migration/v4.1.rst` (new) with its `docs/migration/index.rst` row -
   nothing to do unless opting in; on PostgreSQL `alembic upgrade head`
   builds the index for every deployment that runs it, and it must be there
-  before versioning is turned on; turn it on only when every process runs 4.1;
+  before versioning is turned on; turn it on only when every process runs 4.1
+  (a 4.0.x process still starts: no store-layout marker is written, and it
+  leaves versions behind when it deletes an actor);
   a custom backend needs no new method; after a downgrade, 4.0.x leaves versions behind and
   reports them as orphans, and `actingweb-versions purge` from 4.1 removes
   them.
 - `CHANGELOG.rst` - `ADDED` under `Unreleased`, with a **Behavior change:**
   sentence for what applies without opting in: the actor and bucket deletes
   read the version partition, a create with a caller-supplied id clears
-  version rows left under it, and `ActorInterface` gains `versions`.
+  version rows left under it, `ActorInterface` gains `versions`, and
+  `actor.properties.replace_if_equal`, `.set_if_absent` and
+  `.delete_if_equal` are now methods (a property of one of those names is
+  read with `actor.properties["..."]`). The conditional writes get an
+  `ADDED` entry of their own: they do not need versioning.
 
 ### New Tests
 
@@ -1162,6 +1462,18 @@ the restore phase and went with it (Removed Phases). Row 20's falsy-content rule
 | 102 | Update review (fresh context) | `db/dynamodb/property.py:235-248` `json.dumps` runs before `if not value` — `0`, `False`, `[]`, `{}` are stored for a property; the plan refused them. | Folded: AC-68 and the decision narrowed for properties (a correction of row 20) |
 | 103 | Update review (codex, fresh context) | `interface/property_store.py:149-153` `__delitem__` registers a diff with no existence check; plan `delete_with_versions` named no attribute call. | Folded: delete only a current value; the attribute call and its cache rule named |
 | 104 | Update review (fresh context) | plan AC-52 "exactly the limit after it" against a take that carries its own limit; "`None` means the app-wide value" against "higher or lower". | Folded: AC-52 reworded; no per-take "unlimited" |
+
+Review of 2026-11-30, after `master` (4.0.0rc5) was merged into the branch:
+
+| # | From | Finding (`file:line` quoted) | Disposition |
+| --- | --- | --- | --- |
+| 105 | Review after merge | `attribute.py:495` `def conditional_update_attr(`; `:596` `def create_attr_if_absent(`; `:643` `def delete_attr_if_data_equals(self, name: str, expected: Any) -> bool:` against plan "a property's and an attribute's public write is not [conditional]" - the attribute half was wrong. | Folded: Restore decision, Spec Delta, guide, two pinned tests |
+| 106 | Review after merge | `interface/property_store.py:136` `def __setitem__` is the only property write and has no condition; `db/protocols.py:616-618` "No lookup-table maintenance is performed or needed" - a property is the one kind with no race-free edit or restore. | User decided: three conditional property writes; indexed names refused (AC-77 to AC-81, AC-87) |
+| 107 | Review after merge | `constants.py:111-119` "A later release that re-lays stored rows ... records the layout it moved the store to in this marker" (rc5) - a 4.0.x process does not know `$ver`, and the plan only advised. | User decided: no marker; versioning re-lays nothing; the migration guide states what a 4.0.x process leaves |
+| 108 | Review after merge | `interface/property_store.py:149-153` `__delitem__` runs no hook; `:592-605` `update_by_handle` registers a diff and runs none - plan "which runs that write's hooks" held for a property put only. | Folded: decision, guide per kind, AC-86 and the delete-route test |
+| 109 | Review after merge | CHANGELOG rc5 "``items_with_handles(resolve=False)`` skipped a spanned item's bodies, but the item's slot held only ``UNRESOLVED``" - the guide's "take the value the handle read" has no value for such a handle. | Folded: guide and `E::test_an_element_take_then_update_by_handle_loses_no_value` |
+| 110 | Review after merge | plan Interfaces `VersionInfo: id, timestamp, metadata, position, list_name, bytes` with a `sha256` in the head only - an application cannot tell unchanged content, give imported history its dates, or keep a checkpoint past the limit. | User decided: digest, caller timestamp, pins (AC-82 to AC-85) |
+| 111 | Review after merge | memory rule of 2026-11-29 "a valid request from Emm while it adopts 4.0.0 is planned into 4.0.0" against the three todos filed 2026-11-27. | User decided: 4.1.0 stands, the todos stay |
 
 **Unverified notes** (concerns that could not cite a line):
 - PostgreSQL may use the primary key for `starts_with` only under C collation; no `EXPLAIN` was run.

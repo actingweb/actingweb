@@ -67,25 +67,27 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   on Flask that way. `/mcp` was the one route that skipped it. With the
   bridge the same hook behaves the same on every route, and no new error
   or log text is added.
-- **Inside the bridge a write waits for its callbacks, and the hook's own
-  `RuntimeError` gets through** (owner, 2026-11-30, on the outside
-  voice's findings). A write inside a bridged `async def` hook finds a
-  running loop, so `deliver` schedules its subscription callbacks as
-  tasks on the hook's temporary loop (`actingweb/callback_sender.py:290-298`),
-  and `asyncio.run` cancels them when the hook returns, with no log line.
-  The bridge now marks its hook's context, and `deliver` treats the mark
-  as it treats `with_sync_callbacks`: it takes its waiting branch. That
-  is the path a synchronous hook's write takes on Flask today, with the
-  delivery budget, own-host serialisation and the blocking sender; no
-  task is scheduled, so there is nothing to collect afterwards. The
-  hook's loop is blocked while a send is out, as it is under
-  `with_sync_callbacks`. This also changes `/actions`, `/methods` and
-  every other bridged hook on Flask, where the loss exists today. Tasks
-  the hook created itself are still cancelled. The bridge's
-  `except RuntimeError` is narrowed to the running-loop probe: today it
-  also catches a `RuntimeError` the hook raised on the worker-thread
-  branch and replaces it with "asyncio.run() cannot be called from a
-  running event loop".
+- **The bridge lets the hook's own errors through; what it loses is
+  documented, not fixed here** (owner, 2026-11-30, after the review of
+  this phase before implementation). The bridge's `except RuntimeError`
+  is narrowed to the running-loop probe: today it also catches a
+  `RuntimeError` the hook raised on the worker-thread branch and replaces
+  it with "asyncio.run() cannot be called from a running event loop". A
+  cancellation of the hook inside its own loop leaves the bridge as an
+  ordinary exception, so every caller's `except Exception` answers it. A
+  fix that made a write inside the bridge wait for its callbacks was
+  planned and withdrawn: on the worker-thread branch it would freeze the
+  caller's loop while a same-host subscriber needs that loop to answer,
+  it covered one of three places where the library starts tasks on the
+  hook's loop, and the request's delivery budget does not cross the
+  bridge. So an `async def` hook run from synchronous code still loses
+  the tasks the library starts for it on that loop (the subscription
+  callbacks of its writes without `with_sync_callbacks`, the
+  application's async subscription data hooks during a sync, the peer
+  notification of `store_permissions_async`), on `/mcp` as on `/actions`
+  today. The hooks reference and the changelog say so;
+  `thoughts/todo/async-hooks-in-sync-context-lose-loop-tasks.md` holds
+  the design notes.
 - **4.0.0rc6, then the final** (owner, 2026-11-30, replacing "straight
   to the final"). The release PR for rc6 carries this plan; the consumer
   runs it before the final is tagged.
@@ -128,8 +130,10 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   (`actingweb/handlers/async_mcp.py:226-227`), nor does the bridge; it
   stays as it is on both.
 - A warning at `tools/list` for async hooks on Flask - they now run.
-- Keeping tasks an async hook created itself alive after it returns on
-  Flask - there is no loop left to run them; the hooks reference says so.
+- Keeping alive the tasks started on an async hook's temporary loop,
+  the library's own included (callbacks of its writes, subscription data
+  hooks, a permission change's peer notification) - withdrawn after the
+  pre-implementation review; documented and filed (see the decision).
 - Flask under gevent or eventlet - `asyncio.run` on a green thread was
   not checked; the bridge is used there today on `/actions`.
 - Refusing an empty, missing or `null` `redirect_uris`, a scheme rule,
@@ -164,9 +168,6 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   the bridge; reused, with two corrections (Phase 2). It keeps the
   caller's context variables, so the MCP runtime context reaches the
   hook.
-- `actingweb/callback_sender.py:278-326` `deliver` - its waiting branch
-  (`wait=True`: the budget, own-host serialisation, `send_sync`) is what
-  a bridged hook's write is sent through; nothing new is built to send.
 - `docs/reference/hooks-reference.rst:1028, 1134-1137` - already says
   async hooks run on Flask through `asyncio.run()`; true for MCP after
   Phase 2, which adds the limits.
@@ -258,22 +259,24 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   byte for byte the one rc5 stores for the same item and generation.
 - **AC-26** (added in plan: the sign-in code) — When consuming an email
   sign-in code faults, no log line carries the challenge id in full.
-- **AC-32** (added in plan: the bridge delivers) — When an `async def`
-  hook run through the bridge writes a property a subscriber follows, the
-  subscriber's callback has been sent when the write returns inside the
-  hook, with or without `with_sync_callbacks`, and within the delivery
-  budget when one is set.
-- **AC-33** (added in plan: the bridge delivers, the hook raises) — The
-  same when the hook raises after the write: the callback was sent and
-  the hook's exception is what the caller gets.
-- **AC-36** (added in plan: edge, outside the bridge) — When a write
-  happens on a running loop outside the bridge (the FastAPI handlers)
-  without `with_sync_callbacks`, its callbacks are scheduled as tasks as
-  before.
+- ~~**AC-32**~~ — dropped: the callback wait inside the bridge was
+  withdrawn after the pre-implementation review (owner, 2026-11-30); see
+  AC-38.
+- ~~**AC-33**~~ — dropped: as AC-32.
+- ~~**AC-36**~~ — dropped: as AC-32; `deliver` is not changed.
 - **AC-34** (added in plan: the hook's own error) — When a bridged
   `async def` hook raises `RuntimeError`, the caller gets that exception
   with its text, with a loop running in the caller or not, and no
   "never awaited" warning is raised.
+- **AC-37** (added in plan: the hook is cancelled) — When a bridged
+  `async def` hook is cancelled inside its own loop, the caller gets an
+  ordinary exception naming the hook, on both branches; through the
+  synchronous MCP handler that is the tool-failure result.
+- **AC-38** (added in plan: the stated limit) — The hooks reference and
+  the changelog say that an `async def` hook run from synchronous code
+  loses the tasks started on its loop when it returns, name the
+  subscription callbacks of its writes, and name `with_sync_callbacks()`
+  as what makes those wait.
 - **AC-27** (added in plan: the poll's line) — When a poll fetches diffs
   and every one was already applied, the line that announces the baseline
   fetch is INFO and says all were already applied, and the baseline is
@@ -321,10 +324,9 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
 | AC-24 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` (plain `def`; the context is set by the handler's own `_set_mcp_runtime_context`, not seeded by the test) | Not run |
 | AC-25 | 1 | `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (`new_gen` pinned, literal bytes) | Not run |
 | AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` | Not run |
-| AC-32 | 2 | `tests/test_hook_bridge_delivers_callbacks.py::test_a_write_in_a_bridged_hook_waits_for_its_callback` (parametrised: no loop running, a loop running; with and without `with_sync_callbacks`; the real sender against a local HTTP receiver, two bridge calls in a row), `::test_the_delivery_budget_bounds_the_wait`, and `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_that_writes_notifies_its_subscriber` | Not run |
-| AC-36 | 2 | `tests/test_hook_bridge_delivers_callbacks.py::test_a_write_on_a_loop_outside_the_bridge_still_schedules` | Not run |
-| AC-33 | 2 | `tests/test_hook_bridge_delivers_callbacks.py::test_callbacks_are_sent_when_the_hook_raises` | Not run |
-| AC-34 | 2 | `tests/test_hook_bridge_delivers_callbacks.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited") | Not run |
+| AC-34 | 2 | `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited"), and `::test_a_public_caller_handles_it_once` (through `execute_action_hooks`: handled once, the hook not run again) | Not run |
+| AC-37 | 2 | `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` (parametrised: no loop running, a loop running), and `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` | Not run |
+| AC-38 | 2 | manual: read the hooks reference's Flask lines and the changelog entry; the docs build passes (text, no behaviour) | Not run |
 | AC-27 | 1 | `tests/test_sync_processed_none_log_line.py::test_all_duplicates_is_info` (parametrised: sync, async; asserts the baseline fetch was made) | Not run |
 | AC-28 | 1 | `tests/test_sync_processed_none_log_line.py::test_queued_or_refused_is_a_warning_with_counts` (parametrised: sync, async; one case each for queued, refused and resync-triggered) | Not run |
 | AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause` | Not run |
@@ -373,11 +375,14 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   per call) and answers as for a synchronous hook; the asynchronous
   handler awaits it. (AC-19 to AC-24)
 - **ADDED** (Hooks) — When an `async def` hook runs through the
-  synchronous bridge, each write in it waits for its subscription
-  callbacks as under `with_sync_callbacks` (the delivery budget applies);
-  tasks the hook created itself are cancelled when it returns. A
-  `RuntimeError` the hook raises reaches the caller as raised. (AC-32 to
-  AC-34, AC-36)
+  synchronous bridge, a `RuntimeError` it raises reaches the caller as
+  raised, and its cancellation reaches the caller as an ordinary
+  exception. (AC-34, AC-37)
+- **ADDED** (Not supported) — An `async def` hook run from synchronous
+  code keeps no task past its return: the subscription callbacks of its
+  writes (unless `with_sync_callbacks`), async subscription data hooks
+  started during a sync, and the peer notification of
+  `store_permissions_async` are cancelled with its loop. (AC-38)
 - **DECISION** — An `async def` hook behaves the same on `/mcp`,
   `/actions` and `/methods` under either integration. A hook that is not
   `async def` and returns an awaitable is awaited by neither handler.
@@ -619,8 +624,10 @@ WARNING, PostgreSQL ERROR); the tests assert the text, not the level.
 ## Phase 2: async hooks through the synchronous bridge
 
 Its own phase and commit (owner, 2026-11-30): it changes what an
-`async def` hook does on every Flask route, not only `/mcp`.
-
+`async def` hook does through `/mcp` on Flask, and what every caller of
+the bridge sees when such a hook raises `RuntimeError` or is cancelled.
+Reviewed before implementation (owner's request); the review cut it to
+what is below.
 
 ### Changes
 
@@ -632,18 +639,16 @@ Its own phase and commit (owner, 2026-11-30): it changes what an
   asynchronous handler has its own methods and is not touched
   (`fastapi_integration.py:2572`).
 - `actingweb/interface/hooks.py` (`:743-791`) - the bridge: the
-  `except RuntimeError` covers only `asyncio.get_running_loop()`; on both
-  branches the hook runs with a context variable set that says "inside
-  the synchronous bridge" (the worker-thread branch already copies the
-  context).
-- `actingweb/callback_sender.py` - `deliver` (`:278-298`) takes its
-  waiting branch when that variable is set, as for `wait=True`. The
-  variable lives in this module; its callers in `actor.py` are not
-  touched.
+  `except RuntimeError` covers only `asyncio.get_running_loop()`; an
+  `asyncio.CancelledError` out of the hook's own loop (`asyncio.run`, on
+  either branch) is raised as a `RuntimeError` naming the hook, chained
+  to it. A cancellation of the caller's own task is not touched.
 - `docs/reference/hooks-reference.rst` (`:1028`, `:1134-1137`) - the
-  Flask lines gain the limits: a loop of its own per call; callbacks of
-  the hook's writes are sent before it answers; tasks the hook starts
-  itself do not outlive it.
+  Flask lines gain the limits: a loop of its own per call, not
+  concurrent; no task outlives the hook, the library's included (the
+  callbacks of its writes unless `with_sync_callbacks()`, async
+  subscription data hooks during a sync, a permission change's peer
+  notification).
 - `docs/guides/mcp-applications.rst` (`:597`) - the sentence that an
   `async def` resource hook on Flask answers its coroutine's `repr` is
   replaced: on Flask it runs to completion, as on `/actions`.
@@ -654,16 +659,22 @@ Its own phase and commit (owner, 2026-11-30): it changes what an
   the comment that the sync handler cannot await goes; the
   `failing_async` tool is sent through both handlers, log assertion
   included.
-- `CHANGELOG.rst` (`Unreleased`, `FIXED`) - two entries. MCP: a tool,
-  prompt or resource written `async def` answered a coroutine's `repr`
-  through MCP on Flask and never ran; **Behavior change:** it now runs,
-  in a loop of its own for the call. The bridge: an `async def` hook on
-  Flask (any route) lost the subscription callbacks of its writes without
-  a log line, and a `RuntimeError` it raised could be replaced by another;
-  **Behavior change:** the request now waits for those sends, as a
-  synchronous hook's does.
+- `CHANGELOG.rst` (`Unreleased`, `FIXED`) - a tool, prompt or resource
+  written `async def` answered a coroutine's `repr` through MCP on Flask
+  and never ran; **Behavior change:** it now runs, in a loop of its own
+  for the call, and like every `async def` hook run from synchronous code
+  it loses the callbacks of its writes unless `with_sync_callbacks()` is
+  set. A second sentence for the bridge: a `RuntimeError` such a hook
+  raised could be replaced by another, and a cancellation escaped the
+  handlers' error handling.
+- `thoughts/todo/async-hooks-in-sync-context-lose-loop-tasks.md` and its
+  `INDEX.md` row - written with this plan (not by the phase): the three
+  task sites, why the wait was withdrawn, and the shape the review
+  probed (the bridge records its loop; `deliver` and the two other sites
+  test for it; a hand-off to the caller's loop when there is one; the
+  budget carried across).
 - `thoughts/todo/sync-mcp-handler-does-not-await-async-tool-hooks.md` and
-  its `INDEX.md` row - deleted when the plan lands.
+  its `INDEX.md` row - deleted when the phase lands.
 
 ### New Tests (written first: `/implement_plan` sees them fail before coding)
 
@@ -682,30 +693,22 @@ gets, and that the hook's body ran (a flag set after an `await`).
 - `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_resource_runs_and_answers_like_a_sync_one` — AC-22
 - `tests/test_mcp_sync_handler_async_hooks.py::test_a_raising_async_tool_answers_and_logs_like_a_sync_one` — AC-23
 - `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` — AC-24
-- `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_that_writes_notifies_its_subscriber` — AC-32
-- `tests/test_hook_bridge_delivers_callbacks.py::test_a_write_in_a_bridged_hook_waits_for_its_callback` — AC-32: the real sender posts to a receiver on a local port; the receiver has the callback when the write returns; the bridge is called twice, so a second throwaway loop is exercised
-- `tests/test_hook_bridge_delivers_callbacks.py::test_the_delivery_budget_bounds_the_wait` — AC-32: a receiver that does not answer, a budget of a fraction of a second
-- `tests/test_hook_bridge_delivers_callbacks.py::test_callbacks_are_sent_when_the_hook_raises` — AC-33
-- `tests/test_hook_bridge_delivers_callbacks.py::test_a_write_on_a_loop_outside_the_bridge_still_schedules` — AC-36
-- `tests/test_hook_bridge_delivers_callbacks.py::test_a_hooks_runtime_error_is_its_own` — AC-34
+- `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` — AC-37
+- `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` — AC-34
+- `tests/test_hook_bridge_errors.py::test_a_public_caller_handles_it_once` — AC-34
+- `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` — AC-37
 
 ### Failure Scenarios
 
-- An `async def` tool writes a subscribed property on Flask - its
-  callbacks were cancelled with the loop, silently. Covered by AC-32,
-  AC-33.
+- An `async def` tool writes a subscribed property on Flask without
+  `with_sync_callbacks()` - its callbacks are cancelled with the loop,
+  silently; the subscriber catches up at its next callback or poll. Not
+  fixed: stated in the reference and the changelog (AC-38), and filed.
 - The hook raises `RuntimeError` with a loop running in the caller - it
   was replaced by "asyncio.run() cannot be called from a running event
   loop" and the coroutine was never awaited. Covered by AC-34.
-- A subscriber does not answer - the write waits as a synchronous hook's
-  does: the send's timeout and the delivery budget bound it (AC-32's
-  budget test). Not new for a synchronous hook; new for an async one, and
-  in the changelog.
-- The mark leaks to a write outside the bridge (a FastAPI handler would
-  then block its loop on every send) - the variable is set only around
-  the hook and reset after it. Covered by AC-36.
-- The hook's own concurrent tasks stall while a send is out - as under
-  `with_sync_callbacks`; in the hooks reference.
+- The hook is cancelled in its own loop - a `BaseException` passed every
+  `except Exception` between the bridge and the server. Covered by AC-37.
 - The async hook uses a client or lock bound to another event loop - it
   raises inside the call. Handled: the tool-failure result and its ERROR
   line (AC-23); the hooks reference says a hook gets a loop of its own
@@ -758,7 +761,7 @@ gets, and that the hook's body ran (a flag set after an `await`).
 | 22 | Tests | `actingweb/interface/oauth_client_manager.py:71-77` "registration_data = {" ... "**kwargs," - the SDK path gets a `ValueError`; a tuple would be refused | Folded: a tuple is accepted; AC-13 covers `create_client` |
 | 23 | Scalability | none: masking runs on fault branches only; `validate_redirect_uri` keeps its one load; the hook check is once per request | No change |
 | 24 | Architecture, Tests, Security, Usability | findings on the refusal design (helper must return not raise; resource refusal must not echo the URI; a listing-time warning; `pytest.warns` cannot assert absence; "closes it" needs a guard) | Moot: the refusal was replaced by the bridge (finding 1) |
-| 25 | Outside voice | `actingweb/callback_sender.py:279-281` "Otherwise, on a running loop, schedule the sends as kept tasks and return False"; `actingweb/interface/hooks.py:789` "return asyncio.run(hook(*args, **kwargs))" - a bridged async hook's callbacks are cancelled with its loop, silently | User decided: fixed in the bridge (AC-32, AC-33, AC-36). The fix's shape (the write waits, through `deliver`'s existing branch) was chosen after the reviewers had finished: `callback_sender.py:206-209` "No delivery budget: the write has answered already" ruled out awaiting the scheduled tasks. No reviewer has seen it |
+| 25 | Outside voice | `actingweb/callback_sender.py:279-281` "Otherwise, on a running loop, schedule the sends as kept tasks and return False"; `actingweb/interface/hooks.py:789` "return asyncio.run(hook(*args, **kwargs))" - a bridged async hook's callbacks are cancelled with its loop, silently | User first decided: fixed in the bridge. Withdrawn after the pre-implementation review (rows 38 to 40): documented and filed (AC-38) |
 | 26 | Outside voice | `actingweb/interface/hooks.py:787` "except RuntimeError:" encloses `:786` "return future.result()" - a hook's own `RuntimeError` is replaced on the worker-thread branch | Folded: the `except` narrowed (AC-34) |
 | 27 | Outside voice (codex) | `tests/test_mcp_tool_failure_results.py:109` "async def _call(" - the planned tests would run the worker-thread branch, not Flask's | Folded: plain `def` tests for AC-20 to AC-24 |
 | 28 | Outside voice (codex) | `tests/test_mcp_tool_failure_results.py:245` "await _call(_app(...), sync=False)" - the one-ERROR-line assertion has no sync leg; `:121` "RuntimeContext(actor).set_mcp_context(" - the context is seeded by hand | Folded: AC-23 and AC-24's tests |
@@ -771,8 +774,15 @@ gets, and that the hook's body ran (a flag set after an `await`).
 | 35 | Outside voice | `docs/reference/hooks-reference.rst:1135-1136` "Async hooks are executed via ``asyncio.run()``" / "Compatible with async libraries but not truly concurrent" - the limits Phase 2 points readers at are not written | Folded: the reference added to Phase 2 |
 | 36 | Outside voice (codex) | `actingweb/property_list_span.py:519` "return f\"{int(time.time() * 1000):013d}-{secrets.token_hex(8)}\"" - the capture is not reproducible as described | Folded: the script and its pinned values recorded above the literals |
 | 37 | Outside voice | verdict: Parts C and D change runtime behaviour in a final with no release candidate | User decided: 4.0.0rc6 first |
+| 38 | Pre-implementation review (codex and fresh-context, probes on 3.11 and 3.14) | `actingweb/interface/hooks.py:786` "return future.result()" with `actingweb/callback_sender.py:290` "if running is not None and not wait:" - on the worker-thread branch a waiting write blocks while the caller's loop sits in `future.result()`; a same-host subscriber on that loop cannot answer | User decided: the wait is withdrawn; Phase 2 keeps `/mcp` through the bridge and the error handling |
+| 39 | Pre-implementation review | `actingweb/handlers/callbacks.py:136` "task = loop.create_task(hook(*args))" and `actingweb/trust_permissions.py:411` "task = asyncio.create_task(_notify_with_error_handling())" - two more library tasks cancelled with the hook's loop, which the mark did not cover | As 38: in the todo |
+| 40 | Pre-implementation review (codex) | `actingweb/callback_sender.py:149` "request_context.set_delivery_deadline(end)" - set in the hook Task's context copy, so the request's budget does not cross the bridge | As 38: in the todo |
+| 41 | Pre-implementation review | `actingweb/handlers/mcp.py:1876` "except Exception" - a `CancelledError` out of the hook's loop is a `BaseException` and passes it | Folded: AC-37, converted once in the bridge |
+| 42 | Pre-implementation review (codex) | `actingweb/email_sign_in.py:365` "hooks._execute_hook_in_sync_context(" - the narrowed `except` changes what every caller sees; AC-34 exercised the bridge only | Folded: a public-caller test under AC-34 |
 
 **Unverified notes** (concerns that could not cite a line):
+- What Flask's development server or a gunicorn sync worker does with a
+  `BaseException` leaving the application was not traced.
 - Whether rc2 or rc3 wrote a stored shape that neither the rc4 nor the
   rc5 literals cover was not checked beyond the 2026-11-29 note's diff of
   the two span modules (empty from rc1 to rc4).

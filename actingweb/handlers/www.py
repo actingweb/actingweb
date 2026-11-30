@@ -1578,6 +1578,11 @@ class WwwHandler(base_handler.BaseHandler):
                                     lambda: self._target_value(list_prop, target),
                                     self._target_position or 0,
                                 )
+                            except ListItemSpanError:
+                                # A broken span is corruption, not a
+                                # change (it subclasses IndexError): the
+                                # handler below logs and reports it.
+                                raise
                             except IndexError:
                                 # A spanned item addressed by rank that
                                 # another writer removed before its body
@@ -1872,27 +1877,54 @@ class WwwHandler(base_handler.BaseHandler):
                             list_prop
                         )  # This will trigger metadata creation if it doesn't exist
 
-                        # The post hook first: a refused list leaves nothing behind (4.0)
-                        if self.hooks:
-                            actor_interface = self._get_actor_interface(myself)
-                            if actor_interface:
-                                hook_result = self.hooks.execute_property_hooks(
-                                    property_name,
-                                    "post",
-                                    actor_interface,
-                                    [],
-                                    [property_name],
-                                )
-                                if hook_result is None:
-                                    self.response.set_status(
-                                        403,
-                                        "List property creation not allowed by hooks",
-                                    )
-                                    return
-
-                        # Set description and explanation if provided
                         description = self.request.get("description") or ""
                         explanation = self.request.get("explanation") or ""
+                        actor_interface = (
+                            self._get_actor_interface(myself) if self.hooks else None
+                        )
+                        # The metadata hook for the new list's description
+                        # and explanation (re-verification: this form wrote
+                        # them unhooked), before the post hook, so a refusal
+                        # never tells the post hook of a list not created.
+                        if actor_interface and (description or explanation):
+                            answer = hooked_metadata(
+                                self.hooks,
+                                actor_interface,
+                                property_name,
+                                {
+                                    k: v
+                                    for k, v in (
+                                        ("description", description),
+                                        ("explanation", explanation),
+                                    )
+                                    if v
+                                },
+                            )
+                            if answer is None:
+                                self._list_action_error(
+                                    400,
+                                    "The application refused the change; "
+                                    "nothing was saved",
+                                )
+                                return
+                            description = answer.get("description", "")
+                            explanation = answer.get("explanation", "")
+
+                        # The post hook: a refused list leaves nothing behind (4.0)
+                        if actor_interface and self.hooks:
+                            hook_result = self.hooks.execute_property_hooks(
+                                property_name,
+                                "post",
+                                actor_interface,
+                                [],
+                                [property_name],
+                            )
+                            if hook_result is None:
+                                self.response.set_status(
+                                    403,
+                                    "List property creation not allowed by hooks",
+                                )
+                                return
 
                         if description:
                             list_prop.set_description(description)

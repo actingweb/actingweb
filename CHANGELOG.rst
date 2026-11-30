@@ -58,12 +58,17 @@ SECURITY
   update can get 400 or 403 where they got 201 or 204; a client that needs
   to know what the hook stored reads it back. **Behavior change:** ``GET
   /properties/<list>/items`` serves the whole-list ``get`` hook's answer
-  (a hook that transforms items in place keeps their storage indices;
-  otherwise each item keeps the storage index of an item it was given that
-  it equals, so a filter, a sort or a substitution keeps the right index,
-  and an item the hook made up is listed with ``"index": null``; an index a
-  client sends back always names the item it was shown) and answers 404 for ``None`` or anything but a list.
-  **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
+  (for a hook that keeps the items' order, dropping or changing items, an
+  index a client sends back names the item it was shown: the same number of
+  items keeps their storage indices; a different number keeps the storage
+  index of each item equal to one it was given, matched in order, and lists
+  an item the hook made up with ``"index": null``. A hook that reorders
+  items, or hides one and adds another, gets indices by position, which can
+  name other items: sort or substitute in the client instead) and answers 404 for ``None`` or anything but a list.
+  **Behavior change:** a bulk ``POST /properties`` whose ``items`` delete
+  one index twice answers 400 with nothing written (on a v2 list it
+  removed one row; on a v1 list it also removed the next item, which the
+  ``delete`` hook was never asked about). **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
   that already exists writes only the metadata the hook returned; a bare
   ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
   the metadata as it is. **Behavior change:** on

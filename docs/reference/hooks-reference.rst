@@ -34,9 +34,10 @@ Signature: ``func(actor, operation: str, value: Any, path: List[str]) -> Optiona
   /properties/<name>``, pass ``path=[]``, so this is how a ``"*"`` hook
   tells which property it guards. Only a hook that declares it is given
   it: ``**kwargs`` is not enough, a hook with the four-argument signature
-  is called as before, and a decorator's wrapper is judged by its own
-  signature (one written as ``(actor, operation, value, path)`` is not given
-  the name, whatever the function it wraps declares).
+  is called as before. A ``functools.wraps`` wrapper that passes
+  everything on (``*args, **kwargs``) is judged by the function it wraps;
+  one that lists its own parameters, such as ``(actor, operation, value,
+  path)``, by its own, and is not given the name.
 - In a bulk ``POST /properties`` every name is authorised before any hook
   runs; a hook that rejects a later name does not undo earlier ones.
 - An exception in a ``put`` or ``post`` hook refuses the write, as ``None``
@@ -95,12 +96,15 @@ The value a ``put`` hook returns is what is stored and announced; for
 metadata, the ``description`` and ``explanation`` of the returned dict are
 stored as text, a field left out is not changed, and anything but a dict
 refuses. On ``GET /properties/<list>/items`` the hook's answer is what is
-served (``None`` or anything but a list is a 404). A hook that transforms
-items in place (the same number, each item the one at its own position or
-equal to none it was given) keeps their storage indices; otherwise each
-item keeps the storage index of an item the hook was given that it equals,
-so a filter, a sort or a substitution keeps the right index, and an item
-the hook made up is listed with ``"index": null``.
+served (``None`` or anything but a list is a 404). Keep the items' order:
+a hook may drop items and change them, and then an index a client sends
+back names the item it was shown (the same number of items keeps their
+storage indices; a different number keeps the storage index of each item
+equal to one the hook was given, matched in order, and an item the hook
+made up is listed with ``"index": null``). Which item a changed value came
+from cannot be told from the answer, so a hook that reorders items, or
+hides one and adds another, gets indices by position, which can name other
+items: sort or substitute in the client.
 
 The web UI decides whether a list is read-only by asking the ``put`` hook
 with ``{}`` and ``[name]`` (the probe) before it writes; ``None`` there

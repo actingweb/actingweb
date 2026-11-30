@@ -320,16 +320,27 @@ Hooks on the list routes:
   changes a v2 list after a bulk `items` update read its snapshot, the
   `post` hook is given the projection of that snapshot, not of the changed
   list.
-- **AC-58** (added in iteration 6: verification V4) — When the whole-list
+- ~~**AC-58** (added in iteration 6: verification V4) — When the whole-list
   `get` hook answers the same number of items but sorted, or with one
   hidden and another made up, `GET /items` lists each item with the storage
   index of the item it shows (`null` for a made-up one); an in-place
-  transform keeps every index.
-- **AC-59** (added in iteration 7: verification V5) — When a `_type: list`
-  POST (JSON or form) that creates a list carries a description or
-  explanation, the metadata hook is asked with `[name, "metadata"]`; its
-  refusal answers 400 and creates nothing, and its answer is what is
-  stored.
+  transform keeps every index.~~ — dropped in iteration 17: which item a
+  changed value came from cannot be told from the hook's answer (`[1,2,3]`
+  → `[2,3,4]` is a transform or a reorder), and equality matching
+  mislabelled in-place transforms; replaced by AC-60, a documented contract.
+- **AC-59** (added in iteration 7: verification V5; extended in iteration
+  20) — When a `_type: list` POST (JSON or form), or the web UI's
+  create-list form, that creates a list carries a description or
+  explanation, the metadata hook is asked with `[name, "metadata"]` before
+  the `post` hook; its refusal answers 400, creates nothing and asks no
+  `post` hook, and its answer is what is stored.
+- **AC-60** (added in iteration 17: replaces AC-58) — When the whole-list
+  `get` hook keeps the items' order (drops or changes items), `GET /items`
+  lists each item with its own storage index (by position for the same
+  count, including a changed item equal to another original; in order by
+  equality for a different count; `null` for a made-up one). The docs say a
+  hook that reorders, or hides one item and adds another, gets indices by
+  position.
 - **AC-33** (added in plan: evaluation 2) — When a `_type: list` POST
   (JSON or form) carries a description or explanation for a list that
   exists, the hook of AC-8 runs, and its refusal leaves the metadata
@@ -531,8 +542,9 @@ Head fields:
 | AC-55 | iteration 3 | `tests/test_bulk_list_update_handles.py::TestABatchMayNotDeleteAnIndexTwice::test_a_twice_deleted_index_is_400_with_nothing_written` (v1, v2: stored items, no hook, no diff), `::test_duplicate_delete_of_the_same_pre_existing_index_is_refused` | Passing (red before the change) |
 | AC-56 | iteration 4 | `tests/test_bulk_list_update_handles.py::TestAnUnchangedUpdateWinsOverItsDelete::test_the_item_stays`, `::test_the_post_hook_sees_the_list_the_batch_leaves[unchanged-update-and-delete-v2]` | Passing (red before the change) |
 | AC-57 | iteration 5 | `tests/test_bulk_list_update_handles.py::TestThePostHookSeesTheWriteSnapshot::test_a_concurrent_append_is_not_in_the_projection` | Passing (red before the change) |
-| AC-58 | iteration 6 | `tests/integration/test_property_item_paths.py::test_a_same_count_get_hook_keeps_each_items_index` (sorted, hidden-and-made-up, in-place; Flask and FastAPI) | Passing (red before the change) |
-| AC-59 | iteration 7 | `tests/integration/test_property_item_paths.py::test_a_new_lists_metadata_runs_the_metadata_hook` (JSON, form; Flask and FastAPI), `::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (form leg now asserts 400 and the hook call) | Passing (red before the change) |
+| ~~AC-58~~ | iteration 6 | dropped (iteration 17) | — |
+| AC-60 | iteration 17 | `tests/integration/test_property_item_paths.py::test_an_order_keeping_get_hook_keeps_each_items_index` (in-place, in-place-equal-to-another, hidden; Flask and FastAPI), `::test_a_get_hook_that_hides_an_item_keeps_storage_indices` | Passing (pins the restored rule) |
+| AC-59 | iteration 7, 20 | `tests/integration/test_property_item_paths.py::test_a_new_lists_metadata_runs_the_metadata_hook` (JSON, form; Flask and FastAPI; no `post` hook on refusal), `tests/test_list_diff_publishers.py::test_the_www_create_list_form_asks_the_metadata_hook`, `::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (form leg now asserts 400 and the hook call) | Passing (red before the change) |
 | AC-53 | iteration 1 | `tests/test_bulk_list_update_handles.py::TestBulkPostHookRunsBeforeTheWrite::test_a_post_hook_refusal_writes_nothing` (v1, v2: stored items, no diff), `::test_the_post_hook_sees_the_list_the_batch_leaves` (4 batches × v1, v2), `tests/test_list_diff_publishers.py::TestBulk::test_a_hook_rejected_batch_writes_and_announces_nothing`, `tests/test_grant_edges.py::test_a_bulk_items_update_a_hook_refuses_is_403_before_the_write` | Passing (red before the change) |
 | AC-33 | 2 | `tpip::test_list_type_post_to_an_existing_list_runs_the_metadata_hook` (JSON and form) | Passing (red before the change) |
 | AC-34 | 2 | `tpip::test_items_get_runs_the_get_hook` | Passing (red before the change) |
@@ -586,12 +598,15 @@ Head fields:
 - **MODIFIED** (HTTP; iteration 5) — The bulk `post` hook's list is
   projected from the batch's own snapshot; a whole-list check in it is not
   atomic against other writers. (AC-57)
-- **MODIFIED** (HTTP; iteration 6) — `GET /items` matches a `get` hook's
-  answer to storage indices by equality unless the hook transformed items
-  in place. (AC-58)
-- **MODIFIED** (HTTP; iteration 7) — A `_type: list` POST that creates a
-  list asks the metadata hook for the description and explanation it
-  carries. (AC-59)
+- **DECISION** (HTTP; iteration 17, replaces iteration 6's entry) —
+  `GET /items` assumes an order-keeping `get` hook: the same count keeps
+  storage indices by position, a different count matches in order by
+  equality, a made-up item is `null`; a reordering or substituting hook is
+  documented as getting positional indices. (AC-60)
+- **MODIFIED** (HTTP, web UI; iterations 7, 20) — A `_type: list` POST or
+  the web UI create-list form that creates a list asks the metadata hook
+  for the description and explanation it carries, before the `post` hook.
+  (AC-59)
 - **DECISION** — The property name is opt-in through the hook's signature,
   never added to `path`: the hooks reference promises `path` as it was
   before 4.0.

@@ -1398,6 +1398,47 @@ class TestWwwListActionsAskTheHook:
         assert w.response.status_code == 409
         assert lst.to_list() == [{"t": "a"}, {"t": "b"}]
 
+    def test_www_a_broken_span_on_a_ranked_delete_is_logged_as_corruption(
+        self, live: Any, caplog: Any
+    ) -> None:
+        """Re-verification: the N4 ``except IndexError`` also caught a broken
+        span (a ``ListItemSpanError`` is an ``IndexError``), reported it as
+        "changed" and never logged it."""
+        from unittest import mock
+
+        from actingweb.handlers.www import WwwHandler
+        from actingweb.list_core import ListItemSpanError
+        from actingweb.property_list_span import value_digest
+
+        myself, config = live
+        lst = myself.property_lists.broken
+        for t in ("a", "b"):
+            lst.append({"t": t})
+        handle = lst.items_with_handles(resolve=False)[1][0]
+        hooks, _ = _recording_hooks("broken")
+        with (
+            caplog.at_level("ERROR"),
+            mock.patch.object(
+                WwwHandler,
+                "_target_value",
+                side_effect=ListItemSpanError("broken", handle.rank),
+            ),
+        ):
+            w = _www_call(
+                myself,
+                config,
+                "post",
+                "properties/broken/items",
+                {
+                    "action": "delete",
+                    "item_rank": handle.rank,
+                    "item_digest": value_digest(handle.raw_value),
+                },
+                hooks=hooks,
+            )
+        assert w.response.status_code == 409
+        assert "has a broken span" in caplog.text
+
     def test_www_metadata_update_runs_the_hook(self, live: Any) -> None:
         myself, config = live
         lst = myself.property_lists.described

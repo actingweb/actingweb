@@ -673,3 +673,49 @@ class TestVerification2:
             )
         (diff,) = d.list_diffs("notes")
         assert diff["spanned"] is True and diff["operation"] == "delete"
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_the_www_create_list_form_asks_the_metadata_hook(
+    myself: Any, config: Any, refuse: bool
+) -> None:
+    """Re-verification (V5 follow-up): the web UI's create-list form wrote
+    a description and explanation without the metadata hook. It is asked
+    before the post hook; a refusal creates nothing."""
+    from actingweb.handlers.www import WwwHandler
+    from actingweb.interface.hooks import HookRegistry
+
+    seen: list[tuple[str, list[str], Any]] = []
+
+    def hook(actor: Any, operation: str, value: Any, path: list[str]) -> Any:
+        seen.append((operation, list(path), value))
+        if path[1:] == ["metadata"]:
+            return None if refuse else {"description": value["description"].upper()}
+        return value
+
+    hooks = HookRegistry()
+    hooks.register_property_hook("formed", hook)
+    handler: Any = WwwHandler(
+        AWWebObj(
+            params={
+                "property_name": "formed",
+                "property_type": "list",
+                "description": "made",
+            }
+        ),
+        config,
+        hooks=hooks,
+    )
+    with (
+        mock.patch.object(handler, "require_authenticated_actor", return_value=myself),
+        mock.patch.object(handler, "_refuse_cross_site", return_value=False),
+        mock.patch.object(handler, "_get_actor_interface", return_value=mock.Mock()),
+    ):
+        handler.post(myself.id, "properties")
+    assert ("put", ["formed", "metadata"], {"description": "made"}) in seen
+    if refuse:
+        assert handler.response.status_code == 400
+        assert not myself.property_lists.exists("formed")
+        assert [op for op, _, _ in seen] == ["put"]  # the post hook not asked
+    else:
+        assert ListProperty(myself.id, "formed", config).get_description() == "MADE"

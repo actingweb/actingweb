@@ -905,6 +905,8 @@ def test_a_new_lists_metadata_runs_the_metadata_hook(
     REFUSE.clear()
     assert client.status(r) == 400, client.text(r)
     assert (name, "put", [name, "metadata"]) in EVENTS
+    # Asked before the post hook, so that one never heard of this list.
+    assert (name, "post", [name]) not in EVENTS
     assert client.status(client.request("GET", _p(client, f"/{name}/metadata"))) == 404
 
     TRANSFORM["put"] = lambda v: (
@@ -1007,32 +1009,34 @@ def test_a_get_hook_that_hides_an_item_keeps_storage_indices(client: _Client) ->
     ("answer", "expected"),
     [
         (
-            # A sort: same count, items moved.
-            lambda v: list(reversed(v)),
-            [(2, {"t": "c"}), (1, {"t": "b"}), (0, {"t": "a"})],
-        ),
-        (
-            # One hidden, a made-up item in its place.
-            lambda v: [v[0], v[2], {"t": "summary"}],
-            [(0, {"t": "a"}), (2, {"t": "c"}), (None, {"t": "summary"})],
-        ),
-        (
             # A transform in place keeps every index.
             lambda v: [{**i, "seen": True} for i in v],
             [
-                (k, {**i, "seen": True})
-                for k, i in enumerate([{"t": "a"}, {"t": "b"}, {"t": "c"}])
+                (0, {"t": "a", "seen": True}),
+                (1, {"t": "b", "seen": True}),
+                (2, {"t": "c", "seen": True}),
             ],
         ),
+        (
+            # A changed item equal to another original stays at its own
+            # index (re-verification: equality matching mislabelled this).
+            lambda v: [{"t": "b"}, {"t": "c"}, {"t": "d"}],
+            [(0, {"t": "b"}), (1, {"t": "c"}), (2, {"t": "d"})],
+        ),
+        (
+            # Hidden items: the rest keep theirs, in order.
+            lambda v: [v[0], v[2]],
+            [(0, {"t": "a"}), (2, {"t": "c"})],
+        ),
     ],
-    ids=["sorted", "hidden-and-made-up", "in-place"],
+    ids=["in-place", "in-place-equal-to-another", "hidden"],
 )
-def test_a_same_count_get_hook_keeps_each_items_index(
+def test_an_order_keeping_get_hook_keeps_each_items_index(
     client: _Client, answer: Any, expected: list[tuple[int | None, Any]]
 ) -> None:
-    """Verification V4: the same number of items was matched by position,
-    so a hook that sorts, or hides one and adds another, labelled items with
-    other items' indices and a client's delete hit the wrong item."""
+    """A ``get`` hook that keeps the items' order (drops or changes items)
+    lists each with its own storage index, so a client's next update or
+    delete names the item it was shown."""
     TRANSFORM["get"] = answer
     r = client.request("GET", _p(client, "/notes/items"))
     assert client.status(r) == 200

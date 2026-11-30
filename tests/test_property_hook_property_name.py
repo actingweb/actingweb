@@ -133,3 +133,23 @@ def test_the_whole_collection_is_named_star() -> None:
 
     _registry("*", hook).execute_property_hooks("*", "delete", None, {"a": 1}, [])
     assert seen == ["*"]
+
+
+def test_a_pass_through_wrapper_is_judged_by_the_function_it_wraps() -> None:
+    """Re-verification: the usual ``*args, **kwargs`` decorator around a hook
+    that declares ``property_name`` was judged by its own signature and
+    refused the name, so the hook raised and a ``get`` failed open."""
+    import functools
+
+    def hide(
+        actor: Any, operation: str, value: Any, path: list[str], *, property_name: str
+    ) -> Any:
+        return None if property_name == "secret" else value
+
+    @functools.wraps(hide)
+    def logged(*args: Any, **kwargs: Any) -> Any:
+        return hide(*args, **kwargs)
+
+    hooks = _registry("*", logged)
+    assert hooks.execute_property_hooks("secret", "get", None, "TOPSECRET", []) is None
+    assert hooks.execute_property_hooks("open", "get", None, "x", []) == "x"

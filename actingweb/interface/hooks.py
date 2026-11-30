@@ -203,16 +203,30 @@ def _get_auto_schemas(
 def _declares_property_name(func: Callable[..., Any]) -> bool:
     """Whether a property hook takes ``property_name`` by keyword: a
     keyword-only parameter, or a positional one after ``actor, operation,
-    value, path``. ``**kwargs`` does not count (the name is opt-in), and a
-    parameter in one of the first four places is the positional argument
-    it has always been given. The signature is the callable's own, not
-    the one ``functools.wraps`` points at: a wrapper with the four-argument
-    signature is not given the name (verification V6)."""
+    value, path``. ``**kwargs`` alone does not count (the name is opt-in),
+    and a parameter in one of the first four places is the positional
+    argument it has always been given.
+
+    A ``functools.wraps`` wrapper is judged by its own signature when it
+    lists its parameters (one written ``(actor, operation, value, path)``
+    cannot take the name; verification V6), and by the function it wraps
+    when it passes everything on (``*args`` or ``**kwargs``; the
+    re-verification found such a wrapper refused the name its function
+    needed)."""
     try:
-        params = list(inspect.signature(func, follow_wrapped=False).parameters.values())
+        own = inspect.signature(func, follow_wrapped=False)
     except (TypeError, ValueError):
         return False
-    for position, param in enumerate(params):
+    passes_through = any(
+        p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        for p in own.parameters.values()
+    )
+    if passes_through and hasattr(func, "__wrapped__"):
+        try:
+            own = inspect.signature(func)
+        except (TypeError, ValueError):
+            return False
+    for position, param in enumerate(own.parameters.values()):
         if param.name != "property_name":
             continue
         if param.kind is inspect.Parameter.KEYWORD_ONLY:

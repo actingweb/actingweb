@@ -546,31 +546,28 @@ def _storage_indices(
     indexed: list[tuple[int, Any]], shown: list[Any]
 ) -> list[tuple[int | None, Any]]:
     """The ``/items`` entries for what a whole-list ``get`` hook answered,
-    so that an index a client sends back always names the item it was
-    shown (4.0). A hook that transforms items in place (the same number,
-    each item either the one at its own position or equal to none it was
-    given) keeps the storage indices by position. Otherwise each item takes
-    the storage index of an unused item it was given that it equals, so a
-    filter, a reorder or a substitution keeps the right index, and an item
-    the hook made up gets ``None``. Before the verification fix (V4) the
-    same number of items was always matched by position."""
-    given = [item for _, item in indexed]
-    if len(shown) == len(indexed) and all(
-        item == given[k] or item not in given for k, item in enumerate(shown)
-    ):
+    for a hook that keeps the items' order (4.0): the same number of items
+    keeps their storage indices by position (a hook that changes items in
+    place); a different number gives each item the storage index of the
+    next item it was given that it equals, in order, and ``None`` to one it
+    made up. Which item a changed value came from cannot be told from the
+    answer alone, so a hook that reorders items, or hides one and adds
+    another, is outside this contract (documented; the verification of
+    2026-11-30 tried equality matching for the same count and it mislabelled
+    in-place transforms)."""
+    if len(shown) == len(indexed):
         return [(i, item) for (i, _), item in zip(indexed, shown, strict=True)]
-    used: set[int] = set()
     out: list[tuple[int | None, Any]] = []
+    cursor = 0
     for item in shown:
         position = next(
-            (k for k in range(len(indexed)) if k not in used and indexed[k][1] == item),
-            None,
+            (k for k in range(cursor, len(indexed)) if indexed[k][1] == item), None
         )
         if position is None:
             out.append((None, item))
         else:
-            used.add(position)
             out.append((indexed[position][0], item))
+            cursor = position + 1
     return out
 
 
@@ -2252,24 +2249,6 @@ class PropertiesHandler(_PropertyHandlerBase):
                     list_prop = getattr(myself.property_lists, prop_name)
                     # The ListProperty is now created with metadata, but no items
 
-                    # The post hook first: a refused list leaves nothing behind (4.0)
-                    if self.hooks:
-                        actor_interface = self._get_actor_interface(myself)
-                        if actor_interface:
-                            auth_context = self._create_auth_context(check, "write")
-                            transformed = self._run_hooks(
-                                prop_name,
-                                "post",
-                                actor_interface,
-                                [],
-                                [prop_name],
-                                auth_context,
-                            )
-                            if transformed is None:
-                                if self.response:
-                                    self.response.set_status(403)
-                                return
-
                     # Set description and explanation if provided
                     description = self.request.get("description") or ""
                     explanation = self.request.get("explanation") or ""
@@ -2297,6 +2276,26 @@ class PropertiesHandler(_PropertyHandlerBase):
                             return
                         description = answer.get("description", "")
                         explanation = answer.get("explanation", "")
+
+                    # The post hook, after the metadata hook and before
+                    # anything is written: a refused list leaves nothing
+                    # behind (4.0).
+                    if self.hooks:
+                        actor_interface = self._get_actor_interface(myself)
+                        if actor_interface:
+                            auth_context = self._create_auth_context(check, "write")
+                            transformed = self._run_hooks(
+                                prop_name,
+                                "post",
+                                actor_interface,
+                                [],
+                                [prop_name],
+                                auth_context,
+                            )
+                            if transformed is None:
+                                if self.response:
+                                    self.response.set_status(403)
+                                return
 
                     if description:
                         list_prop.set_description(description)
@@ -2535,27 +2534,12 @@ class PropertiesHandler(_PropertyHandlerBase):
                     existed = bool(myself.property_lists.exists(key))
                     list_prop = getattr(myself.property_lists, key)
 
-                    # The post hook first: a refused list leaves nothing
-                    # behind (4.0; the metadata was written before it).
-                    if self.hooks:
-                        actor_interface = self._get_actor_interface(myself)
-                        if actor_interface:
-                            auth_context = self._create_auth_context(check, "write")
-                            transformed = self._run_hooks(
-                                key,
-                                "post",
-                                actor_interface,
-                                [],
-                                [key],
-                                auth_context,
-                            )
-                            if transformed is None:
-                                continue
-
                     if "description" in val or "explanation" in val:
                         # The list's metadata is written: the metadata hook,
                         # as ``PUT .../metadata`` asks it (4.0), for a new
-                        # list too (verification V5).
+                        # list too (verification V5), and before the post
+                        # hook, so a refusal never tells the post hook of a
+                        # list that was not created.
                         answer = self._metadata_hook_answer(
                             myself,
                             check,
@@ -2573,6 +2557,23 @@ class PropertiesHandler(_PropertyHandlerBase):
                                 )
                             return
                         val = {"_type": "list", **answer}
+                    # The post hook, before anything is written: a refused
+                    # list leaves nothing behind (4.0).
+                    if self.hooks:
+                        actor_interface = self._get_actor_interface(myself)
+                        if actor_interface:
+                            auth_context = self._create_auth_context(check, "write")
+                            transformed = self._run_hooks(
+                                key,
+                                "post",
+                                actor_interface,
+                                [],
+                                [key],
+                                auth_context,
+                            )
+                            if transformed is None:
+                                continue
+
                     # Set description and explanation if provided, or ensure metadata is persisted
                     description_set = False
                     if "description" in val:

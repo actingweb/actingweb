@@ -1218,8 +1218,9 @@ it (its return value is not stored). That list is worked out from the
 batch's own snapshot, so a check over the whole list (a cap on its length,
 an item that must stay) is not atomic: another writer's change that lands
 after the snapshot is neither shown to the hook nor undone. A batch that
-deletes one index twice answers 400 with nothing written, and an item a
-batch both updates and deletes keeps its update. When the application
+deletes one index twice answers 400 with nothing written, and on a v2
+list an item a batch both updates and deletes keeps its update (on a v1
+list the delete applies after the update). When the application
 registers no property hook nothing of this changes an answer.
 
 **What a refusal answers.** A hook refuses a ``put`` by returning ``None``
@@ -1280,12 +1281,13 @@ spec -- the spec addresses items by path index, the path forms above)::
   # "index" is the STORAGE index -- the same index accepted by the
   # update/delete actions below, so the two are always consistent.
   # 4.0: the whole-list get hook runs first, with all items and path [],
-  # as on GET /properties/{list_name}. Its answer is what is served: a
-  # hook that transforms items in place keeps their storage indices;
-  # otherwise each item keeps the storage index of an item it was given
-  # that it equals (a filter, a sort, a substitution), and an item the hook
-  # made up gets "index": null, so an index a client sends back always
-  # names the item it was shown.
+  # as on GET /properties/{list_name}. Its answer is what is served. For a
+  # hook that keeps the items' order (drops or changes items) an index a
+  # client sends back names the item it was shown: the same number of items
+  # keeps their storage indices; a different number keeps the storage index
+  # of each item equal to one it was given (matched in order) and gives an
+  # item the hook made up "index": null. A hook that reorders items, or
+  # hides one and adds another, gets indices by position.
   # None (or anything but a list) is a 404.
 
   POST /{actor_id}/properties/{list_name}/items
@@ -1340,10 +1342,10 @@ relying on batch semantics:
 - **Duplicate indices in one batch resolve to one write, later entry
   wins**: two updates addressing the same index -- pre-existing or
   batch-created -- store the second value in a single row (the response
-  still counts each request entry). Two *deletes* at the same
-  pre-existing index remove one row, with the second reported as skipped
-  -- unlike pre-3.14, where position shift between the two deletes could
-  take a neighbouring row with it.
+  still counts each request entry). Two *deletes* of the same index
+  answer 400 with nothing written (4.0; from 3.14 a v2 list removed one
+  row and reported the second as skipped, and a v1 list removed the
+  neighbouring row too).
 
 **PUT item at index**::
 

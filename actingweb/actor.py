@@ -1182,32 +1182,6 @@ class Actor:
                 self.passphrase = None
                 self.handle = None
                 return False
-        if (
-            actor_id
-            and self.handle
-            and self.config is not None
-            and not actor_id.startswith("_")
-            and "$" not in actor_id
-        ):
-            # Version rows (4.1) an earlier actor of this id left (a take
-            # that raced its delete, or a 4.0.x process that deleted it) are
-            # removed before the actor exists, and only once a read has
-            # shown the id free: a create under a live id removes nothing.
-            # A fault fails the create.
-            try:
-                if self.handle.get(actor_id=actor_id) is None:
-                    from .versions import VersionStore
-
-                    VersionStore(actor_id, self.config).purge()
-            except DbError:
-                logger.error(
-                    f"Actor {actor_id}: version rows left under this id could "
-                    "not be confirmed removed; failing the create"
-                )
-                self.id = None
-                self.passphrase = None
-                self.handle = None
-                raise
         created = False
         if self.handle:
             try:
@@ -1256,11 +1230,20 @@ class Actor:
                 # tombstone must still be there then.
                 if self.config is not None:
                     subscription.clear_actor_suspensions(actor_id, self.config)
+                    # Version rows (4.1) an earlier actor of this id left (a
+                    # take that raced its delete, or a 4.0.x process that
+                    # deleted it). After the row: the id is this create's,
+                    # so no concurrent create's history can be removed.
+                    if not actor_id.startswith("_") and "$" not in actor_id:
+                        from .versions import VersionStore
+
+                        VersionStore(actor_id, self.config).purge()
                 deletion.clear_actor_tombstone(self.id, self.config, strict=True)
             except DbError:
                 logger.error(
-                    f"Actor {self.id}: its deletion tombstone or suspensions "
-                    "could not be confirmed cleared; failing the create"
+                    f"Actor {self.id}: its deletion tombstone, suspensions or "
+                    "left-over version rows could not be confirmed cleared; "
+                    "failing the create"
                 )
                 if replace_holder is None:
                     try:

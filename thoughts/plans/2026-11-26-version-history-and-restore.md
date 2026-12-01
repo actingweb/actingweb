@@ -1,6 +1,8 @@
 ---
 status: done
 approved: 2026-12-01 by Greger Wedel (owner)
+verified: thoughts/verifications/2026-12-01-version-history-and-restore.md
+iterations: thoughts/plans/2026-11-26-version-history-and-restore.iterations.md
 ---
 
 # Implementation Plan: Version history for properties, attributes and list elements, restored by writing back
@@ -462,10 +464,11 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   cleaned on adoption, its versions are gone.
 - **AC-72** (added in plan: evaluation; reworded 2026-11-27: no restore) —
   At the limit, a take never removes the version it wrote.
-- **AC-73** (added in plan: evaluation) — Creating an actor with a
-  caller-supplied id that is free leaves it with no versions, whatever an
-  earlier actor of that id left; creating an id that exists removes
-  nothing.
+- **AC-73** (added in plan: evaluation; reworded in iteration 4) —
+  Creating an actor with a caller-supplied id leaves it with no versions,
+  whatever an earlier actor of that id left, by a purge after its own row is
+  written; a create that finds the id taken removes nothing, including when
+  another process created the id and took versions during this create.
 - **AC-74** (added in plan: evaluation) — The names and keys listed are
   exactly those with at least one version, after any order of concurrent
   takes and removals has finished.
@@ -537,6 +540,20 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   compare five times, the take returns its version, `all()` lists it, a
   WARNING names the contention, and after that `all()` the marker names
   the newest version.
+
+*Added 2026-12-01 (iterations after the first verification)*
+- **AC-91** (added in iteration 1) — Two takes of one item that read the
+  same newest id both store their versions, under two ids above it.
+- **AC-92** (added in iteration 2) — A take of content over 4 KB that is
+  between its bodies and its head while `remove_all()` or `rename()` runs
+  reports a version that reads back intact, under one of the keys.
+- **AC-93** (added in iteration 3) — A version pinned while a limited take
+  is trimming is still listed, pinned, after it.
+- **AC-94** (added in iteration 6) — `remove_all()` under a key whose
+  rename is pending raises `VersionRenamePending` and removes nothing.
+- **AC-95** (added in iteration 5) — A take on the new key that lands while
+  `rename` writes its record makes the rename raise `VersionKeyExists`;
+  the old key keeps its versions and accepts takes again.
 
 ## Traceability
 
@@ -621,6 +638,12 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-88 | 1, 2 | `K::test_a_marker_parses_as_written`; `K::test_a_head_with_inline_content_parses_as_written`; `K::test_a_head_with_parts_and_its_bodies_read_back`; `K::test_a_take_writes_the_pinned_rows` (inline and spanned; pinned, with a caller timestamp); `K::test_a_marker_with_a_pending_rename_parses_as_written` (Phase 2) | Passing |
 | AC-89 | 1, 2 | `S::test_a_pin_that_keeps_losing_raises_contention_and_changes_nothing` (`pin` and `unpin`; control: four losses, then it wins); `S::test_a_store_fault_in_pin_is_a_db_error_after_one_try`; `E::test_a_rename_whose_record_keeps_losing_raises_contention_and_copies_nothing` | Passing |
 | AC-90 | 1 | `S::test_a_marker_advance_that_keeps_losing_is_logged_and_repaired`; `S::test_a_lost_compare_pauses_before_the_next_try` | Passing |
+| AC-73 (iteration 4) | it. 4 | `tests/test_versions_races.py::test_a_create_racing_another_create_of_the_id_purges_no_live_history` | Passing |
+| AC-91 | it. 1 | `tests/test_versions_races.py::test_ids_minted_below_the_newest_are_distinct`; `::test_two_takes_that_read_one_newest_id_are_both_kept` | Passing |
+| AC-92 | it. 2 | `tests/test_versions_races.py::test_remove_all_during_a_spanned_take_leaves_it_readable`; `::test_a_rename_during_a_spanned_take_loses_nothing` | Passing |
+| AC-93 | it. 3 | `tests/test_versions_races.py::test_a_pin_that_lands_during_a_trim_keeps_the_version` | Passing |
+| AC-94 | it. 6 | `tests/test_versions_races.py::test_remove_all_of_a_key_being_renamed_is_refused` | Passing |
+| AC-95 | it. 5 | `tests/test_versions_races.py::test_a_take_on_the_target_before_the_record_refuses_the_rename` | Passing |
 
 The dropped criteria have no row. No criterion is manual-only.
 
@@ -678,6 +701,14 @@ The dropped criteria have no row. No criterion is manual-only.
 - **ADDED** (Stored format) — The marker, head and body rows 4.1.0 writes
   are pinned as literals in `tests/test_versions_codec.py`; a plan that
   changes one adds its literal and keeps these (PLS-D12). (AC-88)
+- **ADDED** (Concurrency, iterations 1 to 6) — Concurrent takes of one item
+  get distinct ids and are all stored; a take's head is created, never
+  overwritten. `remove_all` and `rename` leave body rows no head names
+  alone for 15 minutes (a take in flight); `purge` removes everything. A
+  trim deletes a head only as it read it, so a pin that lands meanwhile
+  keeps it. `remove_all` under a key being renamed is refused; a rename
+  whose new key gains versions while it writes its record is refused and
+  the record withdrawn. (AC-91 to AC-95)
 - **ADDED** (Contention) — A conditional write that loses its compare is
   tried five times, with a pause of at most 25 ms. `pin`, `unpin` and the
   first write of a `rename` then raise `DbContention` and have changed
@@ -718,9 +749,10 @@ The dropped criteria have no row. No criterion is manual-only.
 
 - **ADDED** (Adoption) — When a sign-in cleans an actor in place, its
   versions are removed; its properties stay as before. (AC-71)
-- **ADDED** (Factory) — When an actor is created with a caller-supplied id
-  that is free, version rows an earlier actor of that id left are removed
-  before the actor exists; a fault fails the create. (AC-73)
+- **ADDED** (Factory) — When an actor is created with a caller-supplied id,
+  version rows an earlier actor of that id left are removed after its row
+  is written and before the create returns; a fault rolls the create back.
+  A create that finds the id taken removes nothing. (AC-73, iteration 4)
 
 ### `thoughts/specs/startup-readiness.md`
 
@@ -1685,6 +1717,10 @@ build with `-W`)
   rule refuses.
 
 ### Learnings
+
+- (Iterations 1 to 10) A store whose readers and removers race takes needs
+  every write it cannot repair to be conditional, or to leave what may be
+  in flight: the head create, the trim's delete, and the orphan sweeps.
 
 - `make test-all-parallel` stops the database containers when it ends;
   the next direct `pytest` call needs `docker compose ... up -d` first.

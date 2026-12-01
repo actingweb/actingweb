@@ -70,8 +70,10 @@ class TestVersionsOverHttp:
             f"{owner['url']}/properties",
             headers={"Authorization": f"Bearer {trust['secret']}"},
         )
-        assert response.status_code in (200, 403, 404)
+        # The peer reads the property: the body check below is not vacuous.
+        assert response.status_code == 200, response.text
         body = response.text
+        assert "value" in body
         assert "older value" not in body
         assert "$ver" not in body and "vn/" not in body
 

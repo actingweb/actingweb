@@ -114,3 +114,20 @@ def test_report_counts_orphan_bodies(
     code, out = _run(capsys, "report", "--actor", aid(actor))
     assert code == 0
     assert f"{aid(actor)}\tlive\t2\t3\t{3 + 6002 + 7}\t1" in out
+
+
+def test_ids_file_comments_and_orphan_report_ids(
+    config: Any, actor: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Verification 2026-12-01, Issue 11: an indented comment is a comment,
+    and an id as the orphan report prints it (``{id}$ver``) names its actor."""
+    gone_id = aid(actor)
+    handle = actor.handle
+    assert handle is not None and handle.delete()
+    ids = tmp_path / "ids.txt"
+    ids.write_text(f"   # erasure requests\n  {gone_id}$ver  \n")
+    code, out = _run(capsys, "purge", "--ids-file", str(ids), "--apply")
+    assert code == 0, out
+    assert f"{gone_id}: gone, removed 3 versions" in out
+    assert "#" not in out.split("store:")[-1].split("\n", 1)[1]
+    assert _rows(config, gone_id) == {}

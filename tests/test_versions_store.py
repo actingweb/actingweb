@@ -191,7 +191,7 @@ class TestTake:
             b = item.take("two")
             c = item.take("three")
         assert a.id < b.id < c.id
-        assert b.id == "1796083200001-0000000000000000"
+        assert b.id.startswith("1796083200001-")  # above a, its random part kept
         assert [i.id for i in item.all()] == [c.id, b.id, a.id]
         assert item.get(-1).content == "three"
 
@@ -234,10 +234,13 @@ class TestTake:
         """AC-9: the bodies fault, then the head."""
         _props(actor)["p"] = "x" * 6000
         item = _v(actor).property("p")
-        for part in ("/c/", "/h/"):
+        # Bodies are written with set, the head is created conditionally.
+        for method, part in (("set", "/c/"), ("create_if_not_exists", "/h/")):
             with (
                 property_fault(
-                    config, "set", lambda *a, part=part, **k: part in str(k.get("name"))
+                    config,
+                    method,
+                    lambda *a, part=part, **k: part in str(k.get("name")),
                 ) as hits,
                 pytest.raises(DbError),
             ):
@@ -391,7 +394,7 @@ class TestLimits:
         for i in range(3):
             item.take(i + 1)
         with (
-            property_fault(config, "batch_delete") as hits,
+            property_fault(config, "delete_if_value_equals") as hits,
             caplog.at_level(logging.ERROR, logger="actingweb.versions"),
         ):
             info = item.take(4, max_versions=1)
@@ -911,13 +914,21 @@ class TestRemove:
     ) -> None:
         item = _v(actor).property("p")
         with (
-            property_fault(config, "set", lambda *a, **k: "/h/" in str(k.get("name"))),
+            property_fault(
+                config,
+                "create_if_not_exists",
+                lambda *a, **k: "/h/" in str(k.get("name")),
+            ),
             pytest.raises(DbError),
         ):
             item.take("x" * 6000)
         assert any("/c/" in n for n in _ver_rows(config, actor))
         assert item.all() == []
+        # Within the grace an orphan may be a take in flight: kept.
         item.remove_all()
+        assert any("/c/" in n for n in _ver_rows(config, actor))
+        with patch.object(versions_module, "ORPHAN_BODY_GRACE_SECONDS", -1):
+            item.remove_all()
         assert _ver_rows(config, actor) == {}
 
     def test_a_removal_whose_marker_write_keeps_losing_is_logged_and_repaired(

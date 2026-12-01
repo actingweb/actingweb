@@ -74,7 +74,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     from actingweb.versions import VersionStore
 
     config = make_config()
-    ids = [args.actor] if args.actor else version_actor_ids(config.database)
+    ids = [_actor_id(args.actor)] if args.actor else version_actor_ids(config.database)
     print("actor\tstate\titems\tversions\tbytes\torphan_bodies")
     for actor_id in ids:
         counts = VersionStore(actor_id, config).report()
@@ -88,11 +88,22 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _actor_id(raw: str) -> str:
+    """An actor id as given, or as ``actingweb-verify-orphans`` reports its
+    version partition (``{actor_id}$ver``)."""
+    return raw[: -len(VER_SUFFIX)] if raw.endswith(VER_SUFFIX) else raw
+
+
 def _ids(args: argparse.Namespace) -> list[str]:
     if args.actor:
-        return [args.actor]
+        return [_actor_id(args.actor.strip())]
+    ids: list[str] = []
     with open(args.ids_file, encoding="utf-8") as f:
-        return [line.strip() for line in f if line.strip() and not line.startswith("#")]
+        for line in f:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                ids.append(_actor_id(stripped))
+    return ids
 
 
 def cmd_purge(args: argparse.Namespace) -> int:

@@ -139,7 +139,7 @@ id the take returned), read again and decide again.
 
 .. code-block:: python
 
-   read = props["profile"]                 # the stored string
+   read = props["profile"]                 # the stored string (see below)
    info = item.take(read)
    if not props.replace_if_equal("profile", read, new_value):
        item.remove(info.id)                # someone else wrote meanwhile
@@ -156,6 +156,13 @@ id the take returned), read again and decide again.
        "layout", old_data=row["data"], new_data=new_layout, strict=True
    ):
        actor.versions.attribute("settings", "layout").remove(info.id)
+
+``expected`` is the stored string. A fresh read returns it, and so does a
+read after a conditional write through the same store object; after a
+*plain* write through the same object, ``props[name]`` returns the value as
+written (an object stays an object), so read through a fresh
+``actor.properties`` or keep the string, ``json.dumps(value)``, that the
+write stored.
 
 Pass ``strict=True`` to ``conditional_update_attr``: without it a store
 fault also answers ``False``, and the loop above would remove a version
@@ -211,7 +218,9 @@ reaches the store with ``VersionStore(actor_id, config)``:
 
 .. code-block:: python
 
-   from actingweb.versions import NothingToVersion, VersionStore
+   import logging
+
+   from actingweb.versions import NothingToVersion, VersioningError, VersionStore
 
    @app.property_hook("profile")
    def keep_history(actor, operation, value, path):
@@ -220,7 +229,16 @@ reaches the store with ``VersionStore(actor_id, config)``:
                VersionStore(actor.id, app.get_config()).property("profile").take()
            except NothingToVersion:
                pass  # the first write: nothing to keep
+           except VersioningError as e:
+               # A value too large to version, say. Raised from the hook it
+               # would refuse every HTTP write of the property (a hook's
+               # exception reads as a rejection) while a Python write goes
+               # through: decide here, not by accident.
+               logging.getLogger(__name__).warning("not versioned: %s", e)
        return value
+
+A ``DbError`` from the take (a store fault) is left to propagate: the write
+then answers 503 and is retried, rather than going through unversioned.
 
 A take inside a property's put hook holds the value being replaced, for a
 Python write and for an HTTP ``PUT`` or ``DELETE``; a Python delete runs no
@@ -321,8 +339,13 @@ A normal delete of an item (``del actor.properties[name]``,
 keeps its history. Versions go with ``remove``, ``remove_all``,
 ``delete_with_versions``, ``purge``, the bucket (``delete_bucket()`` and
 ``Buckets.delete()``), the actor, and an adoption that cleans an actor in
-place. A create with a caller-supplied id that is free removes version rows
-an earlier actor of that id left.
+place. A create with a caller-supplied id removes version rows an earlier
+actor of that id left, once its own row is written.
+
+``remove_all()`` and ``rename()`` remove body rows no head names (a take
+that faulted after its bodies) only once their id is 15 minutes old: a take
+writes its bodies before its head, so a younger orphan can be a take still
+in flight. ``purge()`` removes everything, as an erasure must.
 
 ``delete_with_versions()`` sends the item's delete only when the store holds
 a value, so a repeat after a fault finishes and sends no second delete
@@ -388,9 +411,11 @@ Moving an element to another key
 ``rename()`` moves every version with its id, timestamp, digest and pin. It
 records the new key in the old key's marker first, so an interrupted rename
 is listed (``VersionedItem.renaming_to``) and a repeat of the same call
-finishes it. While it is pending, a take under the old key, or a rename to
-another key, raises ``VersionRenamePending``. A new key that already has
-versions raises ``VersionKeyExists``.
+finishes it. While it is pending, a take or ``remove_all()`` under the old
+key, or a rename to another key, raises ``VersionRenamePending``. A new key
+that already has versions raises ``VersionKeyExists``, also when a take on
+the new key lands while the rename writes its record (the record is then
+taken back).
 
 Re-key in an order that needs no record of a rename owed: rename the history
 before you change the element's own id, or after it, in the same request,

@@ -266,7 +266,18 @@ class PropertyListStore:
         return ListProperty(self._actor_id, k, self._config)
 
 
+#: The store's own instance attributes: never a cached property value.
+_STORE_SLOTS = frozenset({"_actor_id", "_config", "_db", "_PropertyStore__initialised"})
+
+
 class PropertyStore:
+    @classmethod
+    def _cacheable(cls, name: str) -> bool:
+        """Whether a property value may be cached under ``name`` in the
+        instance dict: not one of the store's own attributes, and not a name
+        the class defines (a cached value would hide the method)."""
+        return name not in _STORE_SLOTS and not hasattr(cls, name)
+
     def __init__(self, actor_id: str | None = None, config: Any | None = None) -> None:
         self._actor_id = actor_id
         self._config = config
@@ -323,21 +334,21 @@ class PropertyStore:
                         f"Delete the list first or use a different name."
                     )
 
-            self.__dict__[k] = v
+            if self._cacheable(k):
+                self.__dict__[k] = v
         # Re-init property to avoid overwrite
         self.__dict__["_db"] = get_property(self.__dict__["_config"])
         # set() will retrieve an attribute and delete it if value = None
         self.__dict__["_db"].set(actor_id=self.__dict__["_actor_id"], name=k, value=v)
 
     def __getattr__(self, k: str) -> Any:
-        try:
+        if k in self.__dict__ and self._cacheable(k):
             return self.__dict__[k]
-        except KeyError:
-            self.__dict__["_db"] = get_property(self.__dict__["_config"])
-            self.__dict__[k] = self.__dict__["_db"].get(
-                actor_id=self.__dict__["_actor_id"], name=k
-            )
-            return self.__dict__[k]
+        self.__dict__["_db"] = get_property(self.__dict__["_config"])
+        value = self.__dict__["_db"].get(actor_id=self.__dict__["_actor_id"], name=k)
+        if self._cacheable(k):
+            self.__dict__[k] = value
+        return value
 
     # --- Conditional writes (4.1) -------------------------------------------
     #
@@ -348,7 +359,7 @@ class PropertyStore:
     # ``store[name]`` returns it. ``False`` covers "holds something else"
     # and "does not exist" alike. A fault raises ``DbError``.
 
-    def check_conditional_write(
+    def _check_conditional_write(
         self,
         name: Any,
         *,
@@ -407,7 +418,7 @@ class PropertyStore:
         """Store ``value`` when ``name`` holds ``expected``; say whether it
         wrote. ``False`` leaves the stored value as it is and drops the
         cached value, so the next read is from the store."""
-        encoded = self.check_conditional_write(
+        encoded = self._check_conditional_write(
             name, value=value, expected=expected, check_value=True, check_expected=True
         )
         db = get_property(self.__dict__["_config"])
@@ -419,7 +430,7 @@ class PropertyStore:
                 value=encoded,
             )
         )
-        self._after_conditional(name, value if wrote else None, wrote)
+        self._after_conditional(name, encoded if wrote else None, wrote)
         return wrote
 
     def set_if_absent(self, name: str, value: Any) -> bool:
@@ -429,7 +440,7 @@ class PropertyStore:
         Raises:
             ListNameTakenError: a list of that name exists.
         """
-        encoded = self.check_conditional_write(name, value=value, check_value=True)
+        encoded = self._check_conditional_write(name, value=value, check_value=True)
         config = self.__dict__.get("_config")
         if config is not None:
             list_store = PropertyListStore(
@@ -447,13 +458,13 @@ class PropertyStore:
                 actor_id=self.__dict__["_actor_id"], name=name, value=encoded
             )
         )
-        self._after_conditional(name, value if wrote else None, wrote)
+        self._after_conditional(name, encoded if wrote else None, wrote)
         return wrote
 
     def delete_if_equal(self, name: str, expected: str) -> bool:
         """Delete ``name`` when it holds ``expected``; say whether it
         deleted."""
-        self.check_conditional_write(name, expected=expected, check_expected=True)
+        self._check_conditional_write(name, expected=expected, check_expected=True)
         db = get_property(self.__dict__["_config"])
         deleted = bool(
             db.delete_if_value_equals(
@@ -464,8 +475,10 @@ class PropertyStore:
         return deleted
 
     def _after_conditional(self, name: str, value: Any, wrote: bool) -> None:
-        if name.startswith("_"):
-            return  # never the store's own attributes
+        """Cache the stored string after a write, drop the cached value after
+        a lost compare (the next read is from the store)."""
+        if not self._cacheable(name):
+            return
         if wrote:
             self.__dict__[name] = value
         else:

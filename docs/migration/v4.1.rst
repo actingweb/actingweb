@@ -56,14 +56,25 @@ What applies without opting in
   actor's versions just before its row goes, ``Attributes.delete_bucket()``
   and ``Buckets.delete()`` those of the bucket first, and an adoption that
   cleans an actor in place those of the earlier creator. With no versions
-  this is one or two extra range reads (none for a replica or library
-  bucket). A fault there stops the delete, as any step's fault does.
-- **A create with a caller-supplied id** that a read shows free removes
-  version rows an earlier actor of that id left (one actor read and one
-  range read); a fault fails the create.
+  each removal is two range reads (the item markers and the version rows):
+  an actor delete does four (its buckets', then the whole partition's),
+  ``Attributes.delete_bucket()`` two, an adoption clean two; a replica or
+  library bucket, and a system actor, none. A fault there stops the delete,
+  as any step's fault does.
+- **A create with a caller-supplied id** removes version rows an earlier
+  actor of that id left, after its own row is written (two range reads);
+  a fault rolls the create back, as a failed tombstone clear does.
+- **The PostgreSQL index costs every property write.**
+  ``ix_properties_name_c`` is a second b-tree beside the primary key of
+  ``properties``, kept up on every property and property-list row write,
+  versioning on or off. Budget its size (about that of the primary key)
+  and its write cost.
 - ``ActorInterface`` **gains** ``versions``, and ``actor.properties`` gains
   ``replace_if_equal()``, ``set_if_absent()`` and ``delete_if_equal()``
-  (conditional writes; versioning need not be on).
+  (conditional writes; versioning need not be on). The core
+  ``actingweb.property.PropertyStore`` no longer caches a property whose name
+  is one of its own attributes or methods: reading such a property reads the
+  store each time, and the method stays callable.
 - **Plain and conditional property writes share one value encoding.**
   ``set_if_value_equals`` on a custom backend now receives the value
   encoded as ``set()`` encodes it.

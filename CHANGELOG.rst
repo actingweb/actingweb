@@ -5,6 +5,27 @@ CHANGELOG
 Unreleased
 ----------
 
+CHANGED
+~~~~~~~
+
+- **Breaking: three property names now read as methods.**
+  ``actor.properties.replace_if_equal``, ``.set_if_absent`` and
+  ``.delete_if_equal`` are the new conditional writes (ADDED below), so
+  attribute access no longer reads a property of one of those names; read
+  it with ``actor.properties["replace_if_equal"]``. The core
+  ``actingweb.property.PropertyStore`` no longer caches a property named
+  like one of its own attributes or methods (each read goes to the store),
+  so such a property can no longer hide a method. Check any property named
+  ``replace_if_equal``, ``set_if_absent``, ``delete_if_equal`` or ``get_all``.
+- **Breaking (custom backends): a conditional property write receives the
+  value encoded as** ``set()`` **encodes it.** Plain and conditional writes
+  now share one encoding (``actingweb.db.utils.serialize_property_value``):
+  ``set_if_value_equals`` on the built-in backends encodes a non-string
+  ``value`` to JSON text, and returns False for a value a write stores as a
+  delete. A custom backend's ``set_if_value_equals`` and
+  ``create_if_not_exists`` should encode the same way, so a conditional
+  write stores the bytes a plain write stores.
+
 ADDED
 ~~~~~
 
@@ -26,13 +47,15 @@ ADDED
   HTTP or peer answer, subscription diff or reverse lookup sees them, and
   reading current values costs the same with or without them. Nothing is
   versioned automatically. See ``docs/guides/version-history.rst``.
-  **Behavior change:** without opting in, an actor delete, a bucket delete
-  and an adoption clean also read (and empty) the actor's version partition,
-  and a create with a caller-supplied id that is free removes version rows
-  an earlier actor of that id left; ``ActorInterface`` gains ``versions``.
-  On PostgreSQL, revision ``b8c9d0e1f2a3`` adds the index
-  ``ix_properties_name_c``, which ``check_ready()`` requires only with
-  versioning on (``VersioningStoreNotReady``). Turn versioning on only when
+  **Behavior change:** without opting in, an actor delete (four extra range
+  reads), a bucket delete and an adoption clean (two each) also read and
+  empty the actor's version partition, and a create with a caller-supplied
+  id removes version rows an earlier actor of that id left, after its row
+  is written (two range reads; a fault rolls the create back);
+  ``ActorInterface`` gains ``versions``. On PostgreSQL, revision
+  ``b8c9d0e1f2a3`` adds the index ``ix_properties_name_c``, a second b-tree
+  kept up on every property write, which ``check_ready()`` requires only
+  with versioning on (``VersioningStoreNotReady``). Turn versioning on only when
   every process runs 4.1: a 4.0.x process deletes an actor without its
   versions. See ``docs/migration/v4.1.rst``.
 - **Conditional property writes.** ``actor.properties.replace_if_equal(name,

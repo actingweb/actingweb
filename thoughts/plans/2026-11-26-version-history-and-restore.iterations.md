@@ -1,0 +1,16 @@
+# Iterations: Version history for properties, attributes and list elements
+
+Plan: thoughts/plans/2026-11-26-version-history-and-restore.md
+
+## 2026-12-01, after verification thoughts/verifications/2026-12-01-version-history-and-restore.md
+
+1. **[Bug fix] Two takes could mint one id** — `next_id_above` keeps the fresh id's random part above the newest stored id, and a take creates its head with `create_if_not_exists`, minting again on a collision (`actingweb/versions.py`). Why: Issue 1, a lagging clock or one millisecond gave two takes `newest+1`; one overwrote the other. AC: AC-91 added. Spec: delta amended.
+2. **[Bug fix] Sweeps deleted an in-flight take's bodies** — `remove_all()` and `rename()` remove body rows no head names only past a 15-minute grace (`ORPHAN_BODY_GRACE_SECONDS`); `rename` counts a version moved only when copied, waits on one whose bodies are still arriving, and copies an unreadable one as it is (`versions.py`). Why: Issue 2, a take reported success for a version whose bodies were gone. AC: AC-92 added. Spec: delta amended.
+3. **[Bug fix] A trim could delete a version pinned meanwhile** — the trim deletes a head only while it holds the bytes it read (`delete_if_value_equals`) (`versions.py`). Why: Issue 3. AC: AC-93 added. Spec: delta amended.
+4. **[Decision changed] The create-time purge runs after the row** — a create with a supplied id purges `{id}$ver` after its own row is written, beside the tombstone clear; a fault rolls the create back (`actingweb/actor.py`). Why: Issue 4, the read-then-purge could remove a concurrent creator's history. AC: AC-73 reworded. Spec: delta amended.
+5. **[Bug fix] A rename onto a key that a take reached meanwhile** — after a fresh record the target is checked again; a take there withdraws the record and raises `VersionKeyExists` (`versions.py`). Why: Issue 5. AC: AC-95 added. Spec: delta amended.
+6. **[Bug fix] `remove_all()` of a key being renamed** — refused with `VersionRenamePending` (`versions.py`). Why: Issue 6, the copies under the new key survived. AC: AC-94 added. Spec: delta amended.
+7. **[Verification fix] Costs stated** — the migration guide and changelog give the range reads per delete and create and the index's write cost (`docs/migration/v4.1.rst`, `CHANGELOG.rst`). Why: Issue 7. AC: none. Spec: none.
+8. **[Verification fix] The hook example** — catches `VersioningError` and logs, and says why (`docs/guides/version-history.rst`). Why: Issue 8. AC: none. Spec: none.
+9. **[Bug fix] The core store's cache** — a conditional write caches the stored string; names of the store's own attributes and methods are never cached (`actingweb/property.py`); the guide says where `expected` comes from after a plain write. Why: Issues 9, 10. AC: none (tests in `tests/test_versions_races.py`). Spec: none.
+10. **[Verification fix] Small items** — `check_conditional_write` is private; `actingweb-versions` strips before the comment test and accepts `{id}$ver`; `remove()` removes an unparseable head by id; the harness hook is typed; the changelog has a CHANGED/**Breaking:** section; the peer HTTP test requires a 200 (`property.py`, `interface/property_store.py`, `maintenance/versions.py`, `versions.py`, `tests/integration/test_harness.py`, `CHANGELOG.rst`, `tests/integration/test_versions_http.py`). Why: Issues 10 to 13. AC: none. Spec: none.

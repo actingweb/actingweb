@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from .db.exceptions import DbContention, DbError
 from .property_list_span import (
     GEN_RE,
+    gen_age_seconds,
     join_parts,
     new_gen,
     split_parts,
@@ -84,6 +85,10 @@ VER_SUFFIX = "$ver"
 HEAD_FORMAT = 1
 # Content up to this many bytes (its JSON text, UTF-8) is kept in the head.
 INLINE_MAX_BYTES = 4096
+# Body rows no head names are swept by remove_all() and rename() only once
+# their id is this old: a take writes its bodies before its head, and a
+# younger orphan can be a take still in flight.
+ORPHAN_BODY_GRACE_SECONDS = 900
 # Larger content is split into body rows of at most this many bytes.
 BODY_PART_BYTES = 350_000
 METADATA_MAX_BYTES = 4096
@@ -333,15 +338,16 @@ def prefix_upper(prefix: str, fallback: str) -> str:
 
 
 def next_id_above(newest: str | None, candidate: str) -> str:
-    """``candidate`` when it sorts above ``newest``, else the smallest id
-    above ``newest``: a version just taken is always ``-1``."""
+    """``candidate`` when it sorts above ``newest``, else an id above
+    ``newest`` that keeps ``candidate``'s random part: a version just taken
+    is always ``-1``, and two takes that read the same newest id (a clock
+    behind, or one millisecond) still get two ids."""
     if newest is None or candidate > newest:
         return candidate
-    ms = int(newest[:13])
-    rand = int(newest[14:], 16) + 1
-    if rand >= 16**16:
-        ms, rand = ms + 1, 0
-    return f"{ms:013d}-{rand:016x}"
+    rand = candidate[14:]
+    if rand > newest[14:]:
+        return f"{newest[:13]}-{rand}"
+    return f"{int(newest[:13]) + 1:013d}-{rand}"
 
 
 def _ms_to_datetime(ms: int) -> datetime:
@@ -547,6 +553,13 @@ def _validate_id(version_id: Any) -> str:
     if not GEN_RE.match(version_id):
         raise ValueError(f"{version_id!r} is not a version id")
     return version_id
+
+
+def _old_enough(version_id: str) -> bool:
+    """Whether an orphan body's id is past the grace (a malformed id is)."""
+    if not GEN_RE.match(version_id):
+        return True
+    return gen_age_seconds(version_id) > ORPHAN_BODY_GRACE_SECONDS
 
 
 def _is_head(row_name: str) -> bool:
@@ -1152,22 +1165,31 @@ class _History:
             name=marker,
             value=encode_marker(Marker(item=list(self._names), newest=None)),
         )
-        newest_name = db.get_last_in_range(
-            actor_id=partition,
-            lower=head_prefix(self._scope),
-            upper=upper_of(head_prefix(self._scope)),
-        )
-        newest = newest_name[len(head_prefix(self._scope)) :] if newest_name else None
-        version_id = next_id_above(newest, new_gen())
-        for name, part in zip(
-            body_names(self._scope, version_id, len(parts)), parts, strict=True
-        ):
-            db.set(actor_id=partition, name=name, value=part)
-        db.set(
-            actor_id=partition,
-            name=head_name(self._scope, version_id),
-            value=encode_head(head),
-        )
+        version_id = ""
+        for _attempt in range(CONTENTION_TRIES):
+            newest_name = db.get_last_in_range(
+                actor_id=partition,
+                lower=head_prefix(self._scope),
+                upper=upper_of(head_prefix(self._scope)),
+            )
+            newest = (
+                newest_name[len(head_prefix(self._scope)) :] if newest_name else None
+            )
+            version_id = next_id_above(newest, new_gen())
+            for name, part in zip(
+                body_names(self._scope, version_id, len(parts)), parts, strict=True
+            ):
+                db.set(actor_id=partition, name=name, value=part)
+            # Created, never overwritten: a take that minted the same id
+            # (an equal random part) mints again.
+            if db.create_if_not_exists(
+                actor_id=partition,
+                name=head_name(self._scope, version_id),
+                value=encode_head(head),
+            ):
+                break
+        else:
+            raise DbContention("version take", self._store.actor_id)
         try:
             self._advance_marker(db, partition, _newest_of(head, version_id))
         except DbError as e:  # folds DbError: stored; all() repairs
@@ -1307,10 +1329,19 @@ class _History:
             found = self._read_head(db, partition, vid)
             if found is None:
                 continue
-            head = found[1]
+            raw, head = found
             if head.pin:
                 continue
-            self._delete_version(db, partition, vid, head)
+            # Only the head as read: a pin that landed since keeps it.
+            if (
+                db.delete_if_value_equals(
+                    actor_id=partition, name=head_name(self._scope, vid), value=raw
+                )
+                and head.parts
+            ):
+                db.batch_delete(
+                    actor_id=partition, names=body_names(self._scope, vid, head.parts)
+                )
 
     def _delete_version(
         self, db: Any, partition: str, version_id: str, head: Head
@@ -1390,8 +1421,24 @@ class _History:
         version_id = _validate_id(version_id)
         found = self._read_head(db, partition, version_id)
         if found is None:
-            raise self._not_found(version_id)
-        self._delete_version(db, partition, version_id, found[1])
+            name = head_name(self._scope, version_id)
+            if db.get(actor_id=partition, name=name) is None:
+                raise self._not_found(version_id)
+            # A head that does not parse: removed by its id, with whatever
+            # body rows carry that id.
+            prefix = body_prefix(self._scope, version_id)
+            bodies = (
+                db.get_range(
+                    actor_id=partition,
+                    lower=prefix,
+                    upper=upper_of(prefix),
+                    keys_only=True,
+                )
+                or {}
+            )
+            db.batch_delete(actor_id=partition, names=[name, *sorted(bodies)])
+        else:
+            self._delete_version(db, partition, version_id, found[1])
         self._upkeep(db, partition)
 
     def remove_all(self) -> int:
@@ -1417,14 +1464,36 @@ class _History:
             ).keys()
         )
         heads = [n for n in names if n.startswith(head_prefix(self._scope))]
-        if names:
-            db.batch_delete(actor_id=partition, names=sorted(names))
+        doomed = self._rows_to_sweep(
+            names, {n[len(head_prefix(self._scope)) :] for n in heads}
+        )
+        if doomed:
+            db.batch_delete(actor_id=partition, names=sorted(doomed))
         if raw is not None:
             if not db.delete_if_value_equals(
                 actor_id=partition, name=self._marker_name(), value=raw
             ):
                 self._upkeep(db, partition)
         return len(heads)
+
+    def _rows_to_sweep(self, names: Any, versions: set[str]) -> list[str]:
+        """Of the item's row ``names``: the heads and bodies of ``versions``,
+        and body rows no head names whose id is older than the grace."""
+        prefix = item_prefix(self._scope)
+        heads = {
+            n[len(head_prefix(self._scope)) :]
+            for n in names
+            if n.startswith(head_prefix(self._scope))
+        }
+        out: list[str] = []
+        for name in names:
+            kind, _sep, tail = name[len(prefix) :].partition("/")
+            vid = tail.split("/", 1)[0]
+            if vid in versions:
+                out.append(name)
+            elif kind == "c" and vid not in heads and _old_enough(vid):
+                out.append(name)
+        return out
 
     # -- pins --
 
@@ -1637,6 +1706,17 @@ class ElementVersions(_History):
             pinned=pinned,
         )
 
+    def remove_all(self) -> int:
+        """As ``ItemVersions.remove_all``.
+
+        Raises:
+            VersionRenamePending: the key's history is being renamed; finish
+                the rename (repeat it), then remove under the new key.
+        """
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        return self._remove_all(db, partition)
+
     def _refuse_pending_rename(self, db: Any, partition: str) -> None:
         raw = db.get(actor_id=partition, name=self._marker_name())
         if raw is None:
@@ -1675,6 +1755,7 @@ class ElementVersions(_History):
         target = ElementVersions(self._store, self._kind, (*self._names[:-1], new_key))
         marker = self._marker_name()
         # 1. The record.
+        fresh = False
         for attempt in range(CONTENTION_TRIES + 1):
             if attempt == CONTENTION_TRIES:
                 raise DbContention("version rename", self._store.actor_id)
@@ -1704,6 +1785,7 @@ class ElementVersions(_History):
                 if db.create_if_not_exists(
                     actor_id=partition, name=marker, value=encode_marker(record)
                 ):
+                    fresh = True
                     break
                 continue
             current.renaming_to = new_key
@@ -1713,7 +1795,15 @@ class ElementVersions(_History):
                 expected=raw,
                 value=encode_marker(current),
             ):
+                fresh = True
                 break
+        if fresh and target._head_ids(db, partition):
+            # A take on the target landed between the check above and the
+            # record: refuse, and take the record back.
+            self._withdraw_record(db, partition, new_key)
+            raise VersionKeyExists(
+                f"Key {new_key!r} already has versions", item=target.item
+            )
         # 2 and 3. Copy each version (bodies, head), then remove only what
         # was copied; read the old key again until it holds no head that
         # was not copied (a take that slipped past the record). The old
@@ -1724,9 +1814,11 @@ class ElementVersions(_History):
         for _round in range(CONTENTION_TRIES):
             pending = [vid for vid in self._head_ids(db, partition) if vid not in moved]
             for vid in pending:
-                if self._copy_to(db, partition, target, vid):
+                outcome = self._copy_to(db, partition, target, vid)
+                if outcome == "copied":
                     copied += 1
-                moved.add(vid)  # copied, or removed meanwhile
+                if outcome != "wait":
+                    moved.add(vid)  # copied, or removed meanwhile
             target._upkeep(db, partition)
             self._remove_copied(db, partition, moved)
             if any(vid not in moved for vid in self._head_ids(db, partition)):
@@ -1746,7 +1838,8 @@ class ElementVersions(_History):
 
     def _remove_copied(self, db: Any, partition: str, moved: set[str]) -> None:
         """Delete the old key's rows of the versions in ``moved``, and body
-        rows no head names."""
+        rows no head names once they are past the grace (a take in flight
+        writes its bodies first)."""
         prefix = item_prefix(self._scope)
         names = (
             db.get_range(
@@ -1754,50 +1847,78 @@ class ElementVersions(_History):
             )
             or {}
         )
-        heads = {
-            n[len(head_prefix(self._scope)) :]
-            for n in names
-            if n.startswith(head_prefix(self._scope))
-        }
-        doomed: list[str] = []
-        for name in names:
-            rest = name[len(prefix) :]
-            kind, _sep, tail = rest.partition("/")
-            vid = tail.split("/", 1)[0]
-            if vid in moved or (kind == "c" and vid not in heads):
-                doomed.append(name)
+        doomed = self._rows_to_sweep(list(names), moved)
         if doomed:
             db.batch_delete(actor_id=partition, names=sorted(doomed))
 
+    def _withdraw_record(self, db: Any, partition: str, new_key: str) -> None:
+        """Take a rename's record back (one try; a lost compare is logged)."""
+        raw = db.get(actor_id=partition, name=self._marker_name())
+        if raw is None:
+            return
+        current = parse_marker(raw)
+        if current.renaming_to != new_key:
+            return
+        if current.newest is None and not self._head_ids(db, partition):
+            done = db.delete_if_value_equals(
+                actor_id=partition, name=self._marker_name(), value=raw
+            )
+        else:
+            current.renaming_to = None
+            done = db.set_if_value_equals(
+                actor_id=partition,
+                name=self._marker_name(),
+                expected=raw,
+                value=encode_marker(current),
+            )
+        if not done:
+            logger.warning(
+                "VERSION_MARKER_CONTENTION: the rename record of %r to %r could "
+                "not be taken back; repeat rename() with the same key to finish "
+                "it, or remove the versions under %r.",
+                self._names,
+                new_key,
+                new_key,
+            )
+
     def _copy_to(
         self, db: Any, partition: str, target: ElementVersions, vid: str
-    ) -> bool:
-        found = self._read_head(db, partition, vid)
-        if found is None:
-            return False
-        raw, head = found
+    ) -> str:
+        """Copy one version to ``target``: ``"copied"``; ``"gone"`` when its
+        head was removed meanwhile; ``"wait"`` when its bodies are not all
+        there yet and its id is within the grace (a take in flight). A head
+        that does not parse, or one whose bodies are missing past the grace,
+        is copied as it is: it was already unreadable."""
+        name = head_name(self._scope, vid)
+        raw = db.get(actor_id=partition, name=name)
+        if raw is None:
+            return "gone"
+        try:
+            head = parse_head(raw)
+        except ValueError:
+            db.set(actor_id=partition, name=head_name(target._scope, vid), value=raw)
+            return "copied"
         if head.parts:
             prefix = body_prefix(self._scope, vid)
             rows = (
                 db.get_range(actor_id=partition, lower=prefix, upper=upper_of(prefix))
                 or {}
             )
-            for i, name in enumerate(body_names(self._scope, vid, head.parts)):
-                if name not in rows:
-                    return False
-                db.set(
-                    actor_id=partition,
-                    name=body_names(target._scope, vid, head.parts)[i],
-                    value=rows[name],
-                )
+            names = body_names(self._scope, vid, head.parts)
+            if any(n not in rows for n in names) and not _old_enough(vid):
+                return "wait"
+            for source, dest in zip(
+                names, body_names(target._scope, vid, head.parts), strict=True
+            ):
+                if source in rows:
+                    db.set(actor_id=partition, name=dest, value=rows[source])
         head.item = list(target.item)
         db.set(
             actor_id=partition,
             name=head_name(target._scope, vid),
             value=encode_head(head),
         )
-        del raw
-        return True
+        return "copied"
 
 
 def library_bucket_check() -> Callable[[str], bool]:

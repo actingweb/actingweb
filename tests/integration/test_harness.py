@@ -11,6 +11,7 @@ require async/await functionality.
 
 import logging
 import os
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -124,7 +125,9 @@ def create_test_app(
         aw_app = aw_app.with_versioning()
 
         @aw_app.property_hook("versioned_on_delete")
-        def version_before_delete(actor, operation, value, path):
+        def version_before_delete(
+            actor: Any, operation: str, value: Any, path: list[str]
+        ) -> Any:
             if operation == "delete":
                 from actingweb.versions import VersionStore
 

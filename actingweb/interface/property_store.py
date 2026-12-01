@@ -182,7 +182,7 @@ class PropertyStore:
                 fails after the write.
         """
         core = self._core_store
-        core.check_conditional_write(
+        core._check_conditional_write(
             key, value=value, expected=expected, check_value=True, check_expected=True
         )
         transformed = self._execute_property_hook(key, "put", value, [key])
@@ -201,7 +201,7 @@ class PropertyStore:
             ValueError, DbError: as :meth:`replace_if_equal`.
         """
         core = self._core_store
-        core.check_conditional_write(key, value=value, check_value=True)
+        core._check_conditional_write(key, value=value, check_value=True)
         transformed = self._execute_property_hook(key, "put", value, [key])
         if not core.set_if_absent(key, transformed):
             return False
@@ -217,7 +217,7 @@ class PropertyStore:
             ValueError, DbError: as :meth:`replace_if_equal`.
         """
         core = self._core_store
-        core.check_conditional_write(key, expected=expected, check_expected=True)
+        core._check_conditional_write(key, expected=expected, check_expected=True)
         previous = self._previous_known(key, expected)
         if not core.delete_if_equal(key, expected):
             return False

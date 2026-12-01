@@ -1,7 +1,7 @@
 ---
 status: done
 approved: 2026-12-01 by Greger Wedel (owner)
-verified: thoughts/verifications/2026-12-01-version-history-and-restore.md
+verified: thoughts/verifications/2026-12-01-version-history-and-restore-2.md
 iterations: thoughts/plans/2026-11-26-version-history-and-restore.iterations.md
 ---
 
@@ -551,6 +551,9 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   is trimming is still listed, pinned, after it.
 - **AC-94** (added in iteration 6) — `remove_all()` under a key whose
   rename is pending raises `VersionRenamePending` and removes nothing.
+- **AC-96** (added in iteration 12) — `pin`, `unpin` and `remove` under a
+  key whose rename is pending raise `VersionRenamePending` and change
+  nothing; a repeat of the rename then moves every version.
 - **AC-95** (added in iteration 5) — A take on the new key that lands while
   `rename` writes its record makes the rename raise `VersionKeyExists`;
   the old key keeps its versions and accepts takes again.
@@ -643,6 +646,7 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-92 | it. 2 | `tests/test_versions_races.py::test_remove_all_during_a_spanned_take_leaves_it_readable`; `::test_a_rename_during_a_spanned_take_loses_nothing` | Passing |
 | AC-93 | it. 3 | `tests/test_versions_races.py::test_a_pin_that_lands_during_a_trim_keeps_the_version` | Passing |
 | AC-94 | it. 6 | `tests/test_versions_races.py::test_remove_all_of_a_key_being_renamed_is_refused` | Passing |
+| AC-96 | it. 12 | `tests/test_versions_races.py::test_pin_unpin_and_remove_under_a_pending_rename_are_refused` | Passing |
 | AC-95 | it. 5 | `tests/test_versions_races.py::test_a_take_on_the_target_before_the_record_refuses_the_rename` | Passing |
 
 The dropped criteria have no row. No criterion is manual-only.
@@ -706,9 +710,11 @@ The dropped criteria have no row. No criterion is manual-only.
   overwritten. `remove_all` and `rename` leave body rows no head names
   alone for 15 minutes (a take in flight); `purge` removes everything. A
   trim deletes a head only as it read it, so a pin that lands meanwhile
-  keeps it. `remove_all` under a key being renamed is refused; a rename
+  keeps it. `remove_all`, `pin`, `unpin` and `remove` under a key being
+  renamed are refused; sweeps delete heads before bodies; a rename that
+  cannot finish raises `DbContention` and a repeat finishes it; a rename
   whose new key gains versions while it writes its record is refused and
-  the record withdrawn. (AC-91 to AC-95)
+  the record withdrawn. (AC-91 to AC-96)
 - **ADDED** (Contention) — A conditional write that loses its compare is
   tried five times, with a pause of at most 25 ms. `pin`, `unpin` and the
   first write of a `rename` then raise `DbContention` and have changed

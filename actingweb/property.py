@@ -276,7 +276,10 @@ class PropertyStore:
         """Whether a property value may be cached under ``name`` in the
         instance dict: not one of the store's own attributes, and not a name
         the class defines (a cached value would hide the method)."""
-        return name not in _STORE_SLOTS and not hasattr(cls, name)
+        # The class's own MRO, as instance lookup sees it (not the metaclass).
+        return name not in _STORE_SLOTS and not any(
+            name in vars(klass) for klass in cls.__mro__
+        )
 
     def __init__(self, actor_id: str | None = None, config: Any | None = None) -> None:
         self._actor_id = actor_id
@@ -305,7 +308,7 @@ class PropertyStore:
         if "_PropertyStore__initialised" not in self.__dict__:
             return object.__setattr__(self, k, v)
         if v is None:
-            if k in self.__dict__:
+            if k in self.__dict__ and self._cacheable(k):
                 self.__delattr__(k)
         else:
             # A property name with a control character is refused at write

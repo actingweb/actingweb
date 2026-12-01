@@ -1051,6 +1051,19 @@ class _History:
         out.sort(key=lambda p: p[0])
         return out
 
+    def _content_present(self, db: Any, partition: str, vid: str, head: Head) -> bool:
+        """Whether every body row ``head`` names is stored."""
+        if not head.parts:
+            return True
+        prefix = body_prefix(self._scope, vid)
+        rows = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        return all(n in rows for n in body_names(self._scope, vid, head.parts))
+
     def _read_head(
         self, db: Any, partition: str, version_id: str
     ) -> tuple[str, Head] | None:
@@ -1180,13 +1193,16 @@ class _History:
                 body_names(self._scope, version_id, len(parts)), parts, strict=True
             ):
                 db.set(actor_id=partition, name=name, value=part)
-            # Created, never overwritten: a take that minted the same id
-            # (an equal random part) mints again.
-            if db.create_if_not_exists(
-                actor_id=partition,
-                name=head_name(self._scope, version_id),
-                value=encode_head(head),
-            ):
+            # Created, never overwritten. A False whose head holds our bytes
+            # is our own create whose answer was lost (an SDK retry). Another
+            # take that minted the same id (two equal 64-bit random parts) has
+            # had its bodies overwritten by ours; that is accepted as
+            # impossible in practice, and this take mints again.
+            encoded = encode_head(head)
+            name = head_name(self._scope, version_id)
+            if db.create_if_not_exists(actor_id=partition, name=name, value=encoded):
+                break
+            if db.get(actor_id=partition, name=name) == encoded:
                 break
         else:
             raise DbContention("version take", self._store.actor_id)
@@ -1468,7 +1484,7 @@ class _History:
             names, {n[len(head_prefix(self._scope)) :] for n in heads}
         )
         if doomed:
-            db.batch_delete(actor_id=partition, names=sorted(doomed))
+            db.batch_delete(actor_id=partition, names=doomed)
         if raw is not None:
             if not db.delete_if_value_equals(
                 actor_id=partition, name=self._marker_name(), value=raw
@@ -1485,15 +1501,19 @@ class _History:
             for n in names
             if n.startswith(head_prefix(self._scope))
         }
-        out: list[str] = []
+        doomed_heads: list[str] = []
+        doomed_bodies: list[str] = []
         for name in names:
             kind, _sep, tail = name[len(prefix) :].partition("/")
             vid = tail.split("/", 1)[0]
             if vid in versions:
-                out.append(name)
+                (doomed_heads if kind == "h" else doomed_bodies).append(name)
             elif kind == "c" and vid not in heads and _old_enough(vid):
-                out.append(name)
-        return out
+                doomed_bodies.append(name)
+        # Heads first, then bodies (as _delete_version): a reader racing it,
+        # or a fault between the two, sees no version rather than a head
+        # whose join fails.
+        return sorted(doomed_heads) + sorted(doomed_bodies)
 
     # -- pins --
 
@@ -1706,6 +1726,19 @@ class ElementVersions(_History):
             pinned=pinned,
         )
 
+    def remove(self, version_id: str) -> None:
+        """As ``ItemVersions.remove``; refused while the key's history is
+        being renamed (``VersionRenamePending``): the version may already be
+        copied to the new key."""
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        super().remove(version_id)
+
+    def _set_pin(self, version_id: str, pinned: bool) -> None:
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        super()._set_pin(version_id, pinned)
+
     def remove_all(self) -> int:
         """As ``ItemVersions.remove_all``.
 
@@ -1811,7 +1844,9 @@ class ElementVersions(_History):
         # gone stays under the old key, listed.
         moved: set[str] = set()
         copied = 0
-        for _round in range(CONTENTION_TRIES):
+        for round_number in range(CONTENTION_TRIES):
+            if round_number:
+                _contention_pause()
             pending = [vid for vid in self._head_ids(db, partition) if vid not in moved]
             for vid in pending:
                 outcome = self._copy_to(db, partition, target, vid)
@@ -1829,12 +1864,14 @@ class ElementVersions(_History):
             ):
                 return copied
         logger.warning(
-            "VERSION_MARKER_CONTENTION: the rename of %r to %r kept meeting new "
-            "takes; repeat rename() to finish it.",
+            "VERSION_MARKER_CONTENTION: the rename of %r to %r is unfinished "
+            "(%d copied; versions still arriving or the old marker kept "
+            "changing); repeat rename() to finish it.",
             self._names,
             new_key,
+            copied,
         )
-        return copied
+        raise DbContention("version rename", self._store.actor_id)
 
     def _remove_copied(self, db: Any, partition: str, moved: set[str]) -> None:
         """Delete the old key's rows of the versions in ``moved``, and body
@@ -1849,37 +1886,44 @@ class ElementVersions(_History):
         )
         doomed = self._rows_to_sweep(list(names), moved)
         if doomed:
-            db.batch_delete(actor_id=partition, names=sorted(doomed))
+            db.batch_delete(actor_id=partition, names=doomed)
 
     def _withdraw_record(self, db: Any, partition: str, new_key: str) -> None:
-        """Take a rename's record back (one try; a lost compare is logged)."""
-        raw = db.get(actor_id=partition, name=self._marker_name())
-        if raw is None:
-            return
-        current = parse_marker(raw)
-        if current.renaming_to != new_key:
-            return
-        if current.newest is None and not self._head_ids(db, partition):
-            done = db.delete_if_value_equals(
-                actor_id=partition, name=self._marker_name(), value=raw
-            )
-        else:
+        """Take a rename's record back, within the contention budget."""
+        marker = self._marker_name()
+        for attempt in range(CONTENTION_TRIES):
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            if raw is None:
+                return
+            current = parse_marker(raw)
+            if current.renaming_to != new_key:
+                return
+            if current.newest is None and not self._head_ids(db, partition):
+                if db.delete_if_value_equals(
+                    actor_id=partition, name=marker, value=raw
+                ):
+                    return
+                continue
             current.renaming_to = None
-            done = db.set_if_value_equals(
+            if db.set_if_value_equals(
                 actor_id=partition,
-                name=self._marker_name(),
+                name=marker,
                 expected=raw,
                 value=encode_marker(current),
-            )
-        if not done:
-            logger.warning(
-                "VERSION_MARKER_CONTENTION: the rename record of %r to %r could "
-                "not be taken back; repeat rename() with the same key to finish "
-                "it, or remove the versions under %r.",
-                self._names,
-                new_key,
-                new_key,
-            )
+            ):
+                return
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: the rename record of %r to %r could not "
+            "be taken back; takes under %r raise VersionRenamePending until it "
+            "is. Do not repeat the rename while %r holds versions of its own: "
+            "remove them first, or repeat it to merge the two histories.",
+            self._names,
+            new_key,
+            self._names[-1],
+            new_key,
+        )
 
     def _copy_to(
         self, db: Any, partition: str, target: ElementVersions, vid: str
@@ -1898,6 +1942,13 @@ class ElementVersions(_History):
         except ValueError:
             db.set(actor_id=partition, name=head_name(target._scope, vid), value=raw)
             return "copied"
+        copied_head = Head(**{**head.__dict__, "item": list(target.item)})
+        if db.get(
+            actor_id=partition, name=head_name(target._scope, vid)
+        ) == encode_head(copied_head) and target._content_present(
+            db, partition, vid, copied_head
+        ):
+            return "copied"  # an earlier call copied it (a repeat after a fault)
         if head.parts:
             prefix = body_prefix(self._scope, vid)
             rows = (

@@ -411,8 +411,11 @@ Moving an element to another key
 ``rename()`` moves every version with its id, timestamp, digest and pin. It
 records the new key in the old key's marker first, so an interrupted rename
 is listed (``VersionedItem.renaming_to``) and a repeat of the same call
-finishes it. While it is pending, a take or ``remove_all()`` under the old
-key, or a rename to another key, raises ``VersionRenamePending``. A new key
+finishes it. While it is pending, a take, ``pin()``, ``unpin()``,
+``remove()`` or ``remove_all()`` under the old key, or a rename to another
+key, raises ``VersionRenamePending``. A rename that cannot finish in one call
+(versions still arriving, or a marker that keeps changing) raises
+``DbContention`` with what it copied kept; repeat it. A new key
 that already has versions raises ``VersionKeyExists``, also when a take on
 the new key lands while the rename writes its record (the record is then
 taken back).

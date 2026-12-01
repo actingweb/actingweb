@@ -310,3 +310,126 @@ class TestSmallerFindings:
             )
             or {}
         )
+
+
+class TestDuringARename:
+    """Verification 2026-12-01 (second run), Issues A to C."""
+
+    def _pending(self, config: Any, actor: Any) -> Any:
+        old = _store(config, actor).list_element("old")
+        info = old.take(1)
+        with (
+            property_fault(config, "set", lambda *a, **k: True),
+            pytest.raises(DbError),
+        ):
+            old.rename("new")
+        return info
+
+    def test_pin_unpin_and_remove_under_a_pending_rename_are_refused(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Issue B"""
+        info = self._pending(config, actor)
+        el = _store(config, actor).list_element("old")
+        for call in (el.pin, el.unpin, el.remove):
+            with pytest.raises(VersionRenamePending):
+                call(info.id)
+        assert _store(config, actor).list_element("old").rename("new") == 1
+        assert [v.id for v in _store(config, actor).list_element("new").all()] == [
+            info.id
+        ]
+
+    def test_a_withdrawal_that_loses_a_compare_tries_again(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Issue A: a take on the old key moves its marker while the rename
+        withdraws its record; the record still goes."""
+        old = _store(config, actor).list_element("old")
+        old.take("a")
+        cls = type(get_property(config))
+        real = cls.set_if_value_equals
+        calls: list[str] = []
+
+        def racing(self: Any, *a: Any, **k: Any) -> Any:
+            name = str(k.get("name"))
+            if name == "vn/l/old":
+                calls.append(name)
+                if len(calls) == 1:
+                    _store(config, actor).list_element("new").take("intruder")
+                if len(calls) == 2:
+                    # The withdrawal's first compare loses to another write.
+                    raw = get_property(config).get(
+                        actor_id=aid(actor) + "$ver", name=name
+                    )
+                    assert raw is not None
+                    get_property(config).set(
+                        actor_id=aid(actor) + "$ver", name=name, value=raw + " "
+                    )
+            return real(self, *a, **k)
+
+        with patch.object(cls, "set_if_value_equals", racing):
+            with pytest.raises(VersionKeyExists):
+                old.rename("new")
+        assert _store(config, actor).list_element("old").take("b")
+
+    def test_a_repeated_rename_after_a_sweep_fault_finishes(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Issue C: the first rename copied everything and faulted while
+        removing the old key's rows; the repeat finishes without waiting."""
+        old = _store(config, actor).list_element("old")
+        ids = {old.take(BIG).id, old.take("small").id}
+        cls = type(get_property(config))
+        real = cls.batch_delete
+
+        def half(self: Any, *a: Any, **k: Any) -> Any:
+            names = list(k.get("names") or [])
+            if any(n.startswith("v/l/old/") for n in names):
+                real(self, actor_id=k.get("actor_id"), names=names[:1])
+                raise DbError("interrupted (simulated)")
+            return real(self, *a, **k)
+
+        with patch.object(cls, "batch_delete", half), pytest.raises(DbError):
+            old.rename("new")
+        assert _store(config, actor).list_element("old").rename("new") >= 0
+        new = _store(config, actor).list_element("new")
+        assert {v.id for v in new.all()} == ids
+        assert sorted(str(v.content)[:5] for v in new) == sorted([BIG[:5], "small"])
+        assert _store(config, actor).list_element("old").all() == []
+
+
+class TestStoreEdges:
+    def test_deleting_a_property_named_like_a_store_slot_keeps_the_store(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Issue D"""
+        core = ActorInterface(actor).properties.core_store
+        core["_config"] = None
+        core["ok"] = "v"
+        assert core["ok"] == "v"
+
+    def test_names_on_the_metaclass_are_cached(self) -> None:
+        """Issue H"""
+        from actingweb.property import PropertyStore as CoreStore
+
+        assert CoreStore._cacheable("mro")
+        assert not CoreStore._cacheable("replace_if_equal")
+
+    def test_a_head_create_whose_answer_was_lost_is_not_taken_twice(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Issue G: the head was created, the answer lost, the SDK's retry
+        answered False; the take reports that version, and only it."""
+        item = _store(config, actor).property("p")
+        cls = type(get_property(config))
+        real = cls.create_if_not_exists
+
+        def lost_answer(self: Any, *a: Any, **k: Any) -> Any:
+            out = real(self, *a, **k)
+            if "/h/" in str(k.get("name")):
+                return False
+            return out
+
+        with patch.object(cls, "create_if_not_exists", lost_answer):
+            info = item.take("once")
+        assert [v.id for v in item.all()] == [info.id]

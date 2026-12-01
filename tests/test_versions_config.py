@@ -114,6 +114,19 @@ def _calls(store: VersionStore) -> dict[str, Callable[[], Any]]:
         "properties": store.properties,
         "attributes": lambda: store.attributes("b"),
         "buckets": store.buckets,
+        # Phase 2: list elements.
+        "element take": lambda: store.list_element("k").take("x"),
+        "element all": lambda: store.list_element("k").all(),
+        "element rename": lambda: store.list_element("k").rename("k2"),
+        "attribute element take": lambda: store.attribute_list_element("b", "k").take(
+            "x"
+        ),
+        "list_elements": store.list_elements,
+        "attribute_list_elements": lambda: store.attribute_list_elements("b"),
+        "remove_list_elements": lambda: store.remove_list_elements("k"),
+        "remove_attribute_list_elements": lambda: store.remove_attribute_list_elements(
+            "b", "k"
+        ),
     }
 
 

@@ -135,3 +135,36 @@ def test_a_take_writes_the_pinned_rows(config: Any, actor: Any) -> None:
         f"v/p/big/h/{VID}": HEAD_PARTS,
         f"v/p/big/c/{VID}/0000": BODY_0,
     }
+
+
+MARKER_RENAMING = (
+    '{"item":["mem-1"],"newest":{"id":"1796083200000-00000000000000aa",'
+    '"ts":1796083200000,"meta":null},"renaming_to":"mem-9"}'
+)
+HEAD_ELEMENT = (
+    '{"v":1,"item":["mem-1"],"ts":1796083200000,"meta":null,"pos":3,'
+    '"list":"memories","bytes":7,'
+    '"sha256":"015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",'
+    '"digest":"015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",'
+    '"pin":false,"content":{"a":1}}'
+)
+
+
+def test_a_marker_with_a_pending_rename_parses_as_written() -> None:
+    """AC-88 (Phase 2)"""
+    marker = parse_marker(MARKER_RENAMING)
+    assert marker.item == ["mem-1"] and marker.renaming_to == "mem-9"
+    assert marker.newest == {"id": VID, "ts": TS_MS, "meta": None}
+    assert encode_marker(marker) == MARKER_RENAMING
+
+
+def test_an_element_take_writes_the_pinned_rows(config: Any, actor: Any) -> None:
+    """AC-88 (Phase 2): an element head carries position and list name."""
+    versions = actor_versions(actor)
+    with patch("actingweb.versions.new_gen", return_value=VID):
+        versions.list_element("mem-1").take(
+            {"a": 1}, position=3, list_name="memories", timestamp=TS
+        )
+    rows = _rows(config, actor)
+    assert rows[f"v/l/mem-1/h/{VID}"] == HEAD_ELEMENT
+    assert parse_head(HEAD_ELEMENT).pos == 3

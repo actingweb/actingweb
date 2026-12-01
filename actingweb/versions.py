@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CURRENT",
+    "ElementVersions",
     "ItemVersions",
     "NotVersionable",
     "NothingToVersion",
@@ -677,6 +678,21 @@ class VersionStore:
         self._refuse_system_actor()
         return ItemVersions(self, "a", (bucket, name))
 
+    def list_element(self, key: str) -> ElementVersions:
+        """The versions filed under ``key`` for this actor's property lists
+        (one scope for every list of the actor)."""
+        key = _validate_name(key, "element key")
+        self._refuse_system_actor()
+        return ElementVersions(self, "l", (key,))
+
+    def attribute_list_element(self, bucket: str, key: str) -> ElementVersions:
+        """The versions filed under ``key`` for the attribute lists of
+        ``bucket``."""
+        bucket = self._check_bucket(bucket)
+        key = _validate_name(key, "element key")
+        self._refuse_system_actor()
+        return ElementVersions(self, "e", (bucket, key))
+
     # -- listings --
 
     def _markers(self, scope_prefix: str, prefix: str) -> list[tuple[str, Marker]]:
@@ -750,6 +766,17 @@ class VersionStore:
         bucket = self._check_bucket(bucket)
         return self._items(self._markers(f"b/{escape_part(bucket)}/a/", prefix))
 
+    def list_elements(self, prefix: str = "") -> list[VersionedItem]:
+        """The property-list element keys with versions."""
+        return self._items(self._markers("l/", prefix))
+
+    def attribute_list_elements(
+        self, bucket: str, prefix: str = ""
+    ) -> list[VersionedItem]:
+        """The attribute-list element keys of ``bucket`` with versions."""
+        bucket = self._check_bucket(bucket)
+        return self._items(self._markers(f"b/{escape_part(bucket)}/e/", prefix))
+
     def buckets(self) -> list[str]:
         """The buckets that hold attribute or element versions."""
         self._settings()
@@ -770,6 +797,27 @@ class VersionStore:
             if marker.newest and len(marker.item) == 2:
                 found.add(marker.item[0])
         return sorted(found)
+
+    def remove_list_elements(self, prefix: str) -> int:
+        """Remove every property-list element history whose key starts with
+        ``prefix``; return how many versions went."""
+        return self._remove_by_prefix("l", (), prefix)
+
+    def remove_attribute_list_elements(self, bucket: str, prefix: str) -> int:
+        """Remove every element history of ``bucket`` whose key starts with
+        ``prefix``; return how many versions went."""
+        bucket = self._check_bucket(bucket)
+        return self._remove_by_prefix("e", (bucket,), prefix)
+
+    def _remove_by_prefix(self, kind: str, outer: tuple[str, ...], prefix: str) -> int:
+        if not isinstance(prefix, str) or not prefix:
+            raise ValueError("A removal by prefix needs a non-empty prefix")
+        scope_prefix = "l/" if kind == "l" else f"b/{escape_part(outer[0])}/e/"
+        removed = 0
+        for _row, marker in self._markers(scope_prefix, prefix):
+            names = tuple(marker.item)
+            removed += ElementVersions(self, kind, names).remove_all()
+        return removed
 
     # -- erasure --
 
@@ -1547,6 +1595,209 @@ class ItemVersions(_History):
                     config=self._store._config,
                 ).delete_attr(self._names[1])
         self._remove_all(db, partition)
+
+
+class ElementVersions(_History):
+    """The versions filed under a list element's key."""
+
+    def take(
+        self,
+        content: Any,
+        *,
+        metadata: dict[str, Any] | None = None,
+        position: int | None = None,
+        list_name: str | None = None,
+        max_versions: int | None = None,
+        timestamp: datetime | None = None,
+        pinned: bool = False,
+    ) -> VersionInfo:
+        """Store ``content`` (the element as the application passes it) with
+        the ``position`` and ``list_name`` it had. Limits, timestamp and pins
+        as for ``ItemVersions.take``.
+
+        Raises:
+            VersionRenamePending: the key's history is being renamed.
+            ValueError, VersionTooLarge, DbError: as ``ItemVersions.take``.
+        """
+        if position is not None and (
+            isinstance(position, bool) or not isinstance(position, int)
+        ):
+            raise ValueError("position must be an int or None")
+        if list_name is not None:
+            _validate_name(list_name, "list_name")
+        clean, text = self._prepare_content(content)
+        return self._take(
+            clean,
+            text,
+            metadata=metadata,
+            position=position,
+            list_name=list_name,
+            max_versions=max_versions,
+            timestamp=timestamp,
+            pinned=pinned,
+        )
+
+    def _refuse_pending_rename(self, db: Any, partition: str) -> None:
+        raw = db.get(actor_id=partition, name=self._marker_name())
+        if raw is None:
+            return
+        try:
+            pending = parse_marker(raw).renaming_to
+        except ValueError:
+            return
+        if pending is not None:
+            raise VersionRenamePending(
+                f"The history of {self._names!r} is being renamed to "
+                f"{pending!r}; repeat rename() to finish it",
+                pending_key=pending,
+                item=self._names,
+            )
+
+    def rename(self, new_key: str) -> int:
+        """Move every version to ``new_key``, with its id, timestamp, digest
+        and pin; return how many moved.
+
+        The new key is first recorded in the old key's marker, so a repeat
+        after a fault resumes; each version is copied (bodies, head) before
+        the old key's rows go, so every version is under at least one key at
+        any time.
+
+        Raises:
+            ValueError: an invalid key, or the key itself.
+            VersionKeyExists: ``new_key`` has other versions.
+            VersionRenamePending: a rename to another key is pending.
+            DbContention: the record lost five compares; nothing copied.
+        """
+        _settings, db, partition = self._ready()
+        new_key = _validate_name(new_key, "element key")
+        if new_key == self._names[-1]:
+            raise ValueError("rename() needs a key other than the current one")
+        target = ElementVersions(self._store, self._kind, (*self._names[:-1], new_key))
+        marker = self._marker_name()
+        # 1. The record.
+        for attempt in range(CONTENTION_TRIES + 1):
+            if attempt == CONTENTION_TRIES:
+                raise DbContention("version rename", self._store.actor_id)
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            current = parse_marker(raw) if raw is not None else None
+            if current is not None and current.renaming_to is not None:
+                if current.renaming_to != new_key:
+                    raise VersionRenamePending(
+                        f"The history of {self._names!r} is being renamed to "
+                        f"{current.renaming_to!r}",
+                        pending_key=current.renaming_to,
+                        item=self._names,
+                    )
+                break  # resume
+            if target._head_ids(db, partition):
+                raise VersionKeyExists(
+                    f"Key {new_key!r} already has versions", item=target.item
+                )
+            if current is None:
+                if not self._head_ids(db, partition):
+                    return 0
+                record = Marker(
+                    item=list(self._names), newest=None, renaming_to=new_key
+                )
+                if db.create_if_not_exists(
+                    actor_id=partition, name=marker, value=encode_marker(record)
+                ):
+                    break
+                continue
+            current.renaming_to = new_key
+            if db.set_if_value_equals(
+                actor_id=partition,
+                name=marker,
+                expected=raw,
+                value=encode_marker(current),
+            ):
+                break
+        # 2 and 3. Copy each version (bodies, head), then remove only what
+        # was copied; read the old key again until it holds no head that
+        # was not copied (a take that slipped past the record). The old
+        # marker goes last, conditionally: a take that lands after it is
+        # gone stays under the old key, listed.
+        moved: set[str] = set()
+        copied = 0
+        for _round in range(CONTENTION_TRIES):
+            pending = [vid for vid in self._head_ids(db, partition) if vid not in moved]
+            for vid in pending:
+                if self._copy_to(db, partition, target, vid):
+                    copied += 1
+                moved.add(vid)  # copied, or removed meanwhile
+            target._upkeep(db, partition)
+            self._remove_copied(db, partition, moved)
+            if any(vid not in moved for vid in self._head_ids(db, partition)):
+                continue
+            raw = db.get(actor_id=partition, name=marker)
+            if raw is None or db.delete_if_value_equals(
+                actor_id=partition, name=marker, value=raw
+            ):
+                return copied
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: the rename of %r to %r kept meeting new "
+            "takes; repeat rename() to finish it.",
+            self._names,
+            new_key,
+        )
+        return copied
+
+    def _remove_copied(self, db: Any, partition: str, moved: set[str]) -> None:
+        """Delete the old key's rows of the versions in ``moved``, and body
+        rows no head names."""
+        prefix = item_prefix(self._scope)
+        names = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        heads = {
+            n[len(head_prefix(self._scope)) :]
+            for n in names
+            if n.startswith(head_prefix(self._scope))
+        }
+        doomed: list[str] = []
+        for name in names:
+            rest = name[len(prefix) :]
+            kind, _sep, tail = rest.partition("/")
+            vid = tail.split("/", 1)[0]
+            if vid in moved or (kind == "c" and vid not in heads):
+                doomed.append(name)
+        if doomed:
+            db.batch_delete(actor_id=partition, names=sorted(doomed))
+
+    def _copy_to(
+        self, db: Any, partition: str, target: ElementVersions, vid: str
+    ) -> bool:
+        found = self._read_head(db, partition, vid)
+        if found is None:
+            return False
+        raw, head = found
+        if head.parts:
+            prefix = body_prefix(self._scope, vid)
+            rows = (
+                db.get_range(actor_id=partition, lower=prefix, upper=upper_of(prefix))
+                or {}
+            )
+            for i, name in enumerate(body_names(self._scope, vid, head.parts)):
+                if name not in rows:
+                    return False
+                db.set(
+                    actor_id=partition,
+                    name=body_names(target._scope, vid, head.parts)[i],
+                    value=rows[name],
+                )
+        head.item = list(target.item)
+        db.set(
+            actor_id=partition,
+            name=head_name(target._scope, vid),
+            value=encode_head(head),
+        )
+        del raw
+        return True
 
 
 def library_bucket_check() -> Callable[[str], bool]:

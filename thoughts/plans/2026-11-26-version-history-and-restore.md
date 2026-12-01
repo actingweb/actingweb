@@ -35,6 +35,18 @@ starts on `release/4.1.0-version-history`, cut from `master` after the
   run a hook is stated per kind, a take inside a put hook is pinned
   (AC-86), and the references in What Already Exists and Phase 1 are
   re-pinned to the merged tree. Approval removed.
+- **2026-12-01**: Checked after `master` (4.0.0rc6) was merged into the
+  branch. The references to `attribute.py` and `db/protocols.py` in
+  Decisions and What Already Exists are re-pinned to the merged tree; the
+  line numbers in the 2026-11-30 entry above, in Removed Phases and in the
+  Evaluation Notes are as they were when written. Three things follow
+  from rc6 and from the check (owner, "update all"): the rows a version
+  is stored in are pinned as literals, as PLS-D12 now asks of every new
+  stored shape (AC-88); a conditional write that keeps losing stops after
+  five tries, as rc6's pending queue does, and `pin`, `unpin` and the
+  start of a `rename` then raise `DbContention` (AC-89, AC-90); and the
+  attribute write-back passes `strict=True`, so a store fault is not read
+  as a lost race. No earlier decision changed; the plan stays unapproved.
 
 ## Overview
 
@@ -76,7 +88,7 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   then writes on the condition that the item still holds it never
   overwrites a value nobody versioned: `update_by_handle` for a list
   element, `conditional_update_attr` for an attribute (it exists,
-  `attribute.py:495`), and `replace_if_equal` for a property (added here).
+  `attribute.py:499`), and `replace_if_equal` for a property (added here).
   A plain write between a take and a plain write-back is overwritten as by
   any second write.
 - **Conditional property writes** [Added 2026-11-30] (owner):
@@ -87,7 +99,7 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   backend has, and work with versioning off. A successful one runs the put
   hook (not the delete) and registers the diff of the plain write. A name
   that is reverse-lookup indexed is refused: the conditional backend calls
-  do no lookup maintenance (`db/protocols.py:616-618`).
+  do no lookup maintenance (`db/protocols.py:617-619`).
 - **Which writes run a hook** [Added 2026-11-30, a correction]: only a
   property's put does, in Python (`interface/property_store.py:136`). A
   Python delete of a property, every attribute call and every Python list
@@ -148,7 +160,7 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   independent of the list limits; each listed version reports its bytes.
 - **Falsy content** (plan) [Updated 2026-11-27, a correction]: content a
   write would store as a delete is refused. For an attribute that is any
-  falsy value (`attribute.py:446-452`). For a property it is `None` and
+  falsy value (`attribute.py:450-456`). For a property it is `None` and
   `""` only: a property write encodes `0`, `False`, `[]` and `{}` to JSON
   text before its empty check (`db/dynamodb/property.py:235-248`, the same
   in PostgreSQL) and stores them.
@@ -164,6 +176,26 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **Order** (plan): every id is minted above the item's newest stored id,
   so a version just written is always `-1`. Two hosts writing at once can
   still tie-break by the random part.
+- **Stored-format pins** [Added 2026-12-01] (owner; PLS-D12): the marker,
+  the head (content inline, and with `parts`) and the body rows are pinned
+  as literal rows in a codec test of their own. The literals are the rows
+  4.1.0 writes; a later plan that changes one adds its literal and keeps
+  these.
+- **Lost compares are bounded** [Added 2026-12-01] (owner; the rule of
+  rc6's pending queue, SUB-3): every loop on a conditional write makes at
+  most five tries, with a pause of at most 25 ms between them. When it
+  runs out, a call whose whole effect is that write raises `DbContention`
+  and has changed nothing: `pin`, `unpin`, and the record a `rename`
+  writes first. Marker upkeep after a take or a removal logs a WARNING
+  naming contention and returns: the version is stored or gone, and
+  `all()` and the next take repair the marker, as after a marker fault. A
+  store fault is a `DbError` at once, after one try.
+- **Attribute write-back is strict** [Added 2026-12-01] (owner):
+  `conditional_update_attr` answers `False` for a store fault unless
+  `strict=True` is passed (`db/protocols.py:30-35`), and the loop the
+  guide shows removes the version on `False`. The guide and the test that
+  pins the loop pass `strict=True`; `create_attr_if_absent` and the
+  property calls raise on a fault as they are.
 - **Long names** (plan): a name part whose escaped form is over 240 bytes
   is filed under its SHA-256; the marker and head carry the full name.
 
@@ -241,7 +273,7 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   no-control-character key rule, reused for names and keys.
 - `DbPropertyProtocol` `set`, `get`, `get_range(keys_only=)`,
   `get_last_in_range`, `batch_delete` - all Phase 1 needs. `get_range` is
-  inclusive at both ends and unordered (`db/protocols.py:386-411`), so the
+  inclusive at both ends and unordered (`db/protocols.py:387-412`), so the
   store passes a sentinel upper bound and sorts; it and
   `get_last_in_range` compare bytewise on PostgreSQL
   (`db/postgresql/property.py:762-775`).
@@ -252,14 +284,14 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   - the normal write an application restores with (hook, previous value,
   write, diff) and the delete `delete_with_versions` calls.
 - `DbPropertyProtocol.create_if_not_exists`, `set_if_value_equals`,
-  `delete_if_value_equals` (`db/protocols.py:518`, `:588`, `:545`) - what
+  `delete_if_value_equals` (`db/protocols.py:519`, `:589`, `:546`) - what
   the three conditional property writes call; `expected` is the raw stored
   string, and none maintains the lookup table.
-- `attribute.py:495` `conditional_update_attr`, `:596`
-  `create_attr_if_absent`, `:643` `delete_attr_if_data_equals` - the
+- `attribute.py:499` `conditional_update_attr`, `:600`
+  `create_attr_if_absent`, `:647` `delete_attr_if_data_equals` - the
   attribute's conditional writes, compared by JSON value (SFT-8); used as
   they are.
-- `attribute.py:160` `InternalStore.replace_if_equal`, `:194`
+- `attribute.py:163` `InternalStore.replace_if_equal`, `:197`
   `set_if_absent` - the names the property calls copy.
 - `db/dynamodb/property.py:233-243` and `_serialize_property_value`
   (`:60`, and `db/postgresql/property.py:23`) - how a write encodes a value; the conditional writes encode
@@ -485,13 +517,30 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **AC-87** (plan: no upgrade effect) — The conditional property writes
   work with versioning not configured.
 
+*Added 2026-12-01 (check after the merge of rc6)*
+- **AC-88** (owner: PLS-D12) — A marker row, a head row with inline
+  content, a head row with `parts` and its body rows, written down as
+  literals, are read back with every field they carry, and a take with a
+  fixed clock and id writes those rows byte for byte; so is a marker
+  that records a pending rename.
+- **AC-89** (owner: contention) — When the conditional write of `pin`,
+  of `unpin` or of the record a `rename` starts with loses its compare
+  five times, the call raises `DbContention`, the head or marker is as
+  the other writers left it and a rename has copied nothing; one that
+  loses fewer times succeeds.
+- **AC-90** (owner: contention) — When a take's marker advance loses its
+  compare five times, the take returns its version, `all()` lists it, a
+  WARNING names the contention, and after that `all()` the marker names
+  the newest version.
+
 ## Traceability
 
 `C` `tests/test_versions_config.py`, `S` `tests/test_versions_store.py`,
 `I` `tests/test_versions_invisibility.py`, `X`
 `tests/test_versions_removal.py`, `E`
 `tests/test_versions_elements.py`, `O` `tests/test_versions_command.py`,
-`H` `tests/integration/test_versions_http.py`. `P` `tests/test_property_conditional_writes.py`. All but `H` build their
+`H` `tests/integration/test_versions_http.py`. `P` `tests/test_property_conditional_writes.py`,
+`K` `tests/test_versions_codec.py`. All but `H` build their
 config with `versions_config`, which follows `DATABASE_BACKEND`.
 
 | AC | Phase | Test | Status |
@@ -564,6 +613,9 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-85 | 1 | `S::test_pin_and_unpin_change_one_version`; `S::test_an_unpinned_old_version_goes_at_the_next_limited_take`; `S::test_pin_of_an_unknown_id_or_an_index_is_refused` | Not run |
 | AC-86 | 1 | `S::test_a_take_inside_a_put_hook_holds_the_replaced_value` (through `actor.properties[name] = v`, and through `replace_if_equal`) | Not run |
 | AC-87 | 1 | `P::test_conditional_writes_work_without_versioning` (the whole of `P` runs with versioning off) | Not run |
+| AC-88 | 1, 2 | `K::test_a_marker_parses_as_written`; `K::test_a_head_with_inline_content_parses_as_written`; `K::test_a_head_with_parts_and_its_bodies_read_back`; `K::test_a_take_writes_the_pinned_rows` (inline and spanned; pinned, with a caller timestamp); `K::test_a_marker_with_a_pending_rename_parses_as_written` (Phase 2) | Not run |
+| AC-89 | 1, 2 | `S::test_a_pin_that_keeps_losing_raises_contention_and_changes_nothing` (`pin` and `unpin`; control: four losses, then it wins); `S::test_a_store_fault_in_pin_is_a_db_error_after_one_try`; `E::test_a_rename_whose_record_keeps_losing_raises_contention_and_copies_nothing` | Not run |
+| AC-90 | 1 | `S::test_a_marker_advance_that_keeps_losing_is_logged_and_repaired`; `S::test_a_lost_compare_pauses_before_the_next_try` | Not run |
 
 The dropped criteria have no row. No criterion is manual-only.
 
@@ -618,6 +670,15 @@ The dropped criteria have no row. No criterion is manual-only.
   timestamps.
 - **DECISION** — Versioning writes no store-layout marker: it adds rows
   and re-lays none.
+- **ADDED** (Stored format) — The marker, head and body rows 4.1.0 writes
+  are pinned as literals in `tests/test_versions_codec.py`; a plan that
+  changes one adds its literal and keeps these (PLS-D12). (AC-88)
+- **ADDED** (Contention) — A conditional write that loses its compare is
+  tried five times, with a pause of at most 25 ms. `pin`, `unpin` and the
+  first write of a `rename` then raise `DbContention` and have changed
+  nothing; marker upkeep logs a WARNING and is repaired by the next
+  `all()` or take. A store fault is a `DbError` after one try. (AC-89,
+  AC-90)
 - **DECISION** — A take racing an actor delete is not prevented: it can
   leave rows that `actingweb-versions purge` removes.
 - **DECISION** — A process on 4.0.x does not know `$ver`: versioning is
@@ -772,7 +833,9 @@ only (`create_if_not_exists`, `set_if_value_equals`,
 `delete_if_value_equals`): it is created before an item's first head,
 advanced after a head only to a higher id, re-pointed or deleted after a
 removal only if unchanged since it was read. A lost compare re-reads and
-tries again; `all()` and the next take repair a marker that lags. A marker
+tries again, five tries in all with a pause of at most 25 ms between
+them; after the fifth the upkeep logs a WARNING naming contention and
+returns. `all()` and the next take repair a marker that lags. A marker
 with no newest version is not listed.
 
 No backend protocol method is added. The store uses `set`, `get`,
@@ -787,7 +850,9 @@ means the app-wide value. A take cannot ask for "unlimited" when an
 app-wide limit is set.
 
 Pins: `pin` and `unpin` rewrite the head with `set_if_value_equals` and
-re-read on a lost compare; a head removed meanwhile is `VersionNotFound`.
+re-read on a lost compare; a head removed meanwhile is `VersionNotFound`,
+and a fifth lost compare is `DbContention` (`actingweb.db.exceptions`, a
+`DbError`: an integration answers it 503 and logs a WARNING).
 The marker does not carry the flag. A trim reads the item's head names,
 and for each one older than the newest N a point read of its head, as
 before; it now skips the pinned ones, so each pinned version older than
@@ -948,9 +1013,12 @@ the newest N costs every limited take one point read.
   (the write's own refusal, pinned here because the guide relies on it).
 - Added 2026-11-30:
   - `S::test_an_attribute_take_then_conditional_update_loses_no_value` -
-    take the data read, `conditional_update_attr(name, old_data=that)`; a
+    take the data read, `conditional_update_attr(name, old_data=that,
+    strict=True)` [Updated 2026-12-01]; a
     second writer in between makes it `False` and its data stays (the
     attribute's own call, pinned because the guide relies on it);
+    `S::test_a_store_fault_in_the_strict_attribute_write_back_raises_and_keeps_the_version`
+    (control: without `strict` the same fault answers `False`);
     `S::test_a_deleted_attribute_is_written_back_with_create_attr_if_absent`.
   - `S::test_a_property_take_then_replace_if_equal_loses_no_value` and
     `S::test_a_deleted_property_is_written_back_with_set_if_absent` - the
@@ -976,6 +1044,8 @@ the newest N costs every limited take one point read.
   - `S::test_a_take_inside_a_delete_route_hook_holds_the_deleted_value`
     (`H`: an HTTP `DELETE` whose hook takes a version; a Python `del` runs
     no hook, pinned by `S::test_a_python_delete_runs_no_hook`).
+- Added 2026-12-01: the rows of AC-88 to AC-90 in the Traceability table;
+  `S::test_a_removal_whose_marker_write_keeps_losing_is_logged_and_repaired`.
 
 ### Failure Scenarios
 
@@ -1021,6 +1091,15 @@ the newest N costs every limited take one point read.
   marker), leaves versions behind at an actor delete and does not clear
   them at a create; `actingweb-versions purge` from 4.1 removes them -
   stated in the migration guide.
+- Many hosts take versions of one item at once - each marker advance may
+  lose five compares; the versions are all stored and listed, the marker
+  lags until the next `all()` or take, and the keys listing can show an
+  older newest version meanwhile - AC-90, stated in the guide.
+- `pin` or `unpin` under the same load - `DbContention`, nothing changed;
+  the application repeats the call - AC-89, stated in the guide.
+- A store fault during an attribute write-back - with `strict=True` it
+  raises and the version taken stays; the application does not remove it
+  as a duplicate - tested, stated in the guide.
 
 ### Verification
 
@@ -1054,6 +1133,10 @@ the newest N costs every limited take one point read.
     left is copied too.
   - `rename` copies a head as it is, so the id, timestamp, digest and pin
     go with it.
+  - The record is written with the bounded compare (Decisions): after
+    five lost compares `rename` raises `DbContention` before any copy.
+    The marker writes that follow it are upkeep: logged, and finished by
+    a repeat.
   - Removal by prefix refuses an empty prefix.
   - A key is the application's string, stored as given; it is validated as
     an `append_once` key is.
@@ -1119,7 +1202,10 @@ built. `docs/` and the changelog name no consumer.
     `create_attr_if_absent`, `update_by_handle`) and the loop built on it:
     take what was read, write on that condition, on `False` remove the
     version by its id, re-read and decide; a `False` can also be this
-    call's own write retried by the SDK; which writes run a hook, per
+    call's own write retried by the SDK; `conditional_update_attr` is
+    called with `strict=True`, without which a store fault is `False`
+    too; `pin`, `unpin` and `rename` can raise `DbContention` under
+    concurrent writers of the same item, and are repeated; which writes run a hook, per
     kind, and that a Python delete and the Python list calls run none;
     taking a version inside a put or delete hook as the application's own
     automatic versioning (a hook reaches the store with
@@ -1474,6 +1560,9 @@ Review of 2026-11-30, after `master` (4.0.0rc5) was merged into the branch:
 | 109 | Review after merge | CHANGELOG rc5 "``items_with_handles(resolve=False)`` skipped a spanned item's bodies, but the item's slot held only ``UNRESOLVED``" - the guide's "take the value the handle read" has no value for such a handle. | Folded: guide and `E::test_an_element_take_then_update_by_handle_loses_no_value` |
 | 110 | Review after merge | plan Interfaces `VersionInfo: id, timestamp, metadata, position, list_name, bytes` with a `sha256` in the head only - an application cannot tell unchanged content, give imported history its dates, or keep a checkpoint past the limit. | User decided: digest, caller timestamp, pins (AC-82 to AC-85) |
 | 111 | Review after merge | memory rule of 2026-11-29 "a valid request from Emm while it adopts 4.0.0 is planned into 4.0.0" against the three todos filed 2026-11-27. | User decided: 4.1.0 stands, the todos stay |
+| 112 | Check after the rc6 merge | `thoughts/specs/property-lists.md` PLS-D12 "A plan that changes a stored shape adds the new literal and keeps the old ones" - the version rows are a new stored shape with no literal pin. | User decided: pinned (AC-88) |
+| 113 | Check after the rc6 merge | `callback_processor.py:656` `for attempt in range(self._PENDING_SWAP_TRIES)` and `:679` `raise DbContention` - the plan's "re-reads and tries again" had no bound. | User decided: five tries, `DbContention` or a logged repair (AC-89, AC-90) |
+| 114 | Check after the rc6 merge | `db/protocols.py:30-35` "`conditional_update_attr` answer False on a fault"; `attribute.py:507` `strict: bool = False` - the guide's loop removes the version on `False`. | User decided: the write-back passes `strict=True` |
 
 **Unverified notes** (concerns that could not cite a line):
 - PostgreSQL may use the primary key for `starts_with` only under C collation; no `EXPLAIN` was run.

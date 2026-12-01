@@ -5,6 +5,20 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.0.0rc6: December 1, 2026
+---------------------------
+
+.. note::
+
+   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
+   here") before upgrading.** From 4.0.0rc5 there is no new upgrade step:
+   no migration, no new operator command to run. Client registration
+   refuses more shapes of ``redirect_uris``, and a stored URI it refuses
+   authorises nothing (a WARNING names the client, which registers again).
+   A custom attribute backend's ``conditional_update_attr`` must take
+   ``strict``. An ``async def`` MCP tool, prompt or resource now runs on
+   Flask.
+
 SECURITY
 ~~~~~~~~
 

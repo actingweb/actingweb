@@ -43,32 +43,6 @@ application is in. Each part opens with a line that says when to skip it:
 The upgrade, in order
 ---------------------
 
-.. note::
-
-   **Installing the release candidate** (this note goes at 4.0.0). 4.0.0rc3
-   is published on TestPyPI, not PyPI. With Poetry, add TestPyPI as a second
-   source that only a pinned package uses, and pin the package to it:
-
-   .. code-block:: toml
-
-      [[tool.poetry.source]]
-      name = "testpypi"
-      url = "https://test.pypi.org/simple/"
-      priority = "explicit"
-
-      [tool.poetry.dependencies]
-      actingweb = {version = "4.0.0rc3", source = "testpypi"}
-
-   Every other package still resolves from PyPI. With pip, install the
-   package alone from TestPyPI, then its dependencies and extras from PyPI
-   (TestPyPI's own copies of some dependencies, ``fastapi`` among them, do
-   not install):
-
-   .. code-block:: bash
-
-      pip install --no-deps --index-url https://test.pypi.org/simple/ actingweb==4.0.0rc3
-      pip install "actingweb[fastapi]==4.0.0rc3"   # the extras you use
-
 **Dependencies.** Raise a pin on ``pyjwt`` in the application's own
 requirements to 2.15 or later (below 3), or the install does not resolve:
 4.0 requires ``pyjwt>=2.15,<3``. A deployment that resolves its own

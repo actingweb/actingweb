@@ -256,10 +256,11 @@ another request wrote in between.
 - On DynamoDB an ``expected`` that is not a string costs one consistent read before
   the conditional delete; a string is compared in the delete's own condition.
 - A row that holds ``NaN`` or ``Infinity`` (possible only on DynamoDB, written before
-  4.0.0rc4) is not JSON: passing its data back as ``expected`` raises
+  4.0) is not JSON: passing its data back as ``expected`` raises
   ``UnserialisableValue``. A sweep that may meet such a row catches it and removes the
   row with ``delete_attr``. A DynamoDB row an earlier release wrote that cannot be
-  read back at all (see the changelog for 4.0.0rc4) raises ``DbError`` from every
+  read back at all (one written as a dict whose one key is a DynamoDB type name, such as
+  ``{"S": "x"}``; see the 4.0.0 changelog) raises ``DbError`` from every
   read, ``get_bucket`` included; ``delete_attr`` removes it.
 
 Writes are bound to their bucket (v4.0+)

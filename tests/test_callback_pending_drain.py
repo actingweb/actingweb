@@ -34,6 +34,15 @@ from actingweb.interface.actor_interface import ActorInterface
 from actingweb.subscription import Subscription
 from tests._adoption_helpers import make_config
 
+
+@pytest.fixture(autouse=True)
+def _no_pg_delete_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests count the log lines of the pending queue; the CI matrix
+    turns on PostgreSQL's delete diagnostics, whose WARNING lines would be
+    counted too."""
+    monkeypatch.delenv("ACTINGWEB_PG_DELETE_DIAGNOSTICS", raising=False)
+
+
 BACKEND = os.environ.get("DATABASE_BACKEND", "dynamodb")
 
 

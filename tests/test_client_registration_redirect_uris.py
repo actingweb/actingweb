@@ -162,6 +162,19 @@ def test_a_stored_unsafe_uri_matches_nothing(
         assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb") is True
 
 
+def test_a_stored_fragment_still_matches_exactly(
+    registry: MCPClientRegistry,
+) -> None:
+    """Iteration 2's decision: registration refuses a fragment, but a URI an
+    earlier release stored with one still matches exactly. A fragment does
+    not change where the code goes, so the row keeps working; another
+    fragment or none does not match."""
+    _seed(registry, ["https://a.example/cb#x"])
+    assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb#x") is True
+    assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb") is False
+    assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb#y") is False
+
+
 @pytest.mark.parametrize("value", [None, 7, ["https://a.example/cb"]])
 def test_a_non_string_redirect_uri_is_not_valid(
     registry: MCPClientRegistry, value: Any

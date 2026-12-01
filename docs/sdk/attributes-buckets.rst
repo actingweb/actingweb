@@ -259,7 +259,8 @@ another request wrote in between.
   4.0) is not JSON: passing its data back as ``expected`` raises
   ``UnserialisableValue``. A sweep that may meet such a row catches it and removes the
   row with ``delete_attr``. A DynamoDB row an earlier release wrote that cannot be
-  read back at all (see the changelog for 4.0.0, a dict whose one key is a DynamoDB type name) raises ``DbError`` from every
+  read back at all (one written as a dict whose one key is a DynamoDB type name, such as
+  ``{"S": "x"}``; see the 4.0.0 changelog) raises ``DbError`` from every
   read, ``get_bucket`` included; ``delete_attr`` removes it.
 
 Writes are bound to their bucket (v4.0+)

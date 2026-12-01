@@ -1025,7 +1025,7 @@ Performance Benefits
 
 **FastAPI**: Async hooks execute natively without thread pool overhead, allowing true concurrent execution.
 
-**Flask**: Async hooks are executed via ``asyncio.run()``, providing compatibility with async libraries.
+**Flask**: Async hooks are executed via ``asyncio.run()``, providing compatibility with async libraries. Each call gets an event loop of its own, and nothing started on that loop outlives the hook; see "Framework-Specific Behavior" below for what that loses.
 
 Async Method Hooks
 ~~~~~~~~~~~~~~~~~~
@@ -1132,9 +1132,32 @@ Framework-Specific Behavior
   - Uses ``AsyncMethodsHandler`` and ``AsyncActionsHandler`` automatically
 
 **Flask**:
-  - Async hooks are executed via ``asyncio.run()``
-  - Compatible with async libraries but not truly concurrent
+  - Async hooks are executed via ``asyncio.run()``, on ``/actions``,
+    ``/methods`` and ``/mcp`` (tools, prompts and resources) alike
+  - Compatible with async libraries but not truly concurrent: each call
+    runs in an event loop of its own, so a client, lock or session bound
+    to another loop cannot be used inside it
   - Falls back to standard ``MethodsHandler`` and ``ActionsHandler``
+  - **No task outlives the hook.** The loop is closed when the hook
+    returns, and every task still running on it is cancelled, the
+    library's own included: the subscription callbacks of the hook's
+    property and list writes (unless the application uses
+    ``with_sync_callbacks()``, which makes a write wait for its
+    callbacks), the application's async subscription data hooks started
+    during a sync, and the peer notification of a permission change
+    (``store_permissions_async``). A subscriber that missed a callback
+    catches up at its next callback or poll. Use ``with_sync_callbacks()``
+    on Flask when async hooks write subscribed data.
+  - **A timeout inside the hook does not bound the request.** Closing the
+    loop waits for every thread the hook started on it
+    (``asyncio.to_thread``, ``loop.run_in_executor`` with the default
+    executor), so a hook whose ``asyncio.wait_for`` gives up on a blocking
+    call returns its answer only when that call ends: without a limit on
+    Python 3.11, up to five minutes from 3.12 on. Bound the blocking call
+    itself (a client timeout), not only the ``await``.
+  - A ``RuntimeError`` the hook raises reaches the caller as raised; a
+    cancellation inside the hook's loop reaches it as a ``RuntimeError``
+    naming the hook, which the handlers answer as any other failure
 
 Best Practices
 ~~~~~~~~~~~~~~

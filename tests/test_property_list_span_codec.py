@@ -367,6 +367,246 @@ def test_wrap_without_a_head_is_the_rc4_literal() -> None:
     assert env.span.head is None
 
 
+# Spanned items with head fields exactly as 4.0.0rc5 stores them (plan
+# thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md, Part A).
+# Captured from the tag, not written by hand: in a tree made with
+# ``git archive v4.0.0rc5 actingweb tests | tar -x``, this script printed
+# every row, and the rows below are pasted from its output (the body rows
+# as runs of their repeated character, sliced where the tag cut them):
+#
+#   import datetime as dt, itertools, json, os, sys
+#   sys.path.insert(0, os.getcwd())
+#   import actingweb
+#   assert actingweb.__file__.startswith(os.getcwd()), actingweb.__file__
+#   import actingweb.list_core as list_core, actingweb.property_list as property_list
+#   from actingweb.config import Config
+#   from tests.test_property_list_integrity import FakePropertyDb
+#   gens = iter(["1796025600000-5c0ffee5c0ffee50", "1796025600001-a11c0de0a11c0de0",
+#                "1796025600002-70c070c070c070c0", "1796025600003-6e6e6e6e6e6e6e6e"])
+#   list_core.new_gen = lambda: next(gens)       # the generations and the append token
+#   class Clock(dt.datetime):                    # the meta row's timestamps
+#       @classmethod
+#       def now(cls, tz=None): return cls(2026, 11, 30, 12, 0, 0, 123456)
+#   list_core.datetime = property_list.datetime = Clock
+#   store = {}
+#   property_list.get_property = lambda config: FakePropertyDb(store)
+#   names = ["id", "title", "n", "ratio", "ok", "none", "folder", "preview"]
+#   config = Config(database="dynamodb", list_item_span_threshold=2_000,
+#                   list_item_max_bytes=20_000,
+#                   list_head_fields={"property_lists": {"docs": names, "keyed": names},
+#                                     "max_bytes": 256})
+#   item = {"id": "d1", "title": "Привет мир", "n": 3, "ratio": 1.5, "ok": True,
+#           "none": None, "preview": "p" * 300, "body": "b" * 5000}
+#   cut = {"id": "i" * 300, "title": "t" * 300, "preview": "p" * 300, "body": "c" * 5000}
+#   docs = property_list.ListProperty("rc5-actor", "docs", config)
+#   docs.append(item)
+#   docs.append(cut)
+#   property_list.ListProperty("rc5-actor", "keyed", config).append_once(item, key="k1")
+#   h0, h1 = (json.loads(store[("rc5-actor", f"list:docs-#a{i}")])["span"]["head"]
+#             for i in (0, 1))
+#   # a head that cannot fit its bookkeeping is stored with no ``head`` at all
+#   assert set(h0) == {"f", "no", "cut"} and h0["f"] and h1["f"] == {} and h1["cut"]
+#   json.dump([[a, n, v] for (a, n), v in sorted(store.items())], sys.stdout,
+#             ensure_ascii=False)
+_RC5_NAMES = ["id", "title", "n", "ratio", "ok", "none", "folder", "preview"]
+_RC5_GEN = "1796025600000-5c0ffee5c0ffee50"
+_RC5_CUT_GEN = "1796025600001-a11c0de0a11c0de0"
+_RC5_ITEM = {
+    "id": "d1",
+    "title": "Привет мир",
+    "n": 3,
+    "ratio": 1.5,
+    "ok": True,
+    "none": None,
+    "preview": "p" * 300,
+    "body": "b" * 5000,
+}
+_RC5_CUT_ITEM = {
+    "id": "i" * 300,
+    "title": "t" * 300,
+    "preview": "p" * 300,
+    "body": "c" * 5000,
+}
+_RC5_FIELDS = (
+    ("id", "d1"),
+    ("title", "Привет мир"),
+    ("n", 3),
+    ("ratio", 1.5),
+    ("ok", True),
+    ("none", None),
+)
+_RC5_SHA = "e9e70b1049d0c95f06a1484a00c0ae814a261e6860e6de0710d73fdaa133dcdc"
+_RC5_HEAD = (
+    '{"__aw_env": 1, "span": {"gen": "1796025600000-5c0ffee5c0ffee50", '
+    '"parts": 3, "bytes": 5455, "sha256": '
+    '"e9e70b1049d0c95f06a1484a00c0ae814a261e6860e6de0710d73fdaa133dcdc", '
+    '"head": {"f": {"id": "d1", "title": "Привет мир", "n": 3, "ratio": 1.5, '
+    '"ok": true, "none": null}, "no": ["folder"], "cut": ["preview"]}}}'
+)
+_RC5_CUT_HEAD = (
+    '{"__aw_env": 1, "span": {"gen": "1796025600001-a11c0de0a11c0de0", '
+    '"parts": 3, "bytes": 5950, "sha256": '
+    '"922f95e24057c7e10ecd6bbf2c5bc038941c43e9d3d61e952f59c86bea003e52", '
+    '"head": {"f": {}, "no": ["n", "ratio", "ok", "none", "folder"], '
+    '"cut": ["id", "title", "preview"]}}}'
+)
+_RC5_KEY = "ca2a1f0c1828839aedcf34441d37be2b43cc9edbd614508ac775647a12749dc4"
+_RC5_TOK = "1796025600002-70c070c070c070c0"
+_RC5_KEYED_HEAD = (
+    '{"__aw_env": 1, "key": '
+    '"ca2a1f0c1828839aedcf34441d37be2b43cc9edbd614508ac775647a12749dc4", '
+    '"tok": "1796025600002-70c070c070c070c0", "span": {"gen": '
+    '"1796025600003-6e6e6e6e6e6e6e6e", "parts": 3, "bytes": 5455, "sha256": '
+    '"e9e70b1049d0c95f06a1484a00c0ae814a261e6860e6de0710d73fdaa133dcdc", '
+    '"head": {"f": {"id": "d1", "title": "Привет мир", "n": 3, "ratio": 1.5, '
+    '"ok": true, "none": null}, "no": ["folder"], "cut": ["preview"]}}}'
+)
+_RC5_META = (
+    '{"format": 2, "created_at": "2026-11-30T12:00:00.123456", '
+    '"updated_at": "2026-11-30T12:00:00.123456", "item_type": "json", '
+    '"chunk_size": 1, "version": "1.0", "count_hint": 2, "description": "", '
+    '"explanation": "", "format_ever_changed": false}'
+)
+# The two bodies as rc5 stored them: the item's JSON, ASCII-escaped.
+_RC5_BODY = (
+    '{"id": "d1", "title": '
+    '"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442 \\u043c\\u0438\\u0440", '
+    '"n": 3, "ratio": 1.5, "ok": true, "none": null, "preview": "'
+    + "p" * 300
+    + '", "body": "'
+    + "b" * 5000
+    + '"}'
+)
+_RC5_CUT_BODY = (
+    '{"id": "'
+    + "i" * 300
+    + '", "title": "'
+    + "t" * 300
+    + '", "preview": "'
+    + "p" * 300
+    + '", "body": "'
+    + "c" * 5000
+    + '"}'
+)
+
+
+def _rc5_config() -> Any:
+    from actingweb.config import Config
+
+    return Config(
+        database="dynamodb",
+        list_item_span_threshold=2_000,
+        list_item_max_bytes=20_000,
+        list_head_fields={"property_lists": {"docs": _RC5_NAMES}, "max_bytes": 256},
+    )
+
+
+def _rc5_rows() -> dict[tuple[str, str], str]:
+    actor, aux = "rc5-actor", "rc5-actor$aux"
+    rows = {
+        (actor, "list:docs-meta"): _RC5_META,
+        (actor, "list:docs-#a0"): _RC5_HEAD,
+        (actor, "list:docs-#a1"): _RC5_CUT_HEAD,
+    }
+    for gen, body, cuts in (
+        (_RC5_GEN, _RC5_BODY, (0, 2000, 4000, 5455)),
+        (_RC5_CUT_GEN, _RC5_CUT_BODY, (0, 2000, 4000, 5950)),
+    ):
+        assert len(body) == cuts[-1]
+        for i in range(3):
+            rows[(aux, f"list:docs-$span-{gen}-p{i:04d}")] = body[cuts[i] : cuts[i + 1]]
+    return rows
+
+
+def test_an_rc5_head_with_fields_parses_as_written() -> None:
+    """A pin (AC-1): the head rows 4.0.0rc5 writes, plain and keyed, give
+    the fields, the absent names and the cut names it stored."""
+    for raw in (_RC5_HEAD, _RC5_KEYED_HEAD):
+        env = parse(raw)
+        assert env is not None and env.span is not None
+        assert env.span.head == _RC5_FIELDS
+        assert env.span.head_absent == ("folder",)
+        assert env.span.head_cut == ("preview",)
+        assert env.span.parts == 3 and env.span.bytes == 5455
+        assert env.span.sha256 == _RC5_SHA
+    keyed = parse(_RC5_KEYED_HEAD)
+    assert keyed is not None
+    assert keyed.key == _RC5_KEY and keyed.tok == _RC5_TOK
+
+
+def test_an_rc5_cut_head_parses_as_written() -> None:
+    """A pin (AC-5): a head whose fields were all cut is an empty field
+    set, not "no head"."""
+    env = parse(_RC5_CUT_HEAD)
+    assert env is not None and env.span is not None
+    assert env.span.head == ()
+    assert env.span.head_absent == ("n", "ratio", "ok", "none", "folder")
+    assert env.span.head_cut == ("id", "title", "preview")
+
+
+def test_wrap_with_head_fields_is_the_rc5_literal() -> None:
+    """A pin (AC-2): the same spans encode byte for byte as rc5 stores
+    them."""
+    span = SpanInfo(
+        gen=_RC5_GEN,
+        parts=3,
+        bytes=5455,
+        sha256=_RC5_SHA,
+        head=_RC5_FIELDS,
+        head_absent=("folder",),
+        head_cut=("preview",),
+    )
+    assert wrap(span=span) == _RC5_HEAD
+    keyed = SpanInfo(
+        gen="1796025600003-6e6e6e6e6e6e6e6e",
+        parts=3,
+        bytes=5455,
+        sha256=_RC5_SHA,
+        head=_RC5_FIELDS,
+        head_absent=("folder",),
+        head_cut=("preview",),
+    )
+    assert wrap(span=keyed, key=_RC5_KEY, tok=_RC5_TOK) == _RC5_KEYED_HEAD
+    cut = parse(_RC5_CUT_HEAD)
+    assert cut is not None and cut.span is not None
+    assert wrap(span=cut.span) == _RC5_CUT_HEAD
+
+
+def test_an_rc5_span_with_head_fields_reads_updates_and_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin (AC-3, AC-4, AC-5): a list holding rows as rc5 wrote them is
+    read body-free and whole, then updated and deleted."""
+    from actingweb.property_list import ListProperty
+    from tests.test_property_list_integrity import FakePropertyDb
+
+    store: dict[Any, Any] = dict(_rc5_rows())
+    monkeypatch.setattr(
+        "actingweb.property_list.get_property", lambda config: FakePropertyDb(store)
+    )
+    config = _rc5_config()
+    (h0, s0), (h1, s1) = ListProperty("rc5-actor", "docs", config).items_with_handles(
+        resolve=False
+    )
+    assert s0 is UNRESOLVED and s1 is UNRESOLVED
+    assert h0.spanned and h0.head_fields == dict(_RC5_FIELDS)
+    assert h0.head_fields_cut == frozenset({"preview"})
+    # AC-5: every declared field it has was cut: an empty set, not None.
+    assert h1.spanned and h1.head_fields is not None and dict(h1.head_fields) == {}
+    assert h1.head_fields_cut == frozenset({"id", "title", "preview"})
+    lst = ListProperty("rc5-actor", "docs", config)
+    assert lst.to_list() == [_RC5_ITEM, _RC5_CUT_ITEM]
+    assert lst.item_at(h0)[1] == _RC5_ITEM
+    # AC-4: an update writes a new generation and drops the rc5 one.
+    lst[0] = {"id": "d2", "body": "u" * 5000}
+    assert lst.to_list() == [{"id": "d2", "body": "u" * 5000}, _RC5_CUT_ITEM]
+    assert not any(_RC5_GEN in name for (_, name) in store)
+    del lst[1]
+    del lst[0]
+    assert lst.to_list() == []
+    assert not any("$span-" in name for (_, name) in store)
+
+
 class TestSpanHead:
     """``span.head`` (list-hooks plan, Phase 3): the declared fields of a
     spanned item, stored in the head row."""

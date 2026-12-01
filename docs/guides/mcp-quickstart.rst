@@ -81,6 +81,9 @@ Wire it up and run it:
    FastAPI automatically uses ``AsyncMCPHandler`` which executes async hooks natively in the
    event loop without thread pool overhead. This enables true concurrent execution and significantly
    better performance for I/O-bound operations (database queries, API calls, etc.).
+   On Flask an async tool, prompt or resource runs to completion in an event loop
+   of its own for the call; :doc:`../reference/hooks-reference` ("Framework-Specific
+   Behavior") says what that loop does not keep.
 
    .. code-block:: python
 

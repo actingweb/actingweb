@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ..actor import Actor as CoreActor
 from ..actor import TrustReplaced
+from ..callback_processor import ProcessResult
 from ..db.exceptions import DbError
 from ..subscription import Subscription as CoreSubscription
 
@@ -389,6 +390,36 @@ def _log_peer_clear_failure(proxy: Any, message: str) -> None:
         else ""
     )
     log(f"{message}: {status}{hint}")
+
+
+_NOT_APPLIED_WORDS = (
+    (ProcessResult.PENDING, "queued behind a gap"),
+    (ProcessResult.REJECTED, "refused"),
+    (ProcessResult.RESYNC_TRIGGERED, "triggered a resync"),
+)
+
+
+def _log_processed_none(
+    diffs_fetched: int, outcomes: dict[ProcessResult, int], subscription_id: str
+) -> None:
+    """The line of a poll that applied none of the diffs it fetched (4.0):
+    INFO when every one was already applied, a WARNING with the counts when
+    any was queued behind a gap, refused or triggered a resync. The poll
+    fetches the baseline either way."""
+    duplicates = outcomes.get(ProcessResult.DUPLICATE, 0)
+    others = [(outcomes.get(r, 0), word) for r, word in _NOT_APPLIED_WORDS]
+    if not any(n for n, _ in others):
+        logger.info(
+            f"Fetched {diffs_fetched} diffs, all already applied; fetching "
+            f"baseline for subscription {subscription_id}"
+        )
+        return
+    counts = ", ".join(f"{n} {word}" for n, word in others if n)
+    logger.warning(
+        f"Fetched {diffs_fetched} diffs but processed 0 ({counts}, "
+        f"{duplicates} already applied); fetching baseline for subscription "
+        f"{subscription_id}"
+    )
 
 
 class SubscriptionManager:
@@ -1628,6 +1659,8 @@ class SubscriptionManager:
                 )
 
         # Create callback processor if sequence tracking is enabled
+        # Why each diff was not applied, for the line below (4.0).
+        outcomes: dict[ProcessResult, int] = {}
         if config.auto_sequence:
             processor = CallbackProcessor(
                 actor=actor_interface,
@@ -1677,6 +1710,8 @@ class SubscriptionManager:
 
                 if result == ProcessResult.PROCESSED:
                     diffs_processed += 1
+                else:
+                    outcomes[result] = outcomes.get(result, 0) + 1
 
                 if seq > max_sequence:
                     max_sequence = seq
@@ -1737,10 +1772,7 @@ class SubscriptionManager:
             and config.auto_storage
             and not in_flight
         ):
-            logger.warning(
-                f"Fetched {diffs_fetched} diffs but processed 0 (likely duplicates), "
-                f"fetching baseline for subscription {subscription_id}"
-            )
+            _log_processed_none(diffs_fetched, outcomes, subscription_id)
 
             # Through the shared fetch: a subtarget's list, value, gone and
             # failure are told apart as everywhere else (4.0).
@@ -2660,6 +2692,8 @@ class SubscriptionManager:
                     cb.callback_type.value,
                 )
 
+        # Why each diff was not applied, for the line below (4.0).
+        outcomes: dict[ProcessResult, int] = {}
         if config.auto_sequence:
             processor = CallbackProcessor(
                 actor=actor_interface,
@@ -2709,6 +2743,8 @@ class SubscriptionManager:
 
                 if result == ProcessResult.PROCESSED:
                     diffs_processed += 1
+                else:
+                    outcomes[result] = outcomes.get(result, 0) + 1
 
                 if seq > max_sequence:
                     max_sequence = seq
@@ -2774,10 +2810,7 @@ class SubscriptionManager:
             and config.auto_storage
             and not in_flight
         ):
-            logger.warning(
-                f"Fetched {diffs_fetched} diffs but processed 0 (likely duplicates), "
-                f"fetching baseline for subscription {subscription_id}"
-            )
+            _log_processed_none(diffs_fetched, outcomes, subscription_id)
 
             # Through the shared fetch (as the synchronous sync).
             transformed_data = await self._fetch_and_transform_baseline_async(

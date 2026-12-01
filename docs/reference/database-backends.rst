@@ -570,9 +570,9 @@ Since 4.0 both backends answer a database fault the same way, and
   fault answers False for the two attribute methods (a caller tells the two
   apart with ``get_attr_strict``, or passes ``strict=True`` to
   ``conditional_update_attr``, which raises ``DbError`` from the backend's
-  exception; a backend's method is passed the keyword only by a caller that
-  asks for it, so a custom backend without it keeps working for every other
-  caller and raises ``TypeError`` for that one). ``create_attr_if_absent`` and
+  exception; a custom backend's ``conditional_update_attr`` must take the
+  keyword: the subscriber's callback pending queue passes it, and a backend
+  without it raises ``TypeError`` there). ``create_attr_if_absent`` and
   ``Attributes.delete_attr_if_data_equals`` **raise** ``DbError`` on a fault,
   because a retried create or a sweep must tell a lost race from an outage. A
   custom ``DbAttribute`` backend implements ``create_attr_if_absent`` (see

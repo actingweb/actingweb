@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-17)
 **Reviewed:** 2026-11-17 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-30 by thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md (iterations 1 to 7)
 **ID prefix:** MCP
 
 ## Summary
@@ -96,6 +96,33 @@ capabilities it advertises.
   the HTTP status of the shared fault mapping. [plan+test]
   `tests/test_mcp_tool_failure_results.py::test_a_fault_in_the_permission_check_keeps_the_protocol_error`, `::test_a_fault_in_another_method_keeps_the_protocol_error` (plans/2026-11-23-emm-4-0-rc2-production-observations.md, AC-6)
 
+## Hooks
+
+- **MCP-24** — When the synchronous handler reaches an `async def` tool,
+  prompt or resource hook, it runs it to completion (one event loop per
+  call, the request's MCP context visible to it) and answers as for a
+  synchronous hook, a raising hook included; the asynchronous handler
+  awaits it. [plan+test]
+  `tests/test_mcp_sync_handler_async_hooks.py` (all tests), `tests/test_mcp_tool_failure_results.py` (the async tool through both handlers), `tests/test_async_mcp_handler.py` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-19 to AC-24)
+- **MCP-25** — When an `async def` hook runs through the synchronous
+  bridge, a `RuntimeError` it raises reaches the caller as raised, and its
+  cancellation inside its own loop reaches the caller as an ordinary
+  exception naming the hook (a tool-failure result on `/mcp`). [plan+test]
+  `tests/test_hook_bridge_errors.py` (all tests), `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-34, AC-37)
+
+## Not supported
+
+- An `async def` hook run from synchronous code keeps no task past its
+  return: the subscription callbacks of its writes (unless
+  `with_sync_callbacks()`), async subscription data hooks started during a
+  sync, and the peer notification of `store_permissions_async` are
+  cancelled with its loop. Stated in `docs/reference/hooks-reference.rst`
+  (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-38; `thoughts/todo/async-hooks-in-sync-context-lose-loop-tasks.md`)
+- On Flask, a timeout inside an `async def` hook does not bound the
+  request: closing the hook's loop waits for every thread it started there
+  (no limit on Python 3.11, 300 s from 3.12). Stated in the hooks
+  reference (plans/2026-11-30-span-format-cross-version-guarantee.md, iteration 7)
+
 ## Handshake
 
 - **MCP-9** — `initialize` announces `serverInfo.version` from
@@ -147,6 +174,10 @@ capabilities it advertises.
   [test] `tests/test_actingweb_app.py::test_a_second_with_mcp_keeps_earlier_options` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-51)
 - **MCP-D3** — The disconnect sweeps codes; the code exchange and the
   refresh grant do not look up a trust. (plans/2026-11-21-trust-request-answer-secret.md, owner 2026-11-21)
+
+- **MCP-D6** — An `async def` hook behaves the same on `/mcp`, `/actions`
+  and `/methods` under either integration. A hook that is not `async def`
+  and returns an awaitable is awaited by neither handler. (plans/2026-11-30-span-format-cross-version-guarantee.md)
 
 ## Untested
 

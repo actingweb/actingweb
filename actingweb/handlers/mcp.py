@@ -1872,7 +1872,11 @@ class MCPHandler(BaseHandler):
                                 # No need to wrap it again
 
                                 # Execute the action hook
-                                result = hook(actor, action_name, arguments)
+                                # An ``async def`` tool runs through the
+                                # bridge, as on /actions (4.0).
+                                result = self.hooks._execute_hook_in_sync_context(
+                                    hook, actor, action_name, arguments
+                                )
                             except Exception as e:  # folds DbError: a tool result
                                 return self._tool_failure_result(
                                     request_id, str(tool_name), e
@@ -1973,7 +1977,9 @@ class MCPHandler(BaseHandler):
                                 # No need to wrap it again
 
                                 # Execute the method hook
-                                result = hook(actor, method_name, arguments)
+                                result = self.hooks._execute_hook_in_sync_context(
+                                    hook, actor, method_name, arguments
+                                )
 
                                 # Convert result to string for prompt
                                 if isinstance(result, dict):
@@ -2089,7 +2095,8 @@ class MCPHandler(BaseHandler):
             if found is not None:
                 method_name, hook, metadata, variables = found
                 try:
-                    result = hook(
+                    result = self.hooks._execute_hook_in_sync_context(
+                        hook,
                         actor,
                         method_name,
                         resource_arguments(params, variables, str(uri)),

@@ -302,3 +302,61 @@ def test_a_bug_while_handling_a_fault_answers_500_in_both_forms(broad: bool) -> 
     _aw_app().integrate_fastapi(fastapi_app)
     client = TestClient(fastapi_app, raise_server_exceptions=False)
     assert client.get("/both-forms").status_code == 500
+
+
+def _answer_raising(integration: str, exc: DbError) -> tuple[int, Any, Any]:
+    """Status, ``Retry-After`` and body of a consumer route raising ``exc``."""
+    if integration == "flask":
+        app = Flask(__name__)
+
+        @app.route("/fault")
+        def fault() -> str:  # pyright: ignore[reportUnusedFunction]
+            raise exc
+
+        _aw_app().integrate_flask(app)
+        r = app.test_client().get("/fault")
+        return r.status_code, r.headers.get("Retry-After"), r.get_json()
+    fapp = FastAPI()
+
+    @fapp.get("/fault")
+    async def ffault() -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        raise exc
+
+    _aw_app().integrate_fastapi(fapp)
+    fr = TestClient(fapp, raise_server_exceptions=False).get("/fault")
+    return fr.status_code, fr.headers.get("Retry-After"), fr.json()
+
+
+@pytest.mark.parametrize("integration", ["flask", "fastapi"])
+def test_pending_queue_contention_answers_503(
+    integration: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Span-format plan, AC-30: contention on the callback pending queue
+    answers as a plain ``DbError`` does (status, headers and body), and its
+    one line is a WARNING naming contention."""
+    import logging
+
+    from actingweb.db.exceptions import DbContention
+
+    answers: dict[str, Any] = {}
+    for kind, exc in (
+        ("plain", DbError("callback pending queue", ACTOR_ID)),
+        ("contention", DbContention("callback pending queue", ACTOR_ID)),
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="actingweb"):
+            answers[kind] = _answer_raising(integration, exc)
+        lines = [
+            r
+            for r in caplog.records
+            if r.levelno >= logging.WARNING and "answered" in r.getMessage()
+        ]
+        assert len(lines) == 1
+        if kind == "contention":
+            assert lines[0].levelno == logging.WARNING
+            assert "contention on the callback pending queue" in lines[0].getMessage()
+            assert "Database fault" not in lines[0].getMessage()
+        else:
+            assert lines[0].levelno == logging.ERROR
+    assert answers["contention"] == answers["plain"]
+    assert answers["plain"][0] == 503

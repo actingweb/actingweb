@@ -9,6 +9,7 @@ from typing import Any
 
 from actingweb.db.exceptions import AttributeKeyCollision, DbError, require_json
 from actingweb.db.postgresql.connection import get_connection
+from actingweb.db.utils import mask_row_name
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ def _log_delete_diagnostics(
         "PG_DELETE_DIAG attr=%s/%s/%s rowcount=%s conn=%s schema=%s search_path=%s",
         actor_id,
         bucket,
-        name,
+        mask_row_name(name),
         rowcount,
         id(conn),
         schema,
@@ -212,7 +213,7 @@ def _log_delete_aftermath(actor_id: str, bucket: str, name: str, rowcount: int) 
             "schema=%s search_path=%s present=%s",
             actor_id,
             bucket,
-            name,
+            mask_row_name(name),
             rowcount,
             id(conn),
             row[0] if row else "?",
@@ -347,7 +348,10 @@ class DbAttribute:
         except Exception as e:
             if strict:
                 raise DbError("attribute get_attr") from e
-            logger.error(f"Error retrieving attribute {actor_id}/{bucket}/{name}: {e}")
+            logger.error(
+                f"Error retrieving attribute {actor_id}/{bucket}/"
+                f"{mask_row_name(name)}: {e}"
+            )
             return None
 
     @staticmethod
@@ -578,7 +582,8 @@ class DbAttribute:
             return rows_deleted == 1
         except Exception as e:
             logger.error(
-                f"Error conditionally deleting attribute {actor_id}/{bucket}/{name}: {e}"
+                f"Error conditionally deleting attribute {actor_id}/{bucket}/"
+                f"{mask_row_name(name)}: {e}"
             )
             return False
 
@@ -677,7 +682,8 @@ class DbAttribute:
 
         except Exception as e:
             logger.error(
-                f"Error conditionally updating attribute {actor_id}/{bucket}/{name}: {e}"
+                f"Error conditionally updating attribute {actor_id}/{bucket}/"
+                f"{mask_row_name(name)}: {e}"
             )
             if strict:
                 raise DbError("attribute conditional update", actor_id) from e

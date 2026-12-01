@@ -17,6 +17,7 @@ from pynamodb.models import Model
 
 from actingweb.db.dynamodb._ensure import ensure_table
 from actingweb.db.exceptions import AttributeKeyCollision, DbError, require_json
+from actingweb.db.utils import mask_row_name
 
 # ``delete_by_chain`` scans whole token buckets; past this many rows in one
 # bucket it logs a WARNING that the scan is outgrowing its budget (see the
@@ -35,14 +36,19 @@ def _is_expected_miss(e: Exception) -> bool:
     )
 
 
-def _log_unexpected(op: str, bucket: str, name: str, e: Exception) -> None:
+def _log_unexpected(
+    op: str, actor_id: str, bucket: str, name: str, e: Exception
+) -> None:
     """Log a conditional operation's failure unless it is the expected miss
     (no row, or the condition failed): the method answers False either way,
     and a throttle or network fault must not be silent (it would read as "a
     concurrent caller won")."""
     if _is_expected_miss(e):
         return
-    logger.warning(f"{op} on {bucket}:{name} failed: {type(e).__name__}: {e}")
+    logger.warning(
+        f"{op} on {bucket}:{mask_row_name(name)} of {actor_id} failed: "
+        f"{type(e).__name__}: {e}"
+    )
 
 
 def ttl_deadline(ttl_seconds: int) -> int:
@@ -264,7 +270,10 @@ class DbAttribute:
         except Exception as e:
             if strict:
                 raise DbError("attribute get_attr") from e
-            logger.error(f"Error reading attribute {bucket}/{name} of {actor_id}: {e}")
+            logger.error(
+                f"Error reading attribute {bucket}/{mask_row_name(name)} of "
+                f"{actor_id}: {e}"
+            )
             return None
         # Same guard as get_bucket(): the composite key can collide across
         # buckets, and the stored ``bucket`` is what says whose row it is.
@@ -423,7 +432,7 @@ class DbAttribute:
                 attributes_to_get=_KEY_FIELDS,
             )
         except Exception as e:  # PynamoDB DoesNotExist exception
-            _log_unexpected("delete_attr_conditional", bucket, name, e)
+            _log_unexpected("delete_attr_conditional", actor_id, bucket, name, e)
             return False
         if item.bucket != bucket:
             return False
@@ -432,7 +441,7 @@ class DbAttribute:
             item.delete(condition=Attribute.id.exists())
             return True
         except Exception as e:
-            _log_unexpected("delete_attr_conditional", bucket, name, e)
+            _log_unexpected("delete_attr_conditional", actor_id, bucket, name, e)
             return False
 
     @staticmethod
@@ -532,7 +541,7 @@ class DbAttribute:
 
         except Exception as e:
             # Item doesn't exist or condition check failed (race condition)
-            _log_unexpected("conditional_update_attr", bucket, name, e)
+            _log_unexpected("conditional_update_attr", actor_id, bucket, name, e)
             if strict and not _is_expected_miss(e):
                 raise DbError("attribute conditional update", actor_id) from e
             return False

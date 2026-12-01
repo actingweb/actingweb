@@ -268,3 +268,27 @@ class TestDiagnosticsCannotCauseTheBugTheyDiagnose:
 
         monkeypatch.setattr(FakeCursor, "fetchone", exploding_fetchone)
         assert pg_attribute._read_schema_state(FakeCursor([], 1)) is None
+
+
+def test_the_diagnostic_lines_mask_the_name(
+    monkeypatch: pytest.MonkeyPatch,
+    statements: list[str],  # noqa: ARG001
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Span-format plan, AC-8: both diagnostic lines name the row by at most
+    its first eight characters (a token bucket's row name is the token)."""
+    import logging
+
+    monkeypatch.setenv(_DIAG_ENV, "1")
+    name = "mcp_ABCD" + "Zq7wXy9vUt3sRp1oNm5lKj2iHg8fEd4cBa6"
+    with caplog.at_level(logging.WARNING, logger="actingweb"):
+        assert pg_attribute.DbAttribute.set_attr(
+            actor_id="actor1", bucket="mcp_clients", name=name, data=None
+        )
+    lines = [
+        r.getMessage() for r in caplog.records if "PG_DELETE_DIAG" in r.getMessage()
+    ]
+    assert len(lines) == 2
+    for line in lines:
+        assert name[8:] not in line
+        assert "mcp_ABCD..." in line and "actor1" in line and "mcp_clients" in line

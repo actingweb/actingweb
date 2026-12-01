@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-23)
 **Reviewed:** 2026-11-23 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-25 by thoughts/plans/2026-11-25-attribute-compare-and-delete.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md (iterations 1 to 7)
 **ID prefix:** SFT
 
 ## Summary
@@ -78,6 +78,13 @@ and `docs/migration/v4.0.rst` ("fault contract") until it is written here.
 - **SFT-15** — On DynamoDB, the deletes read only a row's keys, so a row
   whose data cannot be read back can be deleted. [plan+test] `::TestRowsTheOldUpdateCorrupted` (plans/2026-11-25-attribute-compare-and-delete.md, AC-40)
 
+- **SFT-20** — A custom attribute backend's `conditional_update_attr`
+  takes the keyword-only `strict` and, when it is `True`, raises `DbError`
+  for a fault; the callback pending queue passes it, and a backend without
+  it raises `TypeError` there. [plan] `docs/migration/v4.0.rst`,
+  `docs/reference/database-backends.rst`, `actingweb/db/protocols.py`
+  (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-41; iteration 3)
+
 ## Replica values the store refuses
 
 - **SFT-16** — A replica deletes a key whose new value it cannot store (a
@@ -91,6 +98,16 @@ and `docs/migration/v4.0.rst` ("fault contract") until it is written here.
   one. [plan+test] `::test_a_refused_resource_value_drops_only_its_path`, `::test_a_refused_resource_value_creates_and_replaces_nothing`, `::test_a_resource_write_into_a_legacy_nan_property_replaces_it` (plans/2026-11-25-attribute-compare-and-delete.md, AC-35, AC-39, AC-41)
 - **SFT-18** — A revocation whose rewrite of a scalar cannot be stored
   deletes that name whole. [plan+test] `::test_a_rewrite_that_cannot_be_stored_deletes_the_name` (plans/2026-11-25-attribute-compare-and-delete.md, AC-31)
+
+## Logging
+
+- **SFT-19** — When an attribute operation faults, its log line names the
+  actor and the bucket in full and, of the row name, the first eight
+  characters when it has 24 or more and no `@`, and `***` otherwise
+  (`actingweb.db.utils.mask_row_name`); the email sign-in code's fault
+  names the masked challenge as a challenge, not as an actor (iteration 5). A driver's exception text is logged as
+  written. [plan+test]
+  `tests/test_attribute_fault_log_masks_row_name.py` (all tests), `tests/test_pg_delete_diagnostics.py::test_the_diagnostic_lines_mask_the_name` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-7 to AC-9, AC-26)
 
 ## Decisions in force
 

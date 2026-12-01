@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 from .constants import ACTINGWEB_SYSTEM_ACTOR
 from .db import get_attribute
 from .db.exceptions import DbError
+from .db.utils import mask_row_name
 
 if TYPE_CHECKING:
     from .config import Config
@@ -271,7 +272,10 @@ def redeem(
             actor_id=ACTINGWEB_SYSTEM_ACTOR, bucket=_BUCKET, name=challenge_id
         )
         if row and row.get("data") == current:
-            raise DbError("email sign-in code attempt count", challenge_id)
+            raise DbError(
+                "email sign-in code attempt count, challenge "
+                f"{mask_row_name(challenge_id)}"
+            )
         logger.warning("Email sign-in code: attempt not counted; refused")
         return None
     expected_binding = data.get("binding")
@@ -308,7 +312,9 @@ def redeem(
         if db.get_attr_strict(
             actor_id=ACTINGWEB_SYSTEM_ACTOR, bucket=_BUCKET, name=challenge_id
         ):
-            raise DbError("email sign-in code consume", challenge_id)
+            raise DbError(
+                f"email sign-in code consume, challenge {mask_row_name(challenge_id)}"
+            )
         return None
     return actor_id
 

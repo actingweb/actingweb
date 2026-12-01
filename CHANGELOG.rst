@@ -5,6 +5,151 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.0.0rc6: December 1, 2026
+---------------------------
+
+.. note::
+
+   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
+   here") before upgrading.** From 4.0.0rc5 there is no new upgrade step:
+   no migration, no new operator command to run. Client registration
+   refuses more shapes of ``redirect_uris``, and a stored URI it refuses
+   authorises nothing (a WARNING names the client, which registers again).
+   A custom attribute backend's ``conditional_update_attr`` must take
+   ``strict``. An ``async def`` MCP tool, prompt or resource now runs on
+   Flask.
+
+SECURITY
+~~~~~~~~
+
+- **A store fault's log line could carry a token or a code in full.** The
+  attribute backends named the row in their fault lines (a conditional
+  update or delete, and a read with ``strict=False``, on DynamoDB and
+  PostgreSQL), and so did the PostgreSQL delete diagnostics, the
+  attribute wrapper's "could not be read" and "could not confirm the
+  write" lines, and the email sign-in code's fault (whose text the Flask
+  and FastAPI integrations log). Tokens, authorization codes and sign-in
+  challenges are stored as rows named by the credential, so anyone who
+  could read the application's logs during a store fault could read them
+  there. These lines now show the first eight characters of a row name of
+  24 characters or more and ``***`` for a shorter name or one containing
+  ``@``. **Behavior change:** the texts of these lines change; the
+  DynamoDB conditional-operation line now names the actor (``<op> on
+  <bucket>:<masked name> of <actor_id> failed: ...``). A list item's row
+  is no longer identified by the line alone: find it by the actor, the
+  bucket and the request id. The text of an exception raised by the
+  database driver is still logged as the driver wrote it.
+
+CHANGED
+~~~~~~~
+
+- **Client registration refuses more shapes of ``redirect_uris``.** A
+  value that is not a list of strings (a string, an object, a number, a
+  list holding a non-string) was stored as sent, and a URI with a
+  fragment was accepted; a stored string was then matched as a substring
+  of itself, and a stored ``null`` raised at authorization. The refusal
+  of a URI with a user name or password asked Python's ``urlparse``, which
+  sees no user name in shapes a browser repairs (``https:\\a@b/cb``,
+  ``http:/a@b/cb``, ``https:///a@b/cb``): a browser sends the code to
+  ``b`` while the confirmation page named no host. A URI ``urlparse``
+  could not read was answered with its error, which quoted the URI.
+  ``POST /oauth/register`` now answers 400 ``invalid_client_metadata``
+  with a fixed text: ``redirect_uris must be a list of strings``,
+  ``redirect_uris must not carry a fragment`` (any ``#``, a bare trailing
+  one included), or ``redirect_uris must be well-formed URIs``: a URI
+  without a scheme (``///b/cb`` reaches ``b``, resolved against the
+  server's own URL), whitespace or a control character, a backslash, a
+  URI with a scheme a browser gives an authority (``http``, ``https``,
+  ``ws``, ``wss``, ``ftp``, ``file``) without ``://`` after the scheme or
+  without a host, a host a browser rewrites before it connects (anything
+  but ASCII letters, digits, ``-``, ``_`` and dots, a dotted-quad IPv4
+  address or a bracketed IPv6 address without a zone: a homograph such as
+  a Cyrillic ``а``, a percent-encoded or Unicode dot, ``2130706433``), a
+  port that is not a number up to 65535, or one ``urlparse`` cannot read.
+  A host in Unicode registers in its punycode form (``xn--...``). A
+  well-formed ``ws``, ``wss``, ``ftp`` or ``file`` URI is refused with
+  ``redirect_uris must not use the ws, wss, ftp or file scheme``: no
+  browser takes a code there. Nothing is stored. Absent or ``null`` still registers no
+  URI. A stored string matches only the same URI, and a stored value that
+  is neither a list nor a string matches nothing. A redirect URI that
+  registration refuses (other than for a fragment) authorises nothing,
+  whatever an earlier release stored. **Breaking:** ``POST
+  /oauth/register`` and ``OAuth2ClientManager.create_client(redirect_uris=...)``
+  (which raises ``ValueError``) refuse these values where they stored
+  them before; a tuple is accepted and stored as a list. **Behavior
+  change:** a client registered earlier with a fragment in a listed URI
+  keeps it and still matches it exactly; one registered with a single
+  string matches only that exact URI from now on; one registered with a
+  URI that carries a user name or password, or with one of the shapes
+  above, can no longer authorise with it (a WARNING names the client and
+  the reason) and has to register again. For a URI with an application's
+  own scheme (``claude://claude.ai/cb``, ``com.example.app:/cb``) the
+  confirmation page no longer names the host written after the scheme,
+  which is not where the code goes: it reads "the application that opens
+  claude: links".
+
+- **A custom attribute backend's ``conditional_update_attr`` must take
+  ``strict``.** The custom-backend contract asked for the keyword-only
+  ``strict`` on reads only; the library passed it to
+  ``conditional_update_attr`` only for a caller that asked. The
+  subscriber's callback pending queue now passes ``strict=True`` (see
+  FIXED), so a store fault there is not counted as a lost
+  compare-and-swap. **Breaking:** a custom ``DbAttribute`` backend's
+  ``conditional_update_attr`` must take the keyword-only ``strict`` and,
+  when it is ``True``, raise ``DbError`` for a fault (``False`` stays the
+  answer for a condition that did not hold); one without it raises
+  ``TypeError`` when a callback is queued behind a gap. The built-in
+  DynamoDB and PostgreSQL backends take it already.
+
+FIXED
+~~~~~
+
+- **A subscriber's poll warned "processed 0 (likely duplicates)" when it
+  was in step.** A poll that fetched diffs it had all applied already
+  logged a WARNING before fetching the baseline, the same line it logged
+  when diffs were queued behind a gap or refused. The poll now counts why
+  none applied: all already applied is an INFO line (``Fetched N diffs,
+  all already applied; fetching baseline ...``); any queued behind a gap,
+  refused or triggering a resync stays a WARNING that gives each count.
+  The baseline is fetched in both cases, as before. **Behavior change:**
+  an alert on that WARNING now fires only when a diff was not applied.
+- **An ``async def`` MCP tool, prompt or resource never ran on Flask.**
+  The synchronous MCP handler, which serves ``/mcp`` under Flask, called
+  the hook without awaiting it and answered with the coroutine's ``repr``;
+  ``/actions`` and ``/methods`` already ran such hooks with
+  ``asyncio.run()``. ``/mcp`` now runs them the same way, and a raising
+  async tool gets the same tool-failure result and log line as a
+  synchronous one. **Behavior change:** the hook now runs, in an event
+  loop of its own for the call; like every ``async def`` hook run from
+  synchronous code, the tasks started on that loop are cancelled when it
+  returns, among them the subscription callbacks of its writes unless
+  ``with_sync_callbacks()`` is set (see the hooks reference,
+  "Framework-Specific Behavior"). The same bridge also replaced a
+  ``RuntimeError`` such a hook raised, when a loop was running in the
+  caller, with "asyncio.run() cannot be called from a running event
+  loop", and let a cancellation inside the hook's loop escape the
+  handlers' error handling; the hook's own error now reaches the caller,
+  and a cancellation is a ``RuntimeError`` naming the hook.
+- **Contention on a subscriber's callback pending queue was logged as a
+  database fault.** Concurrent deliveries to one subscription write the
+  same pending-queue row by compare-and-swap; a delivery that lost five
+  times in a row raised a plain ``DbError``, logged at ERROR as ``Database
+  fault answered 503`` (or ``Pruning processed callbacks faulted``), and a
+  store fault in that write was counted as a lost try. The write now
+  pauses briefly between tries (under 25 ms each, under 100 ms in all),
+  a store fault now raises at once, and a write that keeps losing
+  raises ``DbContention``, a ``DbError`` subclass. The callback still
+  answers 503 and the publisher keeps the diff. **Behavior change:** the
+  line is a WARNING, ``Request answered 503: contention on the callback
+  pending queue for actor ...`` (``Pruning processed callbacks met
+  contention ...`` for the prune); an alert keyed on ``Database fault
+  answered 503`` no longer sees it, and still sees a real fault.
+  A custom attribute backend must now take ``strict`` on
+  ``conditional_update_attr`` (see CHANGED). A ``DbError`` (any subclass)
+  that is copied or pickled, as an error reporter or a process pool does,
+  keeps its text, its attributes and its notes; the copy's text doubled
+  before (``database error during database error during ...``).
+
 v4.0.0rc5: November 30, 2026
 ----------------------------
 

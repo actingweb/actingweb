@@ -223,6 +223,26 @@ def test_no_declaration_stores_the_rc4_head(
     assert _only_handle(other_list_declared).head_fields is None
 
 
+def test_a_declared_list_stores_the_rc5_head(
+    store: dict[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin (span-format plan, AC-25): a declared list stores the head row
+    byte for byte as 4.0.0rc5 does for the same item and generation (the
+    literal is captured from the tag; see
+    ``tests/test_property_list_span_codec.py``)."""
+    from tests.test_property_list_span_codec import (
+        _RC5_GEN,  # pyright: ignore[reportPrivateUsage]
+        _RC5_HEAD,  # pyright: ignore[reportPrivateUsage]
+        _RC5_ITEM,  # pyright: ignore[reportPrivateUsage]
+        _RC5_NAMES,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    monkeypatch.setattr("actingweb.list_core.new_gen", lambda: _RC5_GEN)
+    _lst(_config(_RC5_NAMES, max_bytes=256)).append(dict(_RC5_ITEM))
+    (raw,) = heads(store).values()
+    assert raw == _RC5_HEAD
+
+
 # --- AC-19: the value changes -----------------------------------------------
 
 

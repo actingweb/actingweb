@@ -194,10 +194,10 @@ async def test_a_failing_tool_is_a_tool_result(
     """AC-1 to AC-5: each failure class has its fixed text; nothing of the
     exception reaches the wire."""
     app = _app(f"tool_failure_{name}", exc)
-    # The sync handler cannot await an async hook; the async tool goes
-    # through the async handler only.
-    results = await _call(app, tool, sync=tool == "failing")
-    assert results
+    # Both handlers: the sync one runs an async tool through the hook
+    # bridge (span-format plan, Phase 2).
+    results = await _call(app, tool)
+    assert len(results) == 2
     for envelope, response in results:
         _assert_tool_failure(envelope, response, text)
 
@@ -232,23 +232,27 @@ async def test_a_wrapped_store_fault_is_still_classified() -> None:
     ],
     ids=lambda v: v if isinstance(v, str) and " " not in v else None,
 )
+@pytest.mark.parametrize("tool", ["failing", "failing_async"])
 async def test_each_failure_is_logged_once_with_its_cause(
     caplog: pytest.LogCaptureFixture,
     name: str,
     exc: Exception,
     level: int,
     needle: str,
+    tool: str,
 ) -> None:
     """AC-8: one line per failure names the tool and what was raised, where
-    the wire does not; no line names an HTTP status that was not sent."""
+    the wire does not; no line names an HTTP status that was not sent. One
+    line per handler: the sync and the async one each answer once."""
     caplog.set_level(logging.DEBUG)
-    await _call(_app(f"tool_failure_log_{name}", exc), sync=False)
+    await _call(_app(f"tool_failure_log_{name}", exc), tool)
     lines = [r for r in caplog.records if r.name.startswith("actingweb.handlers")]
-    lines = [r for r in lines if "Tool 'failing'" in r.getMessage()]
-    assert len(lines) == 1, [r.getMessage() for r in caplog.records]
-    assert lines[0].levelno == level
-    assert needle in lines[0].getMessage()
-    assert "503" not in lines[0].getMessage()
+    lines = [r for r in lines if f"Tool '{tool}'" in r.getMessage()]
+    assert len(lines) == 2, [r.getMessage() for r in caplog.records]
+    for line in lines:
+        assert line.levelno == level
+        assert needle in line.getMessage()
+        assert "503" not in line.getMessage()
 
 
 @pytest.mark.asyncio
@@ -256,8 +260,8 @@ async def test_a_tool_error_reaches_the_model_as_written() -> None:
     """``ToolError`` is the supported way to tell the model what is wrong:
     its text is the result, and the answer is still a tool result."""
     app = _app("tool_failure_tool_error", ToolError("A note needs a title."))
-    for tool, sync in (("failing", True), ("failing_async", False)):
-        for envelope, response in await _call(app, tool, sync=sync):
+    for tool in ("failing", "failing_async"):
+        for envelope, response in await _call(app, tool):
             assert envelope["result"] == {
                 "content": [{"type": "text", "text": "A note needs a title."}],
                 "isError": True,

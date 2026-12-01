@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-17)
 **Reviewed:** 2026-11-17 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-23 by thoughts/plans/2026-11-23-emm-4-0-rc2-production-observations.md
+**Last changed:** 2026-12-01 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md (iterations 1 to 16)
 **ID prefix:** OCR
 
 ## Summary
@@ -29,6 +29,22 @@ cannot be created.
   client row already written stays. [plan+test]
   `tests/test_client_registration_trust.py::test_a_fault_on_the_client_writes_raises_and_removes_the_trust_row`,
   `::test_a_fault_inside_trust_creation_after_its_row_removes_the_row` (plans/2026-11-17-3-16-pre-rc1-fixes.md, AC-7)
+
+- **OCR-9** — When a registration's `redirect_uris` is neither absent,
+  `null`, nor a list (or tuple) of strings, or a URI in it carries a user
+  name or password, contains `#`, or could reach a host other than the one
+  `urlparse` reports (no scheme; whitespace, a control character or a
+  backslash; a special scheme without `://` or a host; a host that is not
+  ASCII labels, a dotted-quad IPv4 or a bracketed IPv6 without a zone; a
+  bad port; or unreadable), or uses `ws`, `wss`, `ftp` or `file`, the
+  registration is refused with 400
+  `invalid_client_metadata` and a fixed text that echoes none of it, and
+  nothing is stored; absent and `null` are stored as the empty list;
+  loopback, ASCII and punycode hosts and private-use schemes register.
+  The confirmation page names host and port for `http` and `https`, and
+  for any other scheme "the application that opens <scheme>: links".
+  [plan+test]
+  `tests/test_client_registration_trust.py::test_a_fragment_is_refused_and_nothing_is_stored`, `::test_a_non_list_is_refused_and_nothing_is_stored`, `::test_a_uri_a_browser_reads_otherwise_is_refused`, `::test_a_legitimate_redirect_uri_still_registers`, `::test_a_scheme_no_redirect_uses_is_refused`, `tests/test_oauth2_token_endpoint_errors.py::test_the_confirmation_names_the_scheme_of_an_applications_uri`, `tests/test_client_registration_redirect_uris.py::test_absent_and_null_register_as_the_empty_list` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-10, AC-11, AC-13, AC-39, AC-42, AC-44, AC-45; iterations 1, 10, 15, 16)
 
 ## Deciding the level
 
@@ -71,6 +87,14 @@ cannot be created.
   parameters to the URI's query, before any fragment. [plan+test]
   `tests/test_oauth2_authorization_redirect.py`, `tests/integration/test_oauth2_trust_binding.py::test_the_helper_keeps_a_redirect_uris_own_query` (plans/2026-11-23-emm-4-0-rc2-production-observations.md, AC-12, AC-13, AC-26)
 
+- **OCR-10** — When an authorization names a redirect URI, a stored list
+  matches it by membership, a stored string (from before 4.0.0 checked the
+  type) only by equality, and anything else, or a non-string URI, matches
+  nothing; nothing is raised. A matched URI that registration would refuse
+  for anything but a fragment authorises nothing, and one WARNING names
+  the client and the reason, not the URI. [plan+test]
+  `tests/test_client_registration_redirect_uris.py::test_a_stored_string_matches_by_equality_only`, `::test_a_stored_string_with_userinfo_matches_nothing`, `::test_a_stored_non_list_matches_nothing`, `::test_a_stored_unsafe_uri_matches_nothing`, `::test_a_non_string_redirect_uri_is_not_valid`, `::test_a_stored_uri_refused_at_validation_is_logged` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-12, AC-40, AC-43; iterations 2, 10 to 12)
+
 ## Discovery
 
 - **OCR-7** — When the server document is read, `client_credentials` is not
@@ -91,6 +115,9 @@ cannot be created.
   `complete_client_authorization` (refused without a challenge before any
   hook or write), and any code it creates itself with
   `create_authorization_code`, must pass it on. (plans/2026-11-19-emm-4-0-adoption-findings.md)
+
+- **OCR-D4** — Client rows stored before 4.0.0 with a fragment in a
+  redirect URI are left as they are. (plans/2026-11-30-span-format-cross-version-guarantee.md)
 
 ## Untested
 

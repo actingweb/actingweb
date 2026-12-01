@@ -34,6 +34,15 @@ from actingweb.interface.actor_interface import ActorInterface
 from actingweb.subscription import Subscription
 from tests._adoption_helpers import make_config
 
+
+@pytest.fixture(autouse=True)
+def _no_pg_delete_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests count the log lines of the pending queue; the CI matrix
+    turns on PostgreSQL's delete diagnostics, whose WARNING lines would be
+    counted too."""
+    monkeypatch.delenv("ACTINGWEB_PG_DELETE_DIAGNOSTICS", raising=False)
+
+
 BACKEND = os.environ.get("DATABASE_BACKEND", "dynamodb")
 
 
@@ -433,3 +442,256 @@ def test_a_callback_left_at_the_head_of_the_queue_is_no_gap() -> None:
     assert s.ran == [1, 2, 3, 4]
     assert s.sequence() == 4
     assert s.queued() == []
+
+
+# --- Span-format plan, Part C: contention on the pending queue --------------
+
+
+def _pending_cas(
+    monkeypatch: pytest.MonkeyPatch, s: _Sub, answers: list[bool] | None
+) -> list[str]:
+    """The pending row's conditional update loses (answers False) for each
+    False in ``answers`` and then writes for real; ``None``: it always loses.
+    Other rows are untouched. Returns the names it was called for."""
+    from actingweb.attribute import Attributes
+
+    real = Attributes.conditional_update_attr
+    pending = f"pending:{s.peer}:{s.sub}"
+    calls: list[str] = []
+
+    def cas(self: Attributes, *args: Any, **kwargs: Any) -> bool:
+        name = kwargs.get("name", args[0] if args else None)
+        if name != pending:
+            return real(self, *args, **kwargs)
+        calls.append(str(name))
+        if answers is None or (answers and not answers.pop(0)):
+            return False
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Attributes, "conditional_update_attr", cas)
+    return calls
+
+
+def _pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    seen: list[float] = []
+    monkeypatch.setattr("actingweb.callback_processor._contention_pause", seen.append)
+    return seen
+
+
+def test_a_lost_swap_is_retried_after_a_pause(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-29."""
+    import logging
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {}})  # noqa: SLF001
+    calls = _pending_cas(monkeypatch, s, [False, False])
+    pauses = _pauses(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        assert a._add_pending(s.peer, s.sub, {"sequence": 3, "data": {}})  # noqa: SLF001
+    assert len(calls) == 3
+    assert len(pauses) == 2 and all(0 < p <= 0.025 for p in pauses)
+    assert s.queued() == [2, 3]
+    assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
+
+
+def test_a_swap_that_keeps_losing_is_logged_as_contention(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-30: the processor raises the contention fault (a ``DbError``, so
+    the request still answers 503); the integrations log it once, as a
+    WARNING naming contention."""
+    import logging
+
+    from actingweb.db.exceptions import DbContention
+    from actingweb.interface.integrations._errors import log_db_error
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {}})  # noqa: SLF001
+    calls = _pending_cas(monkeypatch, s, None)
+    pauses = _pauses(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        with pytest.raises(DbContention) as raised:
+            a._add_pending(s.peer, s.sub, {"sequence": 3, "data": {}})  # noqa: SLF001
+        assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
+        log_db_error(raised.value)
+    assert len(calls) == CallbackProcessor._PENDING_SWAP_TRIES  # noqa: SLF001
+    assert len(pauses) == CallbackProcessor._PENDING_SWAP_TRIES - 1  # noqa: SLF001
+    assert sum(pauses) < 0.1
+    (line,) = [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert line.levelno == logging.WARNING
+    assert "contention on the callback pending queue" in line.getMessage()
+    assert "Database fault" not in line.getMessage()
+    assert s.queued() == [2]
+
+
+@pytest.mark.parametrize("where", ["read", "create", "conditional update"])
+def test_a_store_fault_in_the_swap_is_still_a_database_fault(
+    where: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-31: one try, no pause, a plain ``DbError`` logged at ERROR. The
+    conditional update's fault is the backend's: with ``strict`` it raises,
+    without it it answers False (the shape both backends give)."""
+    import logging
+
+    from actingweb.attribute import Attributes
+    from actingweb.db.exceptions import DbContention
+    from actingweb.interface.integrations._errors import log_db_error
+
+    s = _Sub()
+    a = s.processor()
+    if where != "create":
+        assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {}})  # noqa: SLF001
+    tries: list[str] = []
+    pauses = _pauses(monkeypatch)
+
+    if where == "read":
+
+        def read(self: Any, *_a: Any, **_k: Any) -> Any:
+            tries.append(where)
+            raise DbError("attribute get_attr")
+
+        monkeypatch.setattr(a, "_read_pending_row", read.__get__(a))
+    elif where == "create":
+
+        def create(self: Attributes, *_a: Any, **_k: Any) -> bool:
+            tries.append(where)
+            raise DbError("attribute create", s.interface.id)
+
+        monkeypatch.setattr(Attributes, "create_attr_if_absent", create)
+    else:
+
+        def cas(self: Attributes, *_a: Any, strict: bool = False, **_k: Any) -> bool:
+            tries.append(where)
+            if strict:
+                raise DbError("attribute conditional update", s.interface.id)
+            return False
+
+        monkeypatch.setattr(Attributes, "conditional_update_attr", cas)
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        with pytest.raises(DbError) as raised:
+            a._add_pending(s.peer, s.sub, {"sequence": 3, "data": {}})  # noqa: SLF001
+        log_db_error(raised.value)
+    assert not isinstance(raised.value, DbContention)
+    assert tries == [where]
+    assert pauses == []
+    (line,) = [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert line.levelno == logging.ERROR
+    assert "Database fault answered 503" in line.getMessage()
+
+
+def test_a_contended_prune_is_logged_as_contention(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-35: callback 2 waits in the queue; delivering 1 processes both,
+    and the prune that follows loses every try."""
+    import logging
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {"v": 2}})  # noqa: SLF001
+    _pending_cas(monkeypatch, s, None)
+    _pauses(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        assert s.deliver(a, 1) == ProcessResult.PROCESSED
+    assert s.ran == [1, 2]
+    assert s.sequence() == 2
+    lines = [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert len(lines) == 1
+    assert lines[0].levelno == logging.WARNING
+    assert "contention" in lines[0].getMessage()
+
+
+@pytest.mark.parametrize("on_loop", [False, True], ids=["sync", "async"])
+def test_contention_reaches_the_delivery_as_contention(
+    on_loop: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-30 through a delivery: a callback behind a gap whose queue write
+    keeps losing raises ``DbContention`` out of ``process_callback*`` (the
+    integrations answer it 503), with nothing logged above DEBUG on the way."""
+    import logging
+
+    from actingweb.db.exceptions import DbContention
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 5, "data": {}})  # noqa: SLF001
+    _pending_cas(monkeypatch, s, None)
+    _pauses(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        with pytest.raises(DbContention):
+            s.deliver(a, 3, on_loop=on_loop)
+    assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert s.ran == []
+    assert s.queued() == [5]
+
+
+def test_the_pause_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Iteration 6: a swap that keeps losing sleeps between its tries (the
+    other contention tests replace the pause; this one only the clock)."""
+    from actingweb.db.exceptions import DbContention
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {}})  # noqa: SLF001
+    _pending_cas(monkeypatch, s, None)
+    slept: list[float] = []
+    monkeypatch.setattr("actingweb.callback_processor.time.sleep", slept.append)
+    with pytest.raises(DbContention):
+        a._add_pending(s.peer, s.sub, {"sequence": 3, "data": {}})  # noqa: SLF001
+    assert len(slept) == CallbackProcessor._PENDING_SWAP_TRIES - 1  # noqa: SLF001
+    assert all(0.005 <= p <= 0.024 for p in slept)
+
+
+@pytest.mark.parametrize("how", ["copy", "pickle"])
+def test_a_copied_contention_keeps_its_text(how: str) -> None:
+    """Iteration 4: copy, pickle and process pools rebuild an exception from
+    its ``args``; the text must survive that unchanged."""
+    import copy
+    import pickle
+
+    from actingweb.db.exceptions import DbContention, DbError
+
+    e = DbContention("callback pending queue", "a1")
+    again = copy.copy(e) if how == "copy" else pickle.loads(pickle.dumps(e))
+    assert (
+        str(again)
+        == str(e)
+        == ("contention on the callback pending queue for actor a1")
+    )
+    assert isinstance(again, DbContention) and isinstance(again, DbError)
+
+
+@pytest.mark.parametrize("how", ["copy", "pickle"])
+def test_every_store_fault_survives_a_copy(how: str) -> None:
+    """Iteration 13: ``DbError`` and its subclasses keep their text, their
+    attributes and their notes through copy and pickle."""
+    import copy
+    import pickle
+
+    from actingweb.db.exceptions import (
+        AttributeKeyCollision,
+        CreatorTaken,
+        DbContention,
+        DbError,
+        DbErrorAfterWrite,
+        DeletionInProgress,
+    )
+
+    for e in (
+        DbError("x", "a1"),
+        DbErrorAfterWrite("y", "a2"),
+        DbContention("callback pending queue", "a3"),
+        CreatorTaken("someone@example.com"),
+        DeletionInProgress("a4", retry_after=7),
+        AttributeKeyCollision("b", "n", "a5"),
+    ):
+        e.add_note("a note")
+        again = copy.copy(e) if how == "copy" else pickle.loads(pickle.dumps(e))
+        assert type(again) is type(e)
+        assert str(again) == str(e), type(e).__name__
+        assert again.__notes__ == ["a note"], type(e).__name__
+        assert vars(again) == vars(e), type(e).__name__

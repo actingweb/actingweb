@@ -156,6 +156,35 @@ def test_the_confirmation_names_the_host_without_userinfo() -> None:
     assert _shown_host("not a url") == ""
 
 
+@pytest.mark.parametrize(
+    "uri,shown",
+    [
+        ("claude://claude.ai/cb", "the application that opens claude: links"),
+        ("web+claude://claude.ai/cb", "the application that opens web+claude: links"),
+        ("com.example.app:/oauth", "the application that opens com.example.app: links"),
+        ("javascript:alert(1)", "the application that opens javascript: links"),
+        ("HTTPS://Claude.ai/cb", "claude.ai"),
+    ],
+)
+def test_the_confirmation_names_the_scheme_of_an_applications_uri(
+    uri: str, shown: str
+) -> None:
+    """AC-44 (iteration 15): for a scheme other than ``http`` and
+    ``https`` the code goes to whatever opens that scheme, not to the host
+    written after it, so the page names the scheme."""
+    from actingweb.oauth2_server.oauth2_server import _shown_host
+
+    assert _shown_host(uri) == shown
+
+
+def test_the_confirmation_keeps_port_zero() -> None:
+    """Iteration 17: port 0 is a port the browser keeps; it was dropped as
+    falsy."""
+    from actingweb.oauth2_server.oauth2_server import _shown_host
+
+    assert _shown_host("https://a.example:0/cb") == "a.example:0"
+
+
 def test_the_requested_trust_type_is_kept(env: Any) -> None:
     """Verification 2026-11-10: ``requested_trust_type`` was set on the
     registration data but not stored with the client."""

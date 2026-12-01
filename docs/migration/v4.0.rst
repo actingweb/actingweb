@@ -540,7 +540,8 @@ The changes, one line each
 8. SPA clients can ask for account selection with ``prompt``.
 9. A custom database backend must accept ``strict`` on every ``get`` (except
    ``DbProperty.get``, which takes none and always raises), ``fetch`` and
-   ``get_bucket``, raise ``DbError`` on a fault, and accept
+   ``get_bucket`` and on ``DbAttribute.conditional_update_attr``, raise
+   ``DbError`` on a fault, and accept
    ``consistent`` and ``ids_only`` on ``DbActor.get_by_creator`` (see
    `Fault contract`_).
 10. ``PUT /<id>/trust/trustee`` with a new ``creator`` unvouches the actor;
@@ -2886,14 +2887,34 @@ the code goes to. So is one whose ``redirect_uris`` is not a list of
 strings (``redirect_uris must be a list of strings``; absent or ``null``
 still registers no URI), and one with a URI that contains ``#``
 (``redirect_uris must not carry a fragment``, a bare trailing ``#``
-included). The same rules apply to
+included), and one with a URI whose host a browser could read differently
+from Python's ``urlparse``, and so from the host the confirmation page
+names (``redirect_uris must be well-formed URIs``): a URI without a scheme
+(``///name@host/cb`` reaches ``host``, resolved against the server's URL),
+whitespace or a control character, a backslash, a URI with a scheme a
+browser gives an authority (``http``, ``https``, ``ws``, ``wss``, ``ftp``,
+``file``) without ``://`` right after the scheme or without a host
+(``https:\\name@host/cb`` reaches ``host``), a host other than ASCII
+letters, digits, ``-``, ``_`` and dots, a dotted-quad IPv4 address or a
+bracketed IPv6 address without a zone (a browser rewrites a homograph, a
+percent-encoded or Unicode dot and ``2130706433`` before it connects;
+register a Unicode host in its ``xn--`` form), a port that is not a number
+up to 65535, or one ``urlparse`` cannot read. A well-formed ``ws``,
+``wss``, ``ftp`` or ``file`` URI is refused too (``redirect_uris must not
+use the ws, wss, ftp or file scheme``). For a URI with an application's own
+scheme (``claude://...``, ``com.example.app:/cb``) the confirmation page
+names the scheme ("the application that opens claude: links"), not a
+host: the code goes to whatever opens that scheme. The texts are fixed and
+quote nothing the client sent. The same rules apply to
 ``OAuth2ClientManager.create_client(redirect_uris=...)``, which raises
 ``ValueError``; a tuple is accepted and stored as a list. A client
-registered before 4.0 keeps what it stored: a URI with a user name, a
-password or a fragment in a list still matches exactly; a single string
-stored instead of a list now matches only that exact URI (it matched any
-substring of it before) and never when it carries a user name or
-password; anything else matches no redirect URI. List them
+registered before 4.0 keeps what it stored: a URI with a fragment in a
+list still matches exactly; a URI registration now refuses for any other
+reason (a user name or password, or one of the shapes above) matches
+nothing, in a list or as a string; a single string stored instead of a
+list now matches only that exact URI (it matched any substring of it
+before); anything else matches no redirect URI. Such a client registers
+again; a WARNING (``Redirect URI of client <id> refused: ...``) names it. List them
 (``mcp_clients`` buckets) and delete the ones you do not trust.
 
 **Rows to review.** A client that obtained a level before 4.0 keeps it until
@@ -3820,7 +3841,10 @@ module docstring of ``actingweb.db.protocols`` states:
   absent rows included;
 - keep ``delete_attr_conditional`` and ``conditional_update_attr`` answering
   ``True`` only when that call changed the row (and ``False`` on a fault: the
-  single-use consume step relies on it);
+  single-use consume step relies on it), and take the keyword-only
+  ``strict`` on ``conditional_update_attr``, raising ``DbError`` for a fault
+  when it is ``True`` (the subscriber's callback pending queue passes it, so
+  a store fault there is not mistaken for a lost compare-and-swap);
 - implement ``DbAttribute.create_attr_if_absent(actor_id, bucket, name, data,
   timestamp=None, ttl_seconds=None) -> bool`` as one conditional write that
   creates the row, or replaces one whose stored ``ttl_timestamp`` is in the

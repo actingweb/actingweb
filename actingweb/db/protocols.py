@@ -30,8 +30,9 @@ docstring says otherwise:
   lost race from an outage. ``delete_attr_conditional`` and
   ``conditional_update_attr`` answer False on a fault (callers tell the two
   apart with ``get_attr_strict``); ``conditional_update_attr(strict=True)``
-  raises ``DbError`` for a fault, chained to the backend's exception, and
-  is passed the keyword only by a caller that asks for it.
+  raises ``DbError`` for a fault, chained to the backend's exception. A
+  backend must take the keyword: the callback pending queue passes it
+  (4.0); every other caller passes it only when it asks for it.
 - **Writes raise.** A ``create``, ``modify`` or ``set`` that faults raises
   ``DbError``; False is reserved for the documented non-fault refusals
   (missing arguments or handle, an id that is taken).

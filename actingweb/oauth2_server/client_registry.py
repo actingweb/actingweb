@@ -7,7 +7,9 @@ per-actor but clients are not treated as actors themselves.
 """
 
 import contextvars
+import ipaddress
 import logging
+import re
 import secrets
 import time
 from typing import Any
@@ -50,17 +52,99 @@ class ClientRegistrationError(Exception):
     A storage fault raises ``DbError`` instead (503 at the integrations)."""
 
 
-def _has_userinfo(uri: str) -> bool:
-    parsed = urlparse(uri)
-    return parsed.username is not None or parsed.password is not None
+_WELL_FORMED = "redirect_uris must be well-formed URIs"
+_NO_USERINFO = "redirect_uris must not carry a user name or password"
+_NOT_A_REDIRECT_SCHEME = "redirect_uris must not use the ws, wss, ftp or file scheme"
+
+# The schemes a browser parses with an authority whatever the slashes
+# (WHATWG "special" schemes): for these the host it uses is the one checked.
+_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp", "file"})
+_HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")
+
+
+def _plain_host(netloc: str, host: str) -> bool:
+    """A host a browser uses as written (4.0): ASCII labels of letters,
+    digits, ``-`` and ``_`` (punycode included), a dotted-quad IPv4 address,
+    or a bracketed IPv6 address without a zone. Anything else a browser
+    rewrites before it connects (IDNA, percent-decoding, Unicode dots, the
+    numeric IPv4 forms), so a confirmation page would name another host."""
+    if "[" in netloc:
+        if "%" in host:
+            return False
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        return True
+    labels = (host[:-1] if host.endswith(".") else host).split(".")
+    if not all(_HOST_LABEL.fullmatch(label) for label in labels):
+        return False
+    last = labels[-1]
+    if last.isdigit() or last.startswith("0x"):
+        # A browser reads the whole host as an IPv4 address.
+        try:
+            ipaddress.IPv4Address(".".join(labels))
+        except ValueError:
+            return False
+    return True
+
+
+def _unsafe_redirect_uri(uri: object) -> str | None:
+    """Why a redirect URI may not be used, as a fixed text, or ``None``
+    (4.0). The rule is that the host a browser sends the code to is the one
+    ``urlparse`` reports, and so the one a confirmation page names:
+
+    - a user name or password is refused (``https://a.example@b`` reads as
+      a.example on a confirmation page while the code goes to b);
+    - so is a URI that is not absolute (no scheme: ``///a@b/cb`` reaches b,
+      resolved against the server's own URL), whitespace or a control
+      character (browsers drop tabs and newlines), a backslash, a URI with a
+      special scheme (``http``, ``https``, ``ws``, ``wss``, ``ftp``,
+      ``file``) without ``://`` right after the scheme or without a host
+      (``https:\\\\a@b``, ``http:/a@b``, ``https:///a@b`` all reach b), a
+      host a browser rewrites (see :func:`_plain_host`), a port that is not
+      a number from 0 to 65535, and a URI ``urlparse`` cannot read (its
+      error would echo the URI);
+    - ``ws``, ``wss``, ``ftp`` and ``file`` are refused once well-formed:
+      no browser takes a code there.
+
+    Other schemes (an application's own, ``urn:``) are not checked beyond
+    that; a confirmation page names their scheme, not a host. Checked at
+    registration and, for rows an earlier release stored,
+    at validation."""
+    if not isinstance(uri, str):
+        return _WELL_FORMED
+    if "\\" in uri or any(c <= " " or c == "\x7f" for c in uri):
+        return _WELL_FORMED
+    try:
+        parsed = urlparse(uri)
+        username, password, host = parsed.username, parsed.password, parsed.hostname
+        _port = parsed.port
+    except ValueError:
+        return _WELL_FORMED
+    scheme = parsed.scheme.lower()
+    if not scheme:
+        return _WELL_FORMED
+    if scheme in _SPECIAL_SCHEMES and (
+        uri[: len(scheme) + 3].lower() != f"{scheme}://"
+        or not host
+        or not _plain_host(parsed.netloc, host)
+    ):
+        return _WELL_FORMED
+    if scheme not in ("http", "https") and scheme in _SPECIAL_SCHEMES:
+        # Never where a browser takes a code (file://localhost has no host
+        # for a browser).
+        return _NOT_A_REDIRECT_SCHEME
+    if username is not None or password is not None:
+        return _NO_USERINFO
+    return None
 
 
 def _checked_redirect_uris(value: Any) -> list[str]:
     """A registration's ``redirect_uris`` as stored (4.0): absent or ``null``
     is the empty list; anything but a list (or tuple) of strings is refused,
-    and so is a URI with a user name or password (``https://a.example@b``
-    reads as a.example on a confirmation page while the code goes to b) or
-    a fragment (RFC 6749 §3.1.2; a bare trailing ``#`` included). The texts
+    and so is a URI :func:`_unsafe_redirect_uri` refuses or one with a
+    fragment (RFC 6749 §3.1.2; a bare trailing ``#`` included). The texts
     are fixed: nothing the client sent is echoed back to it."""
     if value is None:
         return []
@@ -71,8 +155,9 @@ def _checked_redirect_uris(value: Any) -> list[str]:
         raise ValueError("redirect_uris must be a list of strings")
     uris: list[str] = list(value)  # pyright: ignore[reportUnknownArgumentType]
     for uri in uris:
-        if _has_userinfo(uri):
-            raise ValueError("redirect_uris must not carry a user name or password")
+        refusal = _unsafe_redirect_uri(uri)
+        if refusal is not None:
+            raise ValueError(refusal)
         if "#" in uri:
             raise ValueError("redirect_uris must not carry a fragment")
     return uris
@@ -315,19 +400,30 @@ class MCPClientRegistry:
         if not client_data:
             return False
 
+        if not isinstance(redirect_uri, str):
+            return False
         registered = client_data.get("redirect_uris", [])
         if isinstance(registered, list):
-            return redirect_uri in registered
-        # A string was stored before 4.0.0 checked the type (and was never
-        # checked for userinfo): equality only, never a substring.
-        if isinstance(registered, str):
-            if redirect_uri != registered:
-                return False
-            try:
-                return not _has_userinfo(registered)
-            except ValueError:  # not a URL urlparse can split
-                return False
-        return False
+            matched = redirect_uri in registered
+        elif isinstance(registered, str):
+            # Stored before 4.0.0 checked the type: equality only, never a
+            # substring.
+            matched = redirect_uri == registered
+        else:
+            matched = False
+        if not matched:
+            return False
+        # A row an earlier release stored was not checked as registration
+        # checks now (4.0): a URI it would refuse authorises nothing. Stored
+        # fragments are left alone.
+        refusal = _unsafe_redirect_uri(redirect_uri)
+        if refusal is not None:
+            logger.warning(
+                f"Redirect URI of client {client_id} refused: {refusal} (it was "
+                "registered before 4.0 checked it; the client registers again)"
+            )
+            return False
+        return True
 
     def get_client_actor_id(self, client_id: str) -> str | None:
         """

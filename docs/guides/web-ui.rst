@@ -364,7 +364,7 @@ Available Templates
 
     Available variables:
     - ``client_name`` (chosen by the client), ``client_id``
-    - ``redirect_host``: where the client receives the code
+    - ``redirect_host``: where the client receives the code (host and port for ``http`` and ``https``; for an application's own scheme, "the application that opens <scheme>: links")
     - ``trust_type``, ``trust_type_display_name``, ``trust_type_description``
     - ``confirm_token``, ``form_action``
 

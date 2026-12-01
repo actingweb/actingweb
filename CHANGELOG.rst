@@ -29,23 +29,63 @@ SECURITY
 CHANGED
 ~~~~~~~
 
-- **Client registration refuses two more shapes of ``redirect_uris``.** A
+- **Client registration refuses more shapes of ``redirect_uris``.** A
   value that is not a list of strings (a string, an object, a number, a
   list holding a non-string) was stored as sent, and a URI with a
   fragment was accepted; a stored string was then matched as a substring
-  of itself, and a stored ``null`` raised at authorization. ``POST
-  /oauth/register`` now answers 400 ``invalid_client_metadata`` with
-  ``redirect_uris must be a list of strings`` or ``redirect_uris must not
-  carry a fragment`` (any ``#``, a bare trailing one included), and stores
-  nothing. Absent or ``null`` still registers no URI. A stored string
-  matches only the same URI, never when it carries a user name or
-  password, and a stored value that is neither a list nor a string
-  matches nothing. **Behavior change:** the same refusals apply to
-  ``OAuth2ClientManager.create_client(redirect_uris=...)``, which raises
-  ``ValueError``; a tuple is accepted and stored as a list. A client
-  registered earlier with a fragment in a listed URI keeps it and still
-  matches it exactly; one registered with a single string matches only
-  that exact URI from now on.
+  of itself, and a stored ``null`` raised at authorization. The refusal
+  of a URI with a user name or password asked Python's ``urlparse``, which
+  sees no user name in shapes a browser repairs (``https:\\a@b/cb``,
+  ``http:/a@b/cb``, ``https:///a@b/cb``): a browser sends the code to
+  ``b`` while the confirmation page named no host. A URI ``urlparse``
+  could not read was answered with its error, which quoted the URI.
+  ``POST /oauth/register`` now answers 400 ``invalid_client_metadata``
+  with a fixed text: ``redirect_uris must be a list of strings``,
+  ``redirect_uris must not carry a fragment`` (any ``#``, a bare trailing
+  one included), or ``redirect_uris must be well-formed URIs``: a URI
+  without a scheme (``///b/cb`` reaches ``b``, resolved against the
+  server's own URL), whitespace or a control character, a backslash, a
+  URI with a scheme a browser gives an authority (``http``, ``https``,
+  ``ws``, ``wss``, ``ftp``, ``file``) without ``://`` after the scheme or
+  without a host, a host a browser rewrites before it connects (anything
+  but ASCII letters, digits, ``-``, ``_`` and dots, a dotted-quad IPv4
+  address or a bracketed IPv6 address without a zone: a homograph such as
+  a Cyrillic ``а``, a percent-encoded or Unicode dot, ``2130706433``), a
+  port that is not a number up to 65535, or one ``urlparse`` cannot read.
+  A host in Unicode registers in its punycode form (``xn--...``). A
+  well-formed ``ws``, ``wss``, ``ftp`` or ``file`` URI is refused with
+  ``redirect_uris must not use the ws, wss, ftp or file scheme``: no
+  browser takes a code there. Nothing is stored. Absent or ``null`` still registers no
+  URI. A stored string matches only the same URI, and a stored value that
+  is neither a list nor a string matches nothing. A redirect URI that
+  registration refuses (other than for a fragment) authorises nothing,
+  whatever an earlier release stored. **Breaking:** ``POST
+  /oauth/register`` and ``OAuth2ClientManager.create_client(redirect_uris=...)``
+  (which raises ``ValueError``) refuse these values where they stored
+  them before; a tuple is accepted and stored as a list. **Behavior
+  change:** a client registered earlier with a fragment in a listed URI
+  keeps it and still matches it exactly; one registered with a single
+  string matches only that exact URI from now on; one registered with a
+  URI that carries a user name or password, or with one of the shapes
+  above, can no longer authorise with it (a WARNING names the client and
+  the reason) and has to register again. For a URI with an application's
+  own scheme (``claude://claude.ai/cb``, ``com.example.app:/cb``) the
+  confirmation page no longer names the host written after the scheme,
+  which is not where the code goes: it reads "the application that opens
+  claude: links".
+
+- **A custom attribute backend's ``conditional_update_attr`` must take
+  ``strict``.** The custom-backend contract asked for the keyword-only
+  ``strict`` on reads only; the library passed it to
+  ``conditional_update_attr`` only for a caller that asked. The
+  subscriber's callback pending queue now passes ``strict=True`` (see
+  FIXED), so a store fault there is not counted as a lost
+  compare-and-swap. **Breaking:** a custom ``DbAttribute`` backend's
+  ``conditional_update_attr`` must take the keyword-only ``strict`` and,
+  when it is ``True``, raise ``DbError`` for a fault (``False`` stays the
+  answer for a condition that did not hold); one without it raises
+  ``TypeError`` when a callback is queued behind a gap. The built-in
+  DynamoDB and PostgreSQL backends take it already.
 
 FIXED
 ~~~~~
@@ -83,13 +123,18 @@ FIXED
   fault answered 503`` (or ``Pruning processed callbacks faulted``), and a
   store fault in that write was counted as a lost try. The write now
   pauses briefly between tries (under 25 ms each, under 100 ms in all),
-  a store fault raises at once as before, and a write that keeps losing
+  a store fault now raises at once, and a write that keeps losing
   raises ``DbContention``, a ``DbError`` subclass. The callback still
   answers 503 and the publisher keeps the diff. **Behavior change:** the
   line is a WARNING, ``Request answered 503: contention on the callback
   pending queue for actor ...`` (``Pruning processed callbacks met
   contention ...`` for the prune); an alert keyed on ``Database fault
   answered 503`` no longer sees it, and still sees a real fault.
+  A custom attribute backend must now take ``strict`` on
+  ``conditional_update_attr`` (see CHANGED). A ``DbError`` (any subclass)
+  that is copied or pickled, as an error reporter or a process pool does,
+  keeps its text, its attributes and its notes; the copy's text doubled
+  before (``database error during database error during ...``).
 
 v4.0.0rc5: November 30, 2026
 ----------------------------

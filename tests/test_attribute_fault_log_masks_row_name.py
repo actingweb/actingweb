@@ -192,5 +192,8 @@ def test_a_sign_in_code_fault_does_not_log_the_challenge_id(
     ):
         email_sign_in.redeem(config, challenge, code)
     assert challenge[8:] not in str(raised.value)
+    # Iteration 5: the masked id is named as the challenge, not as an actor.
+    assert f"challenge {challenge[:8]}..." in str(raised.value)
+    assert "for actor" not in str(raised.value)
     for line in _lines(caplog):
         assert challenge[8:] not in line, line

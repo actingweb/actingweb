@@ -128,3 +128,66 @@ def test_absent_and_null_register_as_the_empty_list(
         client = registry.register_client(OWNER, {"client_name": "App", **body})
     assert client["redirect_uris"] == []
     assert registry.validate_redirect_uri(client["client_id"], "https://a/cb") is False
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "https://a.example@evil.test/cb",
+        "https:\\\\a.example@evil.test/cb",
+        "http:/a.example@evil.test/cb",
+        "https:///a.example@evil.test/cb",
+        "///a.example@evil.test/cb",
+        "https://cl\u0430ude.example/cb",
+    ],
+    ids=[
+        "userinfo",
+        "backslashes",
+        "one-slash",
+        "three-slashes",
+        "no-scheme",
+        "homograph",
+    ],
+)
+@pytest.mark.parametrize("as_string", [False, True], ids=["list", "string"])
+def test_a_stored_unsafe_uri_matches_nothing(
+    registry: MCPClientRegistry, unsafe: str, as_string: bool
+) -> None:
+    """AC-40 (iteration 1): a URI registration now refuses, stored by an
+    earlier release in a list or as a string, authorises nothing; the safe
+    entries beside it still do."""
+    _seed(registry, unsafe if as_string else ["https://a.example/cb", unsafe])
+    assert registry.validate_redirect_uri(CLIENT, unsafe) is False
+    if not as_string:
+        assert registry.validate_redirect_uri(CLIENT, "https://a.example/cb") is True
+
+
+@pytest.mark.parametrize("value", [None, 7, ["https://a.example/cb"]])
+def test_a_non_string_redirect_uri_is_not_valid(
+    registry: MCPClientRegistry, value: Any
+) -> None:
+    """Iteration 11: a caller's non-string answers False, as before the
+    shape rule, and raises nothing."""
+    _seed(registry, ["https://a.example/cb"])
+    assert registry.validate_redirect_uri(CLIENT, value) is False
+
+
+def test_a_stored_uri_refused_at_validation_is_logged(
+    registry: MCPClientRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-43 (iteration 12): a WARNING names the client and the fixed
+    reason, never the URI; a URI that is merely not registered logs
+    nothing above DEBUG."""
+    import logging
+
+    unsafe = "https://a.example@evil.test/cb"
+    _seed(registry, ["https://a.example/cb", unsafe])
+    with caplog.at_level(logging.DEBUG, logger="actingweb"):
+        assert registry.validate_redirect_uri(CLIENT, "https://b.example/cb") is False
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert registry.validate_redirect_uri(CLIENT, unsafe) is False
+    (line,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert line.levelno == logging.WARNING
+    assert CLIENT in line.getMessage()
+    assert "user name or password" in line.getMessage()
+    assert "evil.test" not in line.getMessage()

@@ -363,3 +363,120 @@ def test_a_fragment_is_refused_and_nothing_is_stored(
 def test_a_non_list_is_refused_and_nothing_is_stored(env: Any, value: Any) -> None:
     """AC-11."""
     _refused(env, value, "redirect_uris must be a list of strings")
+
+
+WELL_FORMED = "redirect_uris must be well-formed URIs"
+
+
+@pytest.mark.parametrize(
+    "uri,secret",
+    [
+        ("https:\\\\a.example@evil.test/cb", "evil.test"),
+        ("http:/a.example@evil.test/cb", "evil.test"),
+        ("https:///a.example@evil.test/cb", "evil.test"),
+        ("https:a.example@evil.test/cb", "evil.test"),
+        ("HTTPS:\\\\a.example@evil.test/cb", "evil.test"),
+        ("https://a.example\t@evil.test/cb", "evil.test"),
+        (" https://a.example@evil.test/cb", "evil.test"),
+        ("https://exa＠mple.example/cb", "mple.example"),
+        ("https://[::1/cb", "[::1"),
+        # Iteration 10: no scheme, the other special schemes, and hosts a
+        # browser rewrites.
+        ("///evil.test/cb", "evil.test"),
+        ("///a.example@evil.test/cb", "evil.test"),
+        ("//evil.test/cb", "evil.test"),
+        ("/cb", "/cb"),
+        ("", '"redirect_uris"'),
+        ("ws:/a.example@evil.test/cb", "evil.test"),
+        ("ftp:a.example@evil.test/cb", "evil.test"),
+        ("https://cl\u0430ude.example/cb", "ude.example"),
+        ("https://\u217dlaude.example/cb", "laude.example"),
+        ("https://evil%2etest/cb", "evil%2etest"),
+        ("https://evil\u3002test/cb", "test/cb"),
+        ("https://2130706433/cb", "2130706433"),
+        ("https://0x7f.1/cb", "0x7f.1"),
+        ("https://[::1%25eth0]/cb", "eth0"),
+        ("https://a.example:99999/cb", "99999"),
+        ("https://a.example:abc/cb", ":abc"),
+    ],
+    ids=[
+        "backslashes",
+        "one-slash",
+        "three-slashes",
+        "no-slashes",
+        "upper-scheme",
+        "tab",
+        "leading-space",
+        "nfkc",
+        "bad-ipv6",
+        "no-scheme-three-slashes",
+        "no-scheme-userinfo",
+        "scheme-relative",
+        "path-only",
+        "empty",
+        "ws-one-slash",
+        "ftp-no-slashes",
+        "cyrillic-homograph",
+        "roman-numeral",
+        "percent-host",
+        "ideographic-dot",
+        "decimal-ipv4",
+        "hex-ipv4",
+        "zone-id",
+        "port-out-of-range",
+        "port-not-a-number",
+    ],
+)
+def test_a_uri_a_browser_reads_otherwise_is_refused(
+    env: Any, uri: str, secret: str
+) -> None:
+    """AC-39 (iteration 1, widened in iteration 10): a URI a browser would
+    send to a host ``urlparse`` does not see or shows otherwise, one without
+    a scheme, or one ``urlparse`` or a browser cannot read, is refused with
+    a fixed text that echoes none of it."""
+    _refused(env, ["https://ok.example/cb", uri], WELL_FORMED, secret=secret)
+
+
+NOT_A_REDIRECT_SCHEME = "redirect_uris must not use the ws, wss, ftp or file scheme"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "ws://a.example/cb",
+        "wss://a.example/cb",
+        "ftp://a.example/cb",
+        "file://localhost/cb",
+        "FILE://a.example/cb",
+    ],
+)
+def test_a_scheme_no_redirect_uses_is_refused(env: Any, uri: str) -> None:
+    """AC-45 (iteration 16): ``ws``, ``wss``, ``ftp`` and ``file`` are never
+    where a browser takes an authorization code (``file://localhost/cb``
+    has no host for a browser), so registration refuses them."""
+    _refused(env, ["https://ok.example/cb", uri], NOT_A_REDIRECT_SCHEME)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://a.example/cb",
+        "http://127.0.0.1:8765/cb",
+        "http://localhost/cb",
+        "http://[::1]:8080/cb",
+        "https://xn--clude-5ve.example/cb",
+        "https://A.Example./cb",
+        "https://a-b.c_d.example:443/cb?x=1",
+        "cursor://anysphere.cursor-retrieval/oauth/callback",
+        "com.example.app:/oauth",
+        "urn:ietf:wg:oauth:2.0:oob",
+    ],
+)
+def test_a_legitimate_redirect_uri_still_registers(env: Any, uri: str) -> None:
+    """AC-42 (iteration 10): the shapes real clients register (loopback,
+    ASCII and punycode hosts, private-use schemes) are not refused."""
+    from actingweb.oauth2_server.client_registry import (
+        _checked_redirect_uris,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    assert _checked_redirect_uris([uri]) == [uri]

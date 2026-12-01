@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-30 by thoughts/plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md
+**Last changed:** 2026-11-30 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md
 **ID prefix:** PLS
 
 ## Summary
@@ -121,6 +121,13 @@ list routes and a spanned item's head fields.
   from its stored value without writing a body. [plan+test]
   `tests/test_list_head_fields.py::test_refresh_writes_the_head_only`, `::test_refresh_under_a_concurrent_change` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-47)
 
+- **PLS-28** — When a head row carries head fields as 4.0.0rc5 wrote them,
+  it is read, updated and deleted with the same fields, absent names and
+  cut names (an item whose fields were all cut has an empty field set, not
+  "no head fields"), and a declared list still writes that head byte for
+  byte. [plan+test]
+  `tests/test_property_list_span_codec.py::test_an_rc5_head_with_fields_parses_as_written`, `::test_an_rc5_cut_head_parses_as_written`, `::test_wrap_with_head_fields_is_the_rc5_literal`, `::test_an_rc5_span_with_head_fields_reads_updates_and_deletes`, `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-1 to AC-5, AC-25)
+
 ## Limits
 
 - **PLS-5** — When no ceiling is configured on a backend with a row cap, the
@@ -137,8 +144,11 @@ list routes and a spanned item's head fields.
 
 ## Decisions in force
 
-- **PLS-D1** — Every stored shape 4.0.0rc1 writes is read by 4.0.0 final
-  without an operator step. (plans/2026-11-19-emm-4-0-adoption-findings.md)
+- **PLS-D1** — Every stored shape a 4.0.0 release candidate writes is read
+  by 4.0.0 final without an operator step. The span shapes of rc1 to rc4
+  (one shape: the span code did not change between them) and of rc5 are
+  pinned as literals. [plan+test] the tests of PLS-28 (plans/2026-11-19-emm-4-0-adoption-findings.md;
+  modified by plans/2026-11-30-span-format-cross-version-guarantee.md, AC-1 to AC-5, AC-25)
 - **PLS-D2** — A later 4.x that changes how an item is stored names the
   change in `need`; one that changes a list's layout raises its `format`.
   Neither reuses a field 4.0.0 ignores for something a writer must
@@ -177,6 +187,13 @@ list routes and a spanned item's head fields.
   [test] `tests/integration/test_property_item_paths.py::test_an_order_keeping_get_hook_keeps_each_items_index`, `::test_a_get_hook_that_hides_an_item_keeps_storage_indices`, `tests/test_grant_edges.py::test_items_indices_never_name_a_hidden_equal_row` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-60; iterations 17, 23, 25)
 - **PLS-D10** — The key-prefix design the stored-format rules were checked
   against is in `thoughts/todo/prop-list-key-prefix-scheme.md`. (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, AC-16)
+
+- **PLS-D11** — A rollback from 4.0.0 to a release candidate is not
+  promised or tested (owner, 2026-11-30). From 4.0.0 on, PLS-D2 holds in
+  both directions. (plans/2026-11-30-span-format-cross-version-guarantee.md)
+- **PLS-D12** — A stored-format pin is a literal row taken from the tag
+  that wrote it, in the codec tests. A plan that changes a stored shape
+  adds the new literal and keeps the old ones. (plans/2026-11-30-span-format-cross-version-guarantee.md)
 
 ## Untested
 

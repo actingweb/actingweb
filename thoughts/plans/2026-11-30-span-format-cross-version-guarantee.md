@@ -1,6 +1,9 @@
 ---
 status: done
 approved: 2026-11-30 by Greger Wedel
+verified: thoughts/verifications/2026-12-01-span-format-cross-version-guarantee-2.md
+spec_merged: 2026-11-30
+iterations: thoughts/plans/2026-11-30-span-format-cross-version-guarantee.iterations.md
 ---
 
 # Implementation Plan: rc5's stored heads pinned, and four small fixes, for 4.0.0rc6
@@ -58,6 +61,25 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   a stored string by equality unless it carries a user name or password
   (a string was never checked for one), and anything else matches
   nothing. Stored URIs with a fragment are left alone.
+  [Updated 2026-11-30, iterations 1 and 2] Also refused, with the fixed
+  text `redirect_uris must be well-formed URIs`: a URI with whitespace or a
+  control character, a backslash, an `http`/`https` URI without `://`
+  after the scheme or without a host, and one `urlparse` cannot read (a
+  browser reaches a host `urlparse` does not see in such a URI, and the
+  parser's error quoted it). At validation a requested URI registration
+  would refuse (other than for a fragment) matches nothing, whatever is
+  stored.
+  [Updated 2026-11-30, iterations 10 and 12] The rule is that the host a
+  browser sends the code to is the one `urlparse` reports, which the
+  confirmation page names: a URI must have a scheme, and for a special
+  scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) `://`, a plain ASCII
+  host (or a dotted-quad IPv4, or a bracketed IPv6 without a zone) and a
+  numeric port. A stored URI refused at validation logs a WARNING naming
+  the client.
+  [Updated 2026-12-01, iterations 15 and 16] Only `http` and `https` name
+  a host on the confirmation page; any other scheme is named as "the
+  application that opens <scheme>: links", because its host part is not
+  where the code goes. `ws`, `wss`, `ftp` and `file` are refused.
 - **The synchronous MCP handler runs an `async def` hook through the
   bridge the library already has** (owner, 2026-11-30, replacing the
   refusal agreed earlier the same day). `HookRegistry._execute_hook_in_sync_context`
@@ -88,6 +110,11 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   today. The hooks reference and the changelog say so;
   `thoughts/todo/async-hooks-in-sync-context-lose-loop-tasks.md` holds
   the design notes.
+- **A custom backend's `conditional_update_attr` takes `strict`**
+  [added 2026-11-30, iteration 3]: the pending queue passes it, so the
+  custom-backend contract requires it (a release-candidate change, with a
+  **Breaking:** lead), rather than the queue falling back to a call that
+  folds a fault into False.
 - **4.0.0rc6, then the final** (owner, 2026-11-30, replacing "straight
   to the final"). The release PR for rc6 carries this plan; the consumer
   runs it before the final is tagged.
@@ -281,6 +308,41 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
   loses the tasks started on its loop when it returns, name the
   subscription callbacks of its writes, and name `with_sync_callbacks()`
   as what makes those wait.
+- ~~**AC-39** (added in iteration 1) — When a client registers a redirect
+  URI with whitespace or a control character, a backslash, an `http` or
+  `https` URI without `://` right after the scheme or without a host, or
+  one `urlparse` cannot read, the registration answers 400
+  `invalid_client_metadata` with `redirect_uris must be well-formed URIs`,
+  echoes none of the URI, and stores nothing.~~ Widened in iteration 10:
+  ... a URI without a scheme, whitespace or a control character, a
+  backslash, a special-scheme URI (`http`, `https`, `ws`, `wss`, `ftp`,
+  `file`) without `://` right after the scheme or without a host, a host
+  that is not ASCII labels, a dotted-quad IPv4 or a bracketed IPv6 without
+  a zone, a port that is not a number up to 65535, or one `urlparse` cannot
+  read ... (the rest as before).
+- **AC-40** (added in iteration 2) — When a stored client's
+  `redirect_uris` holds, in a list or as a string, a URI registration now
+  refuses for a user name, a password or one of AC-39's shapes, that URI
+  authorises nothing; the other URIs in the list still do.
+- **AC-42** (added in iteration 10) — When a client registers a loopback
+  URI (`127.0.0.1`, `localhost`, `[::1]` with a port), an ASCII or
+  punycode host, or a private-use or `urn:` URI, the registration accepts
+  it unchanged.
+- **AC-43** (added in iteration 12) — When an authorization names a
+  registered redirect URI the rule refuses, one WARNING names the client
+  and the fixed reason and not the URI; a URI that is not registered logs
+  nothing above DEBUG.
+- **AC-44** (added in iteration 15) — When a confirmation page is shown
+  for a redirect URI whose scheme is neither `http` nor `https`, it names
+  "the application that opens <scheme>: links", never the host written
+  after the scheme.
+- **AC-45** (added in iteration 16) — When a client registers a
+  well-formed `ws`, `wss`, `ftp` or `file` URI, the registration answers
+  400 `invalid_client_metadata` with `redirect_uris must not use the ws,
+  wss, ftp or file scheme` and stores nothing.
+- **AC-41** (added in iteration 3) — The migration guide's custom-backend
+  contract, the database backends reference and `actingweb.db.protocols`
+  say a custom backend's `conditional_update_attr` must take `strict`.
 - **AC-27** (added in plan: the poll's line) — When a poll fetches diffs
   and every one was already applied, the line that announces the baseline
   fetch is INFO and says all were already applied, and the baseline is
@@ -327,13 +389,20 @@ plan ships as 4.0.0rc6 before the final (owner, 2026-11-30).
 | AC-23 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_a_raising_async_tool_answers_and_logs_like_a_sync_one` (plain `def`; parametrised over the exceptions of `tests/test_mcp_tool_failure_results.py:175`, `RuntimeError` among them; envelope equal, exactly one ERROR line), and the synchronous legs added at `tests/test_mcp_tool_failure_results.py:197`, `:245`, `:259` | Passing |
 | AC-24 | 2 | `tests/test_mcp_sync_handler_async_hooks.py::test_an_async_tool_sees_the_requests_mcp_context` (plain `def`; the context is set by the handler's own `_set_mcp_runtime_context`, not seeded by the test) | Passing |
 | AC-25 | 1 | `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (`new_gen` pinned, literal bytes) | Passing |
-| AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` | Passing |
+| AC-26 | 1 | `tests/test_attribute_fault_log_masks_row_name.py::test_a_sign_in_code_fault_does_not_log_the_challenge_id` (iteration 5: names the challenge, not an actor) | Passing |
 | AC-34 | 2 | `tests/test_hook_bridge_errors.py::test_a_hooks_runtime_error_is_its_own` (parametrised: no loop running, a loop running; warnings recorded, `gc.collect()`, none mentions "never awaited"), and `::test_a_public_caller_handles_it_once` (through `execute_action_hooks`: handled once, the hook not run again) | Passing |
 | AC-37 | 2 | `tests/test_hook_bridge_errors.py::test_a_cancelled_hook_raises_an_ordinary_exception` (parametrised: no loop running, a loop running), and `tests/test_mcp_sync_handler_async_hooks.py::test_a_cancelled_async_tool_is_a_tool_failure` | Passing |
 | AC-38 | 2 | manual: read the hooks reference's Flask lines and the changelog entry; the docs build passes (text, no behaviour) | Done: `docs/reference/hooks-reference.rst` ("Framework-Specific Behavior", Flask) and the `FIXED` entry name the lost tasks, the subscription callbacks of the hook's writes and `with_sync_callbacks()`; the docs build passes |
+| AC-39 | it. 1, 10 | `tests/test_client_registration_trust.py::test_a_uri_a_browser_reads_otherwise_is_refused` (25 shapes) | Passing (red first: 9 of 9, then the 16 added in iteration 10) |
+| AC-40 | it. 2, 10 | `tests/test_client_registration_redirect_uris.py::test_a_stored_unsafe_uri_matches_nothing` (6 URIs × list, string) | Passing (red first: 7 of 8, then the 4 added in iteration 10) |
+| AC-42 | it. 10 | `tests/test_client_registration_trust.py::test_a_legitimate_redirect_uri_still_registers` (10 shapes) | Passing (a guard: green before and after) |
+| AC-43 | it. 12 | `tests/test_client_registration_redirect_uris.py::test_a_stored_uri_refused_at_validation_is_logged` | Passing (red first) |
+| AC-44 | it. 15 | `tests/test_oauth2_token_endpoint_errors.py::test_the_confirmation_names_the_scheme_of_an_applications_uri` (4 schemes, an `HTTPS` guard) | Passing (red first: 4 of 4) |
+| AC-45 | it. 16 | `tests/test_client_registration_trust.py::test_a_scheme_no_redirect_uses_is_refused` (5 URIs) | Passing (red first: 5 of 5) |
+| AC-41 | it. 3 | manual: read the three texts; the docs build passes | Done: `docs/migration/v4.0.rst` (item 9 and the backend list), `docs/reference/database-backends.rst` ("Conditional operations keep their meaning"), `actingweb/db/protocols.py` module docstring |
 | AC-27 | 1 | `tests/test_sync_processed_none_log_line.py::test_all_duplicates_is_info` (parametrised: sync, async; asserts the baseline fetch was made) | Passing |
 | AC-28 | 1 | `tests/test_sync_processed_none_log_line.py::test_queued_or_refused_is_a_warning_with_counts` (parametrised: sync, async; one case each for queued, refused and resync-triggered) | Passing |
-| AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause` | Passing |
+| AC-29 | 1 | `tests/test_callback_pending_drain.py::test_a_lost_swap_is_retried_after_a_pause`, `::test_the_pause_sleeps` (iteration 6: only `time.sleep` patched) | Passing |
 | AC-30 | 1 | `tests/test_callback_pending_drain.py::test_a_swap_that_keeps_losing_is_logged_as_contention`, `::test_contention_reaches_the_delivery_as_contention` (added: sync and async delivery), and `tests/test_db_fault_http.py::test_pending_queue_contention_answers_503` (Flask and FastAPI) | Passing |
 | AC-31 | 1 | `tests/test_callback_pending_drain.py::test_a_store_fault_in_the_swap_is_still_a_database_fault` (parametrised: the fault in the read, in `create_attr_if_absent`, in `conditional_update_attr`; one try, the sleep not called) | Passing |
 | AC-35 | 1 | `tests/test_callback_pending_drain.py::test_a_contended_prune_is_logged_as_contention` | Passing |
@@ -933,6 +1002,14 @@ build after each phase)
 - The Phase 1 and Phase 2 tests also pass on Python 3.11 (`.venv311`,
   330 passed), the version of the required CI contexts.
 
+- Iterations 10 to 14 (after the second verification): the redirect URI
+  rule checks the host a browser uses (scheme required, every special
+  scheme, plain ASCII hosts, ports); validation logs a refused stored URI;
+  every `DbError` survives copy and pickle.
+- Iterations 1 to 9 (after the 2026-11-30 verification): the redirect URI
+  shapes a browser reads otherwise, stored unsafe URIs, the custom-backend
+  `strict` contract and five smaller fixes; see the iterations log.
+
 ### Learnings
 - A byte-order mutation of the head is caught only by the byte literals;
   the parse pins and `TestSpanHead` stay green on it.
@@ -941,3 +1018,11 @@ build after each phase)
 - The synchronous MCP handler refuses a call with no MCP trust context, so
   a handler test either seeds it or runs the handler's own setter.
 - The Spec Delta is not merged here; `/verify_implementation` merges it.
+- `urlparse` is not a browser: a URI it splits with no host or no user
+  name can still reach a host through a user name in a browser
+  (`https:\\a@b`, `http:/a@b`); a rule about what a browser will do has to
+  refuse the shapes the two parse differently.
+- The first widening (iteration 1) still trusted `urlparse` for URIs
+  without a scheme and for hosts; the rule that holds is stated about the
+  outcome (the host a browser uses equals the host shown), and each shape
+  is tested against a WHATWG parser (Node's `URL`).

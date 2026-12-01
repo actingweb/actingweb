@@ -29,17 +29,24 @@ _PKCE_CHALLENGE_RE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 
 
 def _shown_host(redirect_uri: str) -> str:
-    """The host a confirmation page names as where the code goes (4.0):
-    host and port only. ``netloc`` carries userinfo, so
+    """Where a confirmation page says the code goes (4.0). For ``http`` and
+    ``https``: host and port only (``netloc`` carries userinfo, so
     ``https://claude.ai@evil.test/cb`` read as claude.ai while the code went
-    to evil.test."""
+    to evil.test). For any other scheme the code goes to whatever opens
+    that scheme, not to the host written after it (``claude://claude.ai``,
+    ``web+x://claude.ai``), so the page names the scheme."""
     parsed = urlparse(redirect_uri)
+    scheme = parsed.scheme.lower()
+    if not scheme:
+        return ""
+    if scheme not in ("http", "https"):
+        return f"the application that opens {scheme}: links"
     host = parsed.hostname or ""
     try:
         port = parsed.port
     except ValueError:
         port = None
-    return f"{host}:{port}" if host and port else host
+    return f"{host}:{port}" if host and port is not None else host
 
 
 def pkce_required(config: Any) -> bool:

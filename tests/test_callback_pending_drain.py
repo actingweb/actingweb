@@ -618,3 +618,71 @@ def test_contention_reaches_the_delivery_as_contention(
     assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
     assert s.ran == []
     assert s.queued() == [5]
+
+
+def test_the_pause_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Iteration 6: a swap that keeps losing sleeps between its tries (the
+    other contention tests replace the pause; this one only the clock)."""
+    from actingweb.db.exceptions import DbContention
+
+    s = _Sub()
+    a = s.processor()
+    assert a._add_pending(s.peer, s.sub, {"sequence": 2, "data": {}})  # noqa: SLF001
+    _pending_cas(monkeypatch, s, None)
+    slept: list[float] = []
+    monkeypatch.setattr("actingweb.callback_processor.time.sleep", slept.append)
+    with pytest.raises(DbContention):
+        a._add_pending(s.peer, s.sub, {"sequence": 3, "data": {}})  # noqa: SLF001
+    assert len(slept) == CallbackProcessor._PENDING_SWAP_TRIES - 1  # noqa: SLF001
+    assert all(0.005 <= p <= 0.024 for p in slept)
+
+
+@pytest.mark.parametrize("how", ["copy", "pickle"])
+def test_a_copied_contention_keeps_its_text(how: str) -> None:
+    """Iteration 4: copy, pickle and process pools rebuild an exception from
+    its ``args``; the text must survive that unchanged."""
+    import copy
+    import pickle
+
+    from actingweb.db.exceptions import DbContention, DbError
+
+    e = DbContention("callback pending queue", "a1")
+    again = copy.copy(e) if how == "copy" else pickle.loads(pickle.dumps(e))
+    assert (
+        str(again)
+        == str(e)
+        == ("contention on the callback pending queue for actor a1")
+    )
+    assert isinstance(again, DbContention) and isinstance(again, DbError)
+
+
+@pytest.mark.parametrize("how", ["copy", "pickle"])
+def test_every_store_fault_survives_a_copy(how: str) -> None:
+    """Iteration 13: ``DbError`` and its subclasses keep their text, their
+    attributes and their notes through copy and pickle."""
+    import copy
+    import pickle
+
+    from actingweb.db.exceptions import (
+        AttributeKeyCollision,
+        CreatorTaken,
+        DbContention,
+        DbError,
+        DbErrorAfterWrite,
+        DeletionInProgress,
+    )
+
+    for e in (
+        DbError("x", "a1"),
+        DbErrorAfterWrite("y", "a2"),
+        DbContention("callback pending queue", "a3"),
+        CreatorTaken("someone@example.com"),
+        DeletionInProgress("a4", retry_after=7),
+        AttributeKeyCollision("b", "n", "a5"),
+    ):
+        e.add_note("a note")
+        again = copy.copy(e) if how == "copy" else pickle.loads(pickle.dumps(e))
+        assert type(again) is type(e)
+        assert str(again) == str(e), type(e).__name__
+        assert again.__notes__ == ["a note"], type(e).__name__
+        assert vars(again) == vars(e), type(e).__name__

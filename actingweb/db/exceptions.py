@@ -2,6 +2,19 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
+
+
+def _rebuild_db_error(
+    cls: type["DbError"], args: tuple[Any, ...], state: dict[str, Any]
+) -> "DbError":
+    """The copy or unpickled form of a :class:`DbError`: built without its
+    ``__init__``, whose arguments differ per subclass, with the text, the
+    attributes and the notes as they were."""
+    e = cls.__new__(cls)
+    e.args = args
+    e.__dict__.update(state)
+    return e
 
 
 class DbError(Exception):
@@ -18,6 +31,12 @@ class DbError(Exception):
     def __init__(self, op: str, actor_id: str | None = None) -> None:
         actor_part = f" for actor {actor_id}" if actor_id else ""
         super().__init__(f"database error during {op}{actor_part}")
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # copy, pickle and process pools rebuild an exception from this; the
+        # default (``cls(*args)``) would pass the full text as ``op`` and
+        # double it, or fail for a subclass with other arguments (4.0).
+        return (_rebuild_db_error, (type(self), self.args, self.__dict__))
 
 
 class DbErrorAfterWrite(DbError):

@@ -1148,6 +1148,13 @@ Framework-Specific Behavior
     (``store_permissions_async``). A subscriber that missed a callback
     catches up at its next callback or poll. Use ``with_sync_callbacks()``
     on Flask when async hooks write subscribed data.
+  - **A timeout inside the hook does not bound the request.** Closing the
+    loop waits for every thread the hook started on it
+    (``asyncio.to_thread``, ``loop.run_in_executor`` with the default
+    executor), so a hook whose ``asyncio.wait_for`` gives up on a blocking
+    call returns its answer only when that call ends: without a limit on
+    Python 3.11, up to five minutes from 3.12 on. Bound the blocking call
+    itself (a client timeout), not only the ``await``.
   - A ``RuntimeError`` the hook raises reaches the caller as raised; a
     cancellation inside the hook's loop reaches it as a ``RuntimeError``
     naming the hook, which the handlers answer as any other failure

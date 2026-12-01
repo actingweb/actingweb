@@ -273,7 +273,8 @@ def redeem(
         )
         if row and row.get("data") == current:
             raise DbError(
-                "email sign-in code attempt count", mask_row_name(challenge_id)
+                "email sign-in code attempt count, challenge "
+                f"{mask_row_name(challenge_id)}"
             )
         logger.warning("Email sign-in code: attempt not counted; refused")
         return None
@@ -311,7 +312,9 @@ def redeem(
         if db.get_attr_strict(
             actor_id=ACTINGWEB_SYSTEM_ACTOR, bucket=_BUCKET, name=challenge_id
         ):
-            raise DbError("email sign-in code consume", mask_row_name(challenge_id))
+            raise DbError(
+                f"email sign-in code consume, challenge {mask_row_name(challenge_id)}"
+            )
         return None
     return actor_id
 

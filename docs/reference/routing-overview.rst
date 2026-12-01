@@ -251,8 +251,12 @@ ActingWeb is the OAuth2 authorization server for MCP clients (enabled with
   offer (4.0; an actor's owner creates such a client with
   ``OAuth2ClientManager.create_client``), and so is ``redirect_uris`` that
   is neither absent, ``null`` nor a list of strings, or that holds a URI
-  with a user name, a password or a ``#`` (4.0; the description is a fixed
-  text naming the rule). A client
+  with a user name, a password or a ``#``, or one whose host a browser
+  could read differently from Python's ``urlparse`` (no scheme, whitespace,
+  a backslash, a special scheme without ``://`` or a host, a host that is
+  not plain ASCII, a dotted-quad IPv4 or a bracketed IPv6 address, a bad
+  port; 4.0), or a ``ws``, ``wss``, ``ftp`` or ``file`` URI (4.0; the
+  description is a fixed text naming the rule). A client
   whose trust row cannot be created (its actor is missing, the trust is
   refused, or an unexpected error) is 500 ``{"error": "server_error",
   "error_description": "Client registration failed"}`` and nothing of it is

@@ -3103,6 +3103,19 @@ def _adopt_actor(
                 "after the wipe; actor left unvouched, next sign-in retries"
             )
             return None
+        # The earlier creator's version history (4.1) goes with the clean;
+        # its properties stay, as before. A fault leaves the actor
+        # unvouched for the next sign-in, as a failed relationship wipe does.
+        try:
+            from .versions import VersionStore
+
+            VersionStore(actor_id, config).purge()
+        except DbError as e:  # folds DbError: left unvouched; retried
+            logger.error(
+                f"Adoption of actor {actor_id}: its version history could not "
+                f"be removed ({e}); actor left unvouched, next sign-in retries"
+            )
+            return None
         # After the purge: with the client trusts gone, the registry's trust
         # cleanup has nothing left to notify.
         # The clients listed before the clean, and any registered during it.

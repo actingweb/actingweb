@@ -1,5 +1,6 @@
 ---
-status: proposed
+status: active
+approved: 2026-12-01 by Greger Wedel (owner)
 ---
 
 # Implementation Plan: Version history for properties, attributes and list elements, restored by writing back
@@ -47,6 +48,10 @@ starts on `release/4.1.0-version-history`, cut from `master` after the
   start of a `rename` then raise `DbContention` (AC-89, AC-90); and the
   attribute write-back passes `strict=True`, so a store fault is not read
   as a lost race. No earlier decision changed; the plan stays unapproved.
+- **2026-12-01** (approval): Approved by the owner before the `v4.0.0`
+  tag exists. `release/4.1.0-version-history` is cut from the plan branch,
+  which is `master` at 4.0.0rc6 plus `thoughts/` only, and is rebased on
+  `v4.0.0` once that is tagged (owner, option "b").
 
 ## Overview
 
@@ -545,77 +550,77 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 
 | AC | Phase | Test | Status |
 | --- | --- | --- | --- |
-| AC-1 | 1 | `C::test_the_versioning_gate_is_not_run_when_off` | Not run |
-| AC-2 | 1 | `C::test_no_version_partition_row_without_versioning` (control: a row exists once on) | Not run |
-| AC-3 | 1 | `C::test_every_version_call_is_refused_when_off` (one table, extended per phase) | Not run |
-| AC-4 | 1 | `S::test_take_holds_passed_or_current_value` | Not run |
-| AC-5 | 1 | `S::test_two_takes_of_an_unchanged_item_are_two_versions` | Not run |
-| AC-6 | 1 | `S::test_a_thousand_versions_are_listed_without_a_limit` (2 KB metadata each, past a 1 MB page) | Not run |
-| AC-7 | 1 | `S::test_the_oldest_goes_at_the_limit` | Not run |
-| AC-8 | 1 | `S::test_take_of_a_missing_item_is_refused` | Not run |
-| AC-9 | 1 | `S::test_a_fault_in_take_raises_and_lists_nothing` (faults the bodies, then the head); `S::test_a_marker_fault_after_the_head_is_repaired_by_the_next_read` | Not run |
-| AC-10 | 1 | `I::test_listings_never_show_versions` (control: `all()` shows them) | Not run |
-| AC-11 | 1 | `H::test_properties_over_http_never_show_versions` | Not run |
-| AC-12 | 1 | `H::test_a_peer_never_receives_versions`; `I::test_the_authenticated_views_expose_no_version_call` | Not run |
-| AC-13 | 1 | `I::test_no_diff_carries_a_version` (real subscription; control: a write registers one) | Not run |
-| AC-14 | 1 | `I::test_reverse_lookup_never_finds_a_versioned_value`; `I::test_backfill_and_report_ignore_version_rows` | Not run |
-| AC-15 | 1 | `I::test_version_calls_fire_no_hook_and_no_diff` (control: a write fires both) | Not run |
-| AC-16 | 1 | `I::test_reads_cost_the_same_with_a_thousand_versions` (DynamoDB counts); `I::test_current_value_reads_never_name_the_version_partition` (both) | Not run |
-| AC-17 | 1 | `S::test_all_is_newest_first_and_reads_no_body_row` | Not run |
-| AC-18 | 1 | `S::test_get_by_id_and_by_negative_index`; `S::test_get_rejects_zero_positive_and_bool_refs` | Not run |
-| AC-19 | 1 | `S::test_iter_returns_every_version_one_content_at_a_time` | Not run |
-| AC-20 | 1 | `S::test_an_unknown_id_is_refused` | Not run |
-| AC-21 | 1 | `S::test_an_index_past_the_history_is_refused` | Not run |
-| AC-22 | 1 | `S::test_an_item_without_versions_lists_empty` | Not run |
+| AC-1 | 1 | `C::test_the_versioning_gate_is_not_run_when_off` | Passing |
+| AC-2 | 1 | `C::test_no_version_partition_row_without_versioning` (control: a row exists once on) | Passing |
+| AC-3 | 1 | `C::test_every_version_call_is_refused_when_off` (one table, extended per phase) | Passing |
+| AC-4 | 1 | `S::test_take_holds_passed_or_current_value` | Passing |
+| AC-5 | 1 | `S::test_two_takes_of_an_unchanged_item_are_two_versions` | Passing |
+| AC-6 | 1 | `S::test_a_thousand_versions_are_listed_without_a_limit` (2 KB metadata each, past a 1 MB page) | Passing |
+| AC-7 | 1 | `S::test_the_oldest_goes_at_the_limit` | Passing |
+| AC-8 | 1 | `S::test_take_of_a_missing_item_is_refused` | Passing |
+| AC-9 | 1 | `S::test_a_fault_in_take_raises_and_lists_nothing` (faults the bodies, then the head); `S::test_a_marker_fault_after_the_head_is_repaired_by_the_next_read` | Passing |
+| AC-10 | 1 | `I::test_listings_never_show_versions` (control: `all()` shows them) | Passing |
+| AC-11 | 1 | `H::test_properties_over_http_never_show_versions` | Passing |
+| AC-12 | 1 | `H::test_a_peer_never_receives_versions`; `I::test_the_authenticated_views_expose_no_version_call` | Passing |
+| AC-13 | 1 | `I::test_no_diff_carries_a_version` (real subscription; control: a write registers one) | Passing |
+| AC-14 | 1 | `I::test_reverse_lookup_never_finds_a_versioned_value`; `I::test_backfill_and_report_ignore_version_rows` | Passing |
+| AC-15 | 1 | `I::test_version_calls_fire_no_hook_and_no_diff` (control: a write fires both) | Passing |
+| AC-16 | 1 | `I::test_reads_cost_the_same_with_a_thousand_versions` (DynamoDB counts); `I::test_current_value_reads_never_name_the_version_partition` (both) | Passing |
+| AC-17 | 1 | `S::test_all_is_newest_first_and_reads_no_body_row` | Passing |
+| AC-18 | 1 | `S::test_get_by_id_and_by_negative_index`; `S::test_get_rejects_zero_positive_and_bool_refs` | Passing |
+| AC-19 | 1 | `S::test_iter_returns_every_version_one_content_at_a_time` | Passing |
+| AC-20 | 1 | `S::test_an_unknown_id_is_refused` | Passing |
+| AC-21 | 1 | `S::test_an_index_past_the_history_is_refused` | Passing |
+| AC-22 | 1 | `S::test_an_item_without_versions_lists_empty` | Passing |
 | AC-29 | 2 | `E::test_a_version_records_position_and_list_name` | Not run |
 | AC-32 | 2 | `E::test_list_changes_do_not_touch_a_history` | Not run |
-| AC-33 | 1 | `X::test_versions_survive_a_normal_delete`; `X::test_versions_survive_delete_properties_and_clear`; `H::test_an_http_delete_keeps_history` | Not run |
-| AC-35 | 1 | `S::test_remove_one_closes_the_gap` | Not run |
-| AC-36 | 1 | `S::test_remove_all_leaves_the_value` | Not run |
-| AC-37 | 1 | `X::test_delete_with_versions_removes_both` | Not run |
-| AC-38 | 1 | `X::test_actor_delete_removes_versions_on_and_off` | Not run |
-| AC-39 | 1, 2 | `X::test_bucket_delete_removes_attribute_versions`; `X::test_buckets_delete_removes_all_bucket_versions`; `E::test_bucket_delete_removes_element_versions` | Not run |
-| AC-40 | 1 | `X::test_replica_library_and_system_scopes_are_refused`; `X::test_every_bucket_literal_in_the_package_is_refused` | Not run |
-| AC-43 | 1 | `I::test_ordinary_writes_create_no_version` (control: a take creates one) | Not run |
-| AC-44 | all | `C::test_the_suite_runs_on_the_configured_backend`; every row above under the Full tier's two backend runs | Not run |
-| AC-45 | 1, 2 | `S::test_names_include_deleted_items`; `E::test_keys_include_deleted_elements` | Not run |
-| AC-49 | 1 | `S::test_a_large_version_reads_back_intact`; `S::test_a_version_over_max_bytes_is_refused` | Not run |
-| AC-50 | 1 | `S::test_key_and_metadata_bounds`; `S::test_a_long_non_ascii_key_works` | Not run |
-| AC-51 | 1 | `C::test_off_then_on_again_shows_the_earlier_versions` | Not run |
-| AC-52 | 1 | `S::test_a_lowered_limit_trims_at_the_next_take` | Not run |
-| AC-53 | 1 | `S::test_all_reports_content_bytes` | Not run |
+| AC-33 | 1 | `X::test_versions_survive_a_normal_delete`; `X::test_versions_survive_delete_properties_and_clear`; `H::test_an_http_delete_keeps_history` | Passing |
+| AC-35 | 1 | `S::test_remove_one_closes_the_gap` | Passing |
+| AC-36 | 1 | `S::test_remove_all_leaves_the_value` | Passing |
+| AC-37 | 1 | `X::test_delete_with_versions_removes_both` | Passing |
+| AC-38 | 1 | `X::test_actor_delete_removes_versions_on_and_off` | Passing |
+| AC-39 | 1, 2 | `X::test_bucket_delete_removes_attribute_versions`; `X::test_buckets_delete_removes_all_bucket_versions`; `E::test_bucket_delete_removes_element_versions` | Phase 1 part passing |
+| AC-40 | 1 | `X::test_replica_library_and_system_scopes_are_refused`; `X::test_every_bucket_literal_in_the_package_is_refused` | Passing |
+| AC-43 | 1 | `I::test_ordinary_writes_create_no_version` (control: a take creates one) | Passing |
+| AC-44 | all | `C::test_the_suite_runs_on_the_configured_backend`; every row above under the Full tier's two backend runs | Phase 1 part passing |
+| AC-45 | 1, 2 | `S::test_names_include_deleted_items`; `E::test_keys_include_deleted_elements` | Phase 1 part passing |
+| AC-49 | 1 | `S::test_a_large_version_reads_back_intact`; `S::test_a_version_over_max_bytes_is_refused` | Passing |
+| AC-50 | 1 | `S::test_key_and_metadata_bounds`; `S::test_a_long_non_ascii_key_works` | Passing |
+| AC-51 | 1 | `C::test_off_then_on_again_shows_the_earlier_versions` | Passing |
+| AC-52 | 1 | `S::test_a_lowered_limit_trims_at_the_next_take` | Passing |
+| AC-53 | 1 | `S::test_all_reports_content_bytes` | Passing |
 | AC-55 | 2 | `E::test_list_delete_and_clear_keep_element_versions` | Not run |
-| AC-56 | 1 | `S::test_remove_by_negative_index_is_refused`; `S::test_remove_of_an_unknown_id_raises_version_not_found` | Not run |
-| AC-58 | 1 | `tests/test_verify_orphans.py::test_version_rows_of_a_gone_actor_are_orphans`; `::test_version_rows_of_a_live_actor_are_not_orphans` | Not run |
-| AC-60 | 1 | `S::test_content_the_row_cannot_hold_is_refused_at_take` | Not run |
+| AC-56 | 1 | `S::test_remove_by_negative_index_is_refused`; `S::test_remove_of_an_unknown_id_raises_version_not_found` | Passing |
+| AC-58 | 1 | `tests/test_verify_orphans.py::test_version_rows_of_a_gone_actor_are_orphans`; `::test_version_rows_of_a_live_actor_are_not_orphans` | Passing |
+| AC-60 | 1 | `S::test_content_the_row_cannot_hold_is_refused_at_take` | Passing |
 | AC-61 | 2 | `E::test_a_version_written_back_equals_the_element` | Not run |
 | AC-63 | 2 | `E::test_rename_moves_a_history`; `E::test_a_rename_fault_loses_nothing_and_a_repeat_finishes`; `E::test_rename_onto_a_used_key_is_refused` | Not run |
-| AC-64 | 1 | `X::test_purge_removes_everything_on_and_off` | Not run |
-| AC-65 | 1 | `O::test_report_prints_items_versions_and_bytes`; `O::test_purge_writes_only_with_apply`; `O::test_purge_of_a_live_actor_needs_the_live_flag`; `tests/test_operator_command_store.py` (the command joins its store-first and no-prefix cases) | Not run |
-| AC-66 | 1 | `tests/test_versions_pg_index.py::test_start_is_refused_without_the_index`; `::test_an_invalid_index_is_refused`; `::test_start_without_versioning_ignores_the_index`; `::test_check_ready_reports_the_index_gate` (PostgreSQL only) | Not run |
-| AC-68 | 1 | `S::test_content_a_write_would_delete_is_refused` (per kind); `S::test_zero_false_and_empty_containers_are_kept_for_a_property` | Not run |
-| AC-69 | 1, 2 | `S::test_names_carry_the_newest_version_and_read_no_version_row`; `S::test_buckets_with_versions_are_listed`; `E::test_keys_by_prefix` (a key long enough to be filed under its digest included) | Not run |
+| AC-64 | 1 | `X::test_purge_removes_everything_on_and_off` | Passing |
+| AC-65 | 1 | `O::test_report_prints_items_versions_and_bytes`; `O::test_purge_writes_only_with_apply`; `O::test_purge_of_a_live_actor_needs_the_live_flag`; `tests/test_operator_command_store.py` (the command joins its store-first and no-prefix cases) | Passing |
+| AC-66 | 1 | `tests/integration/test_versions_pg_index.py::test_start_is_refused_without_the_index`; `::test_an_invalid_index_is_refused`; `::test_start_without_versioning_ignores_the_index`; `::test_check_ready_reports_the_index_gate` (PostgreSQL only) | Passing |
+| AC-68 | 1 | `S::test_content_a_write_would_delete_is_refused` (per kind); `S::test_zero_false_and_empty_containers_are_kept_for_a_property` | Passing |
+| AC-69 | 1, 2 | `S::test_names_carry_the_newest_version_and_read_no_version_row`; `S::test_buckets_with_versions_are_listed`; `E::test_keys_by_prefix` (a key long enough to be filed under its digest included) | Phase 1 part passing |
 | AC-70 | 2 | `E::test_remove_by_prefix_removes_only_matching_histories` (long keys included); `E::test_an_empty_prefix_is_refused` | Not run |
-| AC-71 | 1 | `X::test_an_adoption_clean_purges_versions` | Not run |
-| AC-72 | 1 | `S::test_a_take_never_trims_itself` | Not run |
-| AC-73 | 1 | `X::test_a_recreated_actor_id_has_no_history`; `X::test_creating_an_existing_id_purges_nothing` | Not run |
-| AC-74 | 1 | `S::test_a_take_racing_remove_all_stays_listed`; `S::test_concurrent_takes_leave_the_newest_in_the_listing`; `S::test_removing_the_only_version_unlists_the_item` | Not run |
-| AC-75 | 1, 2 | `S::test_a_take_can_carry_its_own_limit` (below and above the app-wide limit, and with none); `S::test_a_per_take_limit_below_one_is_refused`; `S::test_a_take_without_its_limit_falls_back_to_the_app_wide_one`; `E::test_an_element_take_can_carry_its_own_limit` | Not run |
-| AC-76 | 1 | `S::test_a_property_default_take_written_back_stores_the_same_string` (control: the hook and diff of a write fire); `S::test_an_attribute_version_written_back_equals_the_data_taken`; `S::test_a_deleted_item_is_written_back` | Not run |
-| AC-77 | 1 | `P::test_replace_if_equal_writes_only_over_the_expected_value` (a second store object wrote in between; control: the plain write overwrites) | Not run |
-| AC-78 | 1 | `P::test_set_if_absent_writes_only_a_missing_property`; `P::test_two_set_if_absent_calls_have_one_winner` | Not run |
-| AC-79 | 1 | `P::test_delete_if_equal_deletes_only_the_expected_value` | Not run |
-| AC-80 | 1 | `P::test_a_winning_conditional_write_registers_the_plain_writes_diff` (real subscription); `P::test_the_put_hooks_value_is_what_is_stored`; `P::test_a_losing_conditional_write_registers_no_diff` | Not run |
-| AC-81 | 1 | `P::test_conditional_writes_refuse_indexed_list_and_control_names`; `P::test_a_value_that_deletes_and_a_non_string_expected_are_refused`; `P::test_set_if_absent_on_a_list_name_raises_list_name_taken` | Not run |
-| AC-82 | 1, 2 | `S::test_all_reports_the_canonical_digest_and_reads_no_body_row`; `S::test_key_order_does_not_change_the_digest`; `S::test_content_digest_matches_a_stored_version` (a property's default take included); `E::test_an_element_version_reports_its_digest` | Not run |
-| AC-83 | 1, 2 | `S::test_a_take_can_carry_its_timestamp_and_is_still_newest`; `S::test_a_naive_or_non_datetime_timestamp_is_refused`; `E::test_an_element_take_can_carry_its_timestamp` | Not run |
-| AC-84 | 1, 2 | `S::test_a_pinned_version_survives_every_trim` (app-wide and per-take limits); `E::test_a_pinned_element_version_survives_every_trim` | Not run |
-| AC-85 | 1 | `S::test_pin_and_unpin_change_one_version`; `S::test_an_unpinned_old_version_goes_at_the_next_limited_take`; `S::test_pin_of_an_unknown_id_or_an_index_is_refused` | Not run |
-| AC-86 | 1 | `S::test_a_take_inside_a_put_hook_holds_the_replaced_value` (through `actor.properties[name] = v`, and through `replace_if_equal`) | Not run |
-| AC-87 | 1 | `P::test_conditional_writes_work_without_versioning` (the whole of `P` runs with versioning off) | Not run |
-| AC-88 | 1, 2 | `K::test_a_marker_parses_as_written`; `K::test_a_head_with_inline_content_parses_as_written`; `K::test_a_head_with_parts_and_its_bodies_read_back`; `K::test_a_take_writes_the_pinned_rows` (inline and spanned; pinned, with a caller timestamp); `K::test_a_marker_with_a_pending_rename_parses_as_written` (Phase 2) | Not run |
-| AC-89 | 1, 2 | `S::test_a_pin_that_keeps_losing_raises_contention_and_changes_nothing` (`pin` and `unpin`; control: four losses, then it wins); `S::test_a_store_fault_in_pin_is_a_db_error_after_one_try`; `E::test_a_rename_whose_record_keeps_losing_raises_contention_and_copies_nothing` | Not run |
-| AC-90 | 1 | `S::test_a_marker_advance_that_keeps_losing_is_logged_and_repaired`; `S::test_a_lost_compare_pauses_before_the_next_try` | Not run |
+| AC-71 | 1 | `X::test_an_adoption_clean_purges_versions` | Passing |
+| AC-72 | 1 | `S::test_a_take_never_trims_itself` | Passing |
+| AC-73 | 1 | `X::test_a_recreated_actor_id_has_no_history`; `X::test_creating_an_existing_id_purges_nothing` | Passing |
+| AC-74 | 1 | `S::test_a_take_racing_remove_all_stays_listed`; `S::test_concurrent_takes_leave_the_newest_in_the_listing`; `S::test_removing_the_only_version_unlists_the_item` | Passing |
+| AC-75 | 1, 2 | `S::test_a_take_can_carry_its_own_limit` (below and above the app-wide limit, and with none); `S::test_a_per_take_limit_below_one_is_refused`; `S::test_a_take_without_its_limit_falls_back_to_the_app_wide_one`; `E::test_an_element_take_can_carry_its_own_limit` | Phase 1 part passing |
+| AC-76 | 1 | `S::test_a_property_default_take_written_back_stores_the_same_string` (control: the hook and diff of a write fire); `S::test_an_attribute_version_written_back_equals_the_data_taken`; `S::test_a_deleted_item_is_written_back` | Passing |
+| AC-77 | 1 | `P::test_replace_if_equal_writes_only_over_the_expected_value` (a second store object wrote in between; control: the plain write overwrites) | Passing |
+| AC-78 | 1 | `P::test_set_if_absent_writes_only_a_missing_property`; `P::test_two_set_if_absent_calls_have_one_winner` | Passing |
+| AC-79 | 1 | `P::test_delete_if_equal_deletes_only_the_expected_value` | Passing |
+| AC-80 | 1 | `P::test_a_winning_conditional_write_registers_the_plain_writes_diff` (real subscription); `P::test_the_put_hooks_value_is_what_is_stored`; `P::test_a_losing_conditional_write_registers_no_diff` | Passing |
+| AC-81 | 1 | `P::test_conditional_writes_refuse_indexed_list_and_control_names`; `P::test_a_value_that_deletes_and_a_non_string_expected_are_refused`; `P::test_set_if_absent_on_a_list_name_raises_list_name_taken` | Passing |
+| AC-82 | 1, 2 | `S::test_all_reports_the_canonical_digest_and_reads_no_body_row`; `S::test_key_order_does_not_change_the_digest`; `S::test_content_digest_matches_a_stored_version` (a property's default take included); `E::test_an_element_version_reports_its_digest` | Phase 1 part passing |
+| AC-83 | 1, 2 | `S::test_a_take_can_carry_its_timestamp_and_is_still_newest`; `S::test_a_naive_or_non_datetime_timestamp_is_refused`; `E::test_an_element_take_can_carry_its_timestamp` | Phase 1 part passing |
+| AC-84 | 1, 2 | `S::test_a_pinned_version_survives_every_trim` (app-wide and per-take limits); `E::test_a_pinned_element_version_survives_every_trim` | Phase 1 part passing |
+| AC-85 | 1 | `S::test_pin_and_unpin_change_one_version`; `S::test_an_unpinned_old_version_goes_at_the_next_limited_take`; `S::test_pin_of_an_unknown_id_or_an_index_is_refused` | Passing |
+| AC-86 | 1 | `S::test_a_take_inside_a_put_hook_holds_the_replaced_value` (through `actor.properties[name] = v`, and through `replace_if_equal`) | Passing |
+| AC-87 | 1 | `P::test_conditional_writes_work_without_versioning` (the whole of `P` runs with versioning off) | Passing |
+| AC-88 | 1, 2 | `K::test_a_marker_parses_as_written`; `K::test_a_head_with_inline_content_parses_as_written`; `K::test_a_head_with_parts_and_its_bodies_read_back`; `K::test_a_take_writes_the_pinned_rows` (inline and spanned; pinned, with a caller timestamp); `K::test_a_marker_with_a_pending_rename_parses_as_written` (Phase 2) | Phase 1 part passing |
+| AC-89 | 1, 2 | `S::test_a_pin_that_keeps_losing_raises_contention_and_changes_nothing` (`pin` and `unpin`; control: four losses, then it wins); `S::test_a_store_fault_in_pin_is_a_db_error_after_one_try`; `E::test_a_rename_whose_record_keeps_losing_raises_contention_and_copies_nothing` | Phase 1 part passing |
+| AC-90 | 1 | `S::test_a_marker_advance_that_keeps_losing_is_logged_and_repaired`; `S::test_a_lost_compare_pauses_before_the_next_try` | Passing |
 
 The dropped criteria have no row. No criterion is manual-only.
 
@@ -1109,7 +1114,54 @@ the newest N costs every limited take one point read.
       database
 - [ ] Full tier before the phase commit
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+Working order (slices, one commit at the end of the phase): 1 value
+encoding shared by plain and conditional writes; 2 conditional property
+writes (`P`); 3 codec and names (`K`); 4 store core (`S`); 5 config, gate,
+index (`C`, pg_index); 6 removal wiring (`X`); 7 operator tooling (`O`),
+invisibility and HTTP (`I`, `H`). Release note: new config option, new
+public API and a new console script, so 4.1.0 is a minor.
+
+Notes (2026-12-01, Phase 1 complete; Full tier green on both backends,
+docs build clean):
+
+- Red first: `P` (17 of 18 failing on the missing methods), the removal
+  wiring of `X` (13 failing with the wiring stashed), the empty-store test
+  and the orphan test were seen failing on the behaviour. The store and
+  codec (`versions.py`) were written before `S` and `K`; those tests were
+  then run against it, and where one failed the test was checked against
+  the plan before either was changed (the byte count of `"é"`, an epoch
+  literal, the attribute call signatures, the sanitiser's `?`).
+- Slice 1 is a refactor: `db/utils.serialize_property_value` is the one
+  encoding of `set()` and of the conditional writes on both backends;
+  `set_if_value_equals` now encodes its `value` the way `set()` does. The
+  existing property and list tests passed before and after.
+- `_check_versioning_ready` runs in `check_ready()`'s refusal loop, first;
+  its error is `VersioningStoreNotReady(StoreNotReady, VersioningNotReady)`
+  in `interface/app.py`. Its message points at the guide by URL, not
+  `guide_section()`, which names sections of the 4.0 migration guide only.
+- `Buckets.delete()` purges through `VersionStore.purge_buckets()` (the
+  `b/` scope) and `Attributes.delete_bucket()` through `purge_bucket()`;
+  a library or replica bucket is skipped without a read.
+- The index tests moved to `tests/integration/test_versions_pg_index.py`
+  on an isolated schema (they drop the index; on the shared unit schema
+  that disturbed other workers), with an up/down/up test of the revision,
+  which is the plan's `alembic upgrade head` / `downgrade -1` check.
+- `C::test_properties_table_empty_ignores_version_rows` checks the
+  statement on the shared store rather than an isolated schema; the
+  isolated-schema variant would have needed the store emptied.
+- The delete-route hook test is `H::test_a_take_inside_a_delete_route_hook_holds_the_deleted_value`;
+  the harness gained `versioning=` (on for the main test app) and one hook.
+- `LIBRARY_BUCKETS` names the seven `mcp_`/`spa_` buckets; the scope rule
+  refuses those, every `_` bucket and every `mcp_`, `spa_` or `remote:`
+  bucket, and every actor id starting with `_`.
+- Minor-release items for the changelog: `with_versioning()`,
+  `actor.versions`, the three conditional property writes,
+  `actingweb-versions`, `check-ready --versioning`, revision
+  `b8c9d0e1f2a3`.
+- The element code (`ElementVersions`, `rename`, element listings and
+  removal by prefix) was drafted with the store and held back for Phase 2.
 
 ---
 

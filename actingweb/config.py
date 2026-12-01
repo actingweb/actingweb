@@ -97,6 +97,31 @@ def _handle_removed_lookup_switch(what: str, enabled: bool) -> None:
     )
 
 
+VERSION_MAX_BYTES_DEFAULT = 2 * 1024 * 1024
+
+
+class VersioningSettings:
+    """What ``ActingWebApp.with_versioning()`` configured (4.1)."""
+
+    __slots__ = ("max_versions", "max_bytes")
+
+    def __init__(self, max_versions: int | None, max_bytes: int) -> None:
+        self.max_versions = max_versions
+        self.max_bytes = max_bytes
+
+    def __repr__(self) -> str:
+        return (
+            f"VersioningSettings(max_versions={self.max_versions!r}, "
+            f"max_bytes={self.max_bytes!r})"
+        )
+
+
+def _check_positive_int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{what} must be an int of at least 1, got {value!r}")
+    return value
+
+
 class Config:
     # Optional hook registry, set by ActingWebApp.get_config()
     _hooks: Optional["HookRegistry"]
@@ -139,6 +164,23 @@ class Config:
         """True when nobody set ``open_factory``: the value is the default."""
         return self._open_factory_setting is None
 
+    def configure_versioning(
+        self,
+        *,
+        max_versions: int | None = None,
+        max_bytes: int = VERSION_MAX_BYTES_DEFAULT,
+    ) -> None:
+        """Turn version history on (4.1); see ``ActingWebApp.with_versioning``.
+
+        Raises:
+            ValueError: ``max_versions`` is not ``None`` or an int of at
+                least 1; ``max_bytes`` is not an int of at least 1.
+        """
+        if max_versions is not None:
+            _check_positive_int(max_versions, "max_versions")
+        _check_positive_int(max_bytes, "max_bytes")
+        self.versioning = VersioningSettings(max_versions, max_bytes)
+
     def __init__(self, **kwargs: Any) -> None:
         #########
         # Basic settings for this app
@@ -178,6 +220,9 @@ class Config:
         # Property lookup configuration (backward compatible defaults)
         #########
         self.indexed_properties: list[str] = ["oauthId", "email", "externalUserId"]
+        # Version history (4.1): off unless configure_versioning() is called
+        # (ActingWebApp.with_versioning()).
+        self.versioning: VersioningSettings | None = None
         # Reverse lookup always goes through the lookup table (since 4.0 the
         # legacy GSI and the use_lookup_table switch are gone; see the
         # migration guide, "One reverse-lookup mechanism").

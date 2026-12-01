@@ -36,6 +36,17 @@ def test_init_all_unchanged():
         "ListItemNewerFormatError",
         "UNRESOLVED",
         "AppendOnceResult",
+        "VersionStore",
+        "content_digest",
+        "VersioningError",
+        "VersioningNotConfigured",
+        "VersioningNotReady",
+        "NothingToVersion",
+        "NotVersionable",
+        "VersionNotFound",
+        "VersionTooLarge",
+        "VersionKeyExists",
+        "VersionRenamePending",
     ]
 
 

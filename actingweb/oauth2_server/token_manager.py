@@ -17,6 +17,9 @@ from .. import config as config_class
 from ..constants import (
     ACCESS_TOKEN_INDEX_BUCKET,
     AUTH_CODE_INDEX_BUCKET,
+    MCP_PENDING_AUTHORIZATIONS_BUCKET,
+    MCP_REVOKED_CHAINS_BUCKET,
+    MCP_TOKENS_BUCKET,
     OAUTH2_SYSTEM_ACTOR,
     REFRESH_TOKEN_INDEX_BUCKET,
 )
@@ -64,7 +67,7 @@ class ActingWebTokenManager:
     def __init__(self, config: config_class.Config):
         self.config = config
         # Use Attributes system for private storage instead of underscore properties
-        self.tokens_bucket = "mcp_tokens"  # Private attribute bucket for tokens
+        self.tokens_bucket = MCP_TOKENS_BUCKET  # Private attribute bucket for tokens
         self.refresh_tokens_bucket = (
             "mcp_refresh_tokens"  # Private attribute bucket for refresh tokens
         )
@@ -76,10 +79,10 @@ class ActingWebTokenManager:
         )
         # Chain-revoked markers (single_use.mark_chain_revoked), under the
         # user's actor like the chains themselves.
-        self.revoked_chains_bucket = "mcp_revoked_chains"
+        self.revoked_chains_bucket = MCP_REVOKED_CHAINS_BUCKET
         # Authorisations paused for the user's confirmation (4.0), on the
         # OAuth2 system actor, keyed by a hash of their token.
-        self.pending_authorizations_bucket = "mcp_pending_authorizations"
+        self.pending_authorizations_bucket = MCP_PENDING_AUTHORIZATIONS_BUCKET
         self.token_prefix = "aw_"  # Prefix to distinguish from Google tokens
         self.default_expires_in = 3600  # 1 hour
         self.refresh_token_expires_in = 2592000  # 30 days

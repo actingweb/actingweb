@@ -365,3 +365,25 @@ def test_maintenance_package_init_stays_docstring_only():
     init_source = Path(pkg.__file__).read_text()
     body_after_docstring = init_source.split('"""', 2)[-1]
     assert body_after_docstring.strip() == ""
+
+
+def test_version_rows_of_a_gone_actor_are_orphans() -> None:
+    """AC-58: a version partition (``{actor_id}$ver``, 4.1) whose actor is
+    gone is reported, under its raw partition key."""
+    head = "v/p/note/h/1796083200000-00000000000000aa"
+    result = vo.classify_rows(
+        {"live"},
+        [("property", "gone$ver", head), ("property", "gone$ver", "vn/p/note")],
+    )
+    assert result["orphans"]["property"] == [
+        ("gone$ver", head),
+        ("gone$ver", "vn/p/note"),
+    ]
+
+
+def test_version_rows_of_a_live_actor_are_not_orphans() -> None:
+    """AC-58"""
+    result = vo.classify_rows(
+        {"live"}, [("property", "live$ver", "vn/p/note"), ("property", "ghost", "n")]
+    )
+    assert result["orphans"]["property"] == [("ghost", "n")]  # control

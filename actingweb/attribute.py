@@ -745,6 +745,13 @@ class Attributes:
         bucket, then raises it."""
         if not self.dbprop:
             return False
+        # Version history (4.1): the bucket's versions go first, and a fault
+        # raises before any of its rows go. A replica or library bucket is
+        # skipped without a read.
+        if self.config is not None and self.actor_id and self.bucket:
+            from .versions import VersionStore
+
+            VersionStore(self.actor_id, self.config).purge_bucket(self.bucket)
         side_fault: Exception | None = None
         if self.bucket and "$" not in self.bucket:
             try:
@@ -815,6 +822,12 @@ class Buckets:
     def delete(self) -> bool:
         if not self.list:
             return False
+        # Version history (4.1): every bucket's versions first; a fault
+        # raises before any bucket's rows go.
+        if self.config is not None and self.actor_id:
+            from .versions import VersionStore
+
+            VersionStore(self.actor_id, self.config).purge_buckets()
         self.list.delete(actor_id=self.actor_id)
         if self.config:
             self.list = get_attribute_bucket_list(self.config)

@@ -513,6 +513,23 @@ def split_parts(value_str: str, part_bytes: int) -> list[str]:
     return parts
 
 
+def join_parts(
+    rows: dict[str, str], expected: list[str], size: int, sha256: str | None
+) -> str | None:
+    """Join body rows in the order ``expected`` names them, or ``None`` when
+    a row is missing, the join is not ``size`` bytes, or (when ``sha256`` is
+    given) its digest differs: a short or foreign body is never returned.
+    Rows beyond ``expected`` are the caller's to judge."""
+    if any(name not in rows for name in expected):
+        return None
+    joined = "".join(rows[name] for name in expected)
+    if encoded_size(joined) != size:
+        return None
+    if sha256 is not None and value_digest(joined) != sha256:
+        return None
+    return joined
+
+
 def new_gen() -> str:
     """A fresh body generation: ``{unix_ms:013d}-{16 hex}``. The timestamp
     lets the orphan sweep age a generation without reading it."""

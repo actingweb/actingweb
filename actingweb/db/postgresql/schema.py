@@ -70,7 +70,13 @@ class Property(Base):
     """Property table - key-value storage per actor."""
 
     __tablename__ = "properties"
-    __table_args__ = (PrimaryKeyConstraint("id", "name"),)
+    __table_args__ = (
+        PrimaryKeyConstraint("id", "name"),
+        # Names in byte order within an actor's partition, for version
+        # history's range reads (revision b8c9d0e1f2a3, built CONCURRENTLY
+        # there). check_ready() requires it only with versioning on.
+        Index("ix_properties_name_c", "id", text('name COLLATE "C"')),
+    )
 
     id = Column(String(255), nullable=False)  # actor_id
     # TEXT, not VARCHAR(255): v2 list-property item rows are named

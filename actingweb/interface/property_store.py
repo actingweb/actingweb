@@ -152,6 +152,78 @@ class PropertyStore:
         self._core_store[key] = None
         self._register_diff(key, "", previous=previous)
 
+    # --- Conditional writes (4.1) -------------------------------------------
+
+    def _previous_known(self, key: str, value: Any) -> Any:
+        """``previous`` for a diff when the value before the write is known
+        (a conditional write's ``expected``): no read."""
+        if not self._actor or not hasattr(
+            self._actor, "previous_for_resource_subscribers"
+        ):
+            return None
+        return self._actor.previous_for_resource_subscribers(
+            "properties", key, lambda: value
+        )
+
+    def replace_if_equal(self, key: str, expected: str, value: Any) -> bool:
+        """Store ``value`` when property ``key`` holds ``expected`` (the
+        stored string, as ``store[key]`` returns it); return whether it wrote.
+
+        The put hook runs first and its value is what is stored; a write
+        that happened registers the diff the plain write registers, with
+        ``expected`` as the previous value. ``False`` registers nothing and
+        covers "holds something else" and "does not exist" alike.
+
+        Raises:
+            ValueError: a reverse-lookup indexed name, a ``list:`` name, a
+                name with a control character, a value a write stores as a
+                delete, or an ``expected`` that is not a string.
+            DbError: a store fault. ``DbErrorAfterWrite`` when the diff
+                fails after the write.
+        """
+        core = self._core_store
+        core.check_conditional_write(
+            key, value=value, expected=expected, check_value=True, check_expected=True
+        )
+        transformed = self._execute_property_hook(key, "put", value, [key])
+        previous = self._previous_known(key, expected)
+        if not core.replace_if_equal(key, expected, transformed):
+            return False
+        self._register_diff(key, transformed, previous=previous)
+        return True
+
+    def set_if_absent(self, key: str, value: Any) -> bool:
+        """Store ``value`` when property ``key`` does not exist; return
+        whether it wrote. Hook and diff as :meth:`replace_if_equal`.
+
+        Raises:
+            ListNameTakenError: a list of that name exists.
+            ValueError, DbError: as :meth:`replace_if_equal`.
+        """
+        core = self._core_store
+        core.check_conditional_write(key, value=value, check_value=True)
+        transformed = self._execute_property_hook(key, "put", value, [key])
+        if not core.set_if_absent(key, transformed):
+            return False
+        self._register_diff(key, transformed)
+        return True
+
+    def delete_if_equal(self, key: str, expected: str) -> bool:
+        """Delete property ``key`` when it holds ``expected``; return whether
+        it deleted. No hook runs (a Python delete runs none); a delete that
+        happened registers the plain delete's diff.
+
+        Raises:
+            ValueError, DbError: as :meth:`replace_if_equal`.
+        """
+        core = self._core_store
+        core.check_conditional_write(key, expected=expected, check_expected=True)
+        previous = self._previous_known(key, expected)
+        if not core.delete_if_equal(key, expected):
+            return False
+        self._register_diff(key, "", previous=previous)
+        return True
+
     def __contains__(self, key: str) -> bool:
         """Check if property exists."""
         try:

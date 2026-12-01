@@ -58,28 +58,16 @@ class Property(Model):
 
 
 def _serialize_property_value(value: Any) -> str | None:
-    """Serialize a property value the same way ``DbProperty.set()`` does.
+    """Serialize a property value the same way ``DbProperty.set()`` does
+    (:func:`actingweb.db.utils.serialize_property_value`).
 
     Returns ``None`` if the serialized value is empty (nothing to write —
     callers treat this as "would delete", which conditional-create callers
     must reject rather than silently no-op).
     """
-    import json
+    from actingweb.db.utils import serialize_property_value
 
-    from actingweb.db.utils import sanitize_json_data
-
-    if value is not None and not isinstance(value, str):
-        try:
-            sanitized_value = sanitize_json_data(value, log_source="property")
-            value = json.dumps(sanitized_value)
-        except (TypeError, ValueError):
-            value = str(value)
-    elif isinstance(value, str):
-        value = sanitize_json_data(value, log_source="property")
-
-    if not value or (hasattr(value, "__len__") and len(value) == 0):
-        return None
-    return value
+    return serialize_property_value(value)
 
 
 class DbProperty:
@@ -227,25 +215,11 @@ class DbProperty:
         if not name:
             return False
 
-        # Convert non-string values to JSON strings for storage
-        import json
+        # One encoding for every property write (plain and conditional)
+        value = _serialize_property_value(value)
 
-        from actingweb.db.utils import sanitize_json_data
-
-        if value is not None and not isinstance(value, str):
-            try:
-                # Defensive sanitization of own data before JSON encoding
-                sanitized_value = sanitize_json_data(value, log_source="property")
-                value = json.dumps(sanitized_value)
-            except (TypeError, ValueError):
-                value = str(value)
-        elif isinstance(value, str):
-            # Sanitize string values too — surrogates in pre-serialized JSON
-            # strings bypass json.dumps sanitization and corrupt storage
-            value = sanitize_json_data(value, log_source="property")
-
-        # Handle empty value (deletion)
-        if not value or (hasattr(value, "__len__") and len(value) == 0):
+        # Empty value means delete
+        if value is None:
             if self._should_index_property(name) and actor_id:
                 self._delete_indexed(actor_id, name)
             elif self.get(actor_id=actor_id, name=name):
@@ -759,6 +733,9 @@ class DbProperty:
         row both fail the equality condition on ``value`` the same way.
         """
         if not actor_id or not name or expected is None or value is None:
+            return False
+        value = _serialize_property_value(value)
+        if value is None:
             return False
 
         item = Property(id=actor_id, name=name)

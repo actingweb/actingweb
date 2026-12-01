@@ -1185,3 +1185,48 @@ class TestGitHubEmailVerification:
         with mock_response:
             result = auth._get_github_primary_email("fake_token")
         assert result == "noprimary@example.com"
+
+
+class TestWithVersioning:
+    """``with_versioning()`` (4.1): off unless called."""
+
+    def _app(self) -> ActingWebApp:
+        return ActingWebApp(aw_type="urn:actingweb:test:versioning")
+
+    def test_off_by_default(self) -> None:
+        assert self._app().get_config().versioning is None
+
+    def test_on_with_defaults(self) -> None:
+        app = self._app()
+        assert app.with_versioning() is app
+        settings = app.get_config().versioning
+        assert settings is not None
+        assert settings.max_versions is None
+        assert settings.max_bytes == 2 * 1024 * 1024
+
+    def test_limits_are_stored(self) -> None:
+        settings = (
+            self._app()
+            .with_versioning(max_versions=7, max_bytes=1000)
+            .get_config()
+            .versioning
+        )
+        assert settings is not None
+        assert (settings.max_versions, settings.max_bytes) == (7, 1000)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"max_versions": 0},
+            {"max_versions": -1},
+            {"max_versions": True},
+            {"max_versions": 1.5},
+            {"max_bytes": 0},
+            {"max_bytes": False},
+        ],
+    )
+    def test_bad_limits_are_refused(self, kwargs: dict[str, object]) -> None:
+        app = self._app()
+        with pytest.raises(ValueError):
+            app.with_versioning(**kwargs)  # type: ignore[arg-type]
+        assert app.get_config().versioning is None

@@ -18,6 +18,11 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
+from .constants import (
+    SPA_ACCESS_TOKENS_BUCKET,
+    SPA_REFRESH_TOKENS_BUCKET,
+    SPA_REVOKED_CHAINS_BUCKET,
+)
 from .db.exceptions import DbError
 from .single_use import PurgeThrottle
 
@@ -36,11 +41,11 @@ _CURRENT_GENERATION: Any = object()
 _SESSION_TTL = 600
 
 # Bucket names for token storage
-_ACCESS_TOKEN_BUCKET = "spa_access_tokens"
-_REFRESH_TOKEN_BUCKET = "spa_refresh_tokens"
+_ACCESS_TOKEN_BUCKET = SPA_ACCESS_TOKENS_BUCKET
+_REFRESH_TOKEN_BUCKET = SPA_REFRESH_TOKENS_BUCKET
 # One marker row per chain whose revocation has started (single_use.
 # mark_chain_revoked); a refresh in flight reads it after it minted.
-_CHAIN_REVOKED_BUCKET = "spa_revoked_chains"
+_CHAIN_REVOKED_BUCKET = SPA_REVOKED_CHAINS_BUCKET
 
 # Process-local throttle for the opportunistic expired-token purge. A fresh
 # process (e.g. a serverless cold start) starts at 0.0 and purges on its first

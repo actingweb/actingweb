@@ -178,6 +178,10 @@ class Checkpoint:
         os.replace(tmp, self._path)
 
 
+# The version-history partition suffix (actingweb.versions.VER_SUFFIX).
+VER_SUFFIX = "$ver"
+
+
 def classify_rows(
     actor_ids: set[str], rows: Iterable[tuple[str, str, str]]
 ) -> dict[str, Any]:
@@ -214,9 +218,12 @@ def classify_rows(
         # membership is tested with the suffix stripped, and a leaked one is
         # reported under its RAW partition key so the operator's own tooling
         # targets the right rows.
-        owner = (
-            actor_id[: -len(AUX_SUFFIX)] if actor_id.endswith(AUX_SUFFIX) else actor_id
-        )
+        # So does its version-history partition ({actor_id}$ver, 4.1).
+        owner = actor_id
+        for suffix in (AUX_SUFFIX, VER_SUFFIX):
+            if actor_id.endswith(suffix):
+                owner = actor_id[: -len(suffix)]
+                break
         if owner.startswith(RESERVED_ACTOR_ID_PREFIX):
             reserved.setdefault(row_type, []).append((actor_id, row_name))
         elif owner not in actor_ids:

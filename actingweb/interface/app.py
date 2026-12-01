@@ -19,6 +19,7 @@ from ..property_list_span import (
 )
 from ..single_use import validate_refresh_token_grace
 from ..subscription_config import SubscriptionProcessingConfig
+from ..versions import VersioningNotReady
 from .hooks import HookMetadata, HookRegistry
 
 if TYPE_CHECKING:
@@ -79,6 +80,13 @@ class EmailAsCreatorNotReady(StoreNotReady):
     4.0 have not been moved to their stored email
     (``actingweb-unique-creators creator-to-email``), or the actor backend
     lacks ``rename_creator`` (see :meth:`ActingWebApp.check_ready`)."""
+
+
+class VersioningStoreNotReady(StoreNotReady, VersioningNotReady):
+    """Version history is configured, but the database lacks what it reads
+    through (see :meth:`ActingWebApp.check_ready`): on PostgreSQL the index
+    ``ix_properties_name_c`` is missing or INVALID. Caught as
+    :class:`StoreNotReady` or as :class:`actingweb.VersioningNotReady`."""
 
 
 class StoreLayoutNewer(StoreNotReady):
@@ -847,6 +855,39 @@ class ActingWebApp:
             max_bytes=max_bytes,
         )
         self._apply_list_item_limits()
+        return self
+
+    def with_versioning(
+        self,
+        *,
+        max_versions: int | None = None,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> "ActingWebApp":
+        """Turn version history on (4.1): ``actor.versions`` keeps explicit
+        snapshots of properties, attributes and list elements, taken by the
+        application. Nothing is versioned automatically, and nothing is
+        stored until a take.
+
+        On PostgreSQL ``check_ready()`` then requires the index of revision
+        ``b8c9d0e1f2a3`` (``alembic upgrade head``). Turn it on only when
+        every process of the deployment runs 4.1: a 4.0.x process leaves
+        versions behind when it deletes an actor.
+
+        Args:
+            max_versions: The most versions a take leaves per item, pinned
+                versions aside; ``None`` (the default) keeps every version.
+                A take can pass its own.
+            max_bytes: The largest version content, as JSON text in bytes.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1.
+        """
+        self.get_config().configure_versioning(
+            max_versions=max_versions, max_bytes=max_bytes
+        )
         return self
 
     def with_list_item_limits(
@@ -1887,6 +1928,12 @@ class ActingWebApp:
           marker that ``actingweb-unique-creators creator-to-email
           --apply`` completed (one point read; an empty store marks itself
           ready). With the flag off nothing is read.
+        - **Version history.** With ``with_versioning()`` on, raises
+          :class:`VersioningStoreNotReady` (an
+          :class:`actingweb.VersioningNotReady`) on PostgreSQL when the index
+          ``ix_properties_name_c`` is missing or INVALID: run ``alembic
+          upgrade head`` (revision ``b8c9d0e1f2a3``). With versioning off
+          nothing is read.
 
         When more than one refuses, a single :class:`StoreNotReady` carries
         every message. Catch :class:`StoreNotReady` to handle any.
@@ -1900,6 +1947,7 @@ class ActingWebApp:
         self._check_store_layout_ready()
         refusals: list[StoreNotReady] = []
         for check in (
+            self._check_versioning_ready,
             self._check_property_lookup_ready,
             self._check_unique_creator_ready,
             self._check_attribute_schema_ready,
@@ -2154,6 +2202,40 @@ class ActingWebApp:
         if refusal is not None:
             raise StoreLayoutNewer(refusal)
         self._store_layout_checked = True
+
+    def _check_versioning_ready(self) -> None:
+        """The version-history gate: run only with versioning on, and reads
+        only on PostgreSQL (the byte-order name index)."""
+        if getattr(self, "_versioning_checked", False):
+            return
+        config = self.get_config()
+        if getattr(config, "versioning", None) is None:
+            return
+        if getattr(config, "database", None) == "postgresql":
+            from ..db.postgresql.property import (
+                NAME_INDEX_REVISION,
+                name_index_problems,
+            )
+
+            try:
+                problems = self._probe(name_index_problems)
+            except Exception as e:  # folds DbError: fails closed, like absence
+                raise VersioningStoreNotReady(
+                    "Whether the properties table is ready for version history "
+                    f"could not be checked ({e}); fix the database connection "
+                    "or permissions and start again.",
+                    unavailable=not _store_answered(e),
+                ) from e
+            if problems:
+                raise VersioningStoreNotReady(
+                    "The properties table is not ready for version history: "
+                    f"{'; '.join(problems)}. Run 'alembic upgrade head' "
+                    f"(revision {NAME_INDEX_REVISION}) before turning versioning "
+                    "on (the version history guide, "
+                    "https://actingweb.readthedocs.io/en/latest/docs/guides/"
+                    "version-history.html)."
+                )
+        self._versioning_checked = True
 
     def _check_attribute_schema_ready(self) -> None:
         if getattr(self, "_attribute_schema_checked", False):

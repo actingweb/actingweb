@@ -58,6 +58,17 @@ __all__ = [
     "ListItemNewerFormatError",
     "UNRESOLVED",
     "AppendOnceResult",
+    "VersionStore",
+    "content_digest",
+    "VersioningError",
+    "VersioningNotConfigured",
+    "VersioningNotReady",
+    "NothingToVersion",
+    "NotVersionable",
+    "VersionNotFound",
+    "VersionTooLarge",
+    "VersionKeyExists",
+    "VersionRenamePending",
 ]
 
 # Make the new interface easily accessible
@@ -85,4 +96,20 @@ from .property_list import (
     ListItemSpanError,
     ListItemTooLargeError,
     ListMetadataContentionError,
+)
+
+# Version history (4.1, actor.versions): the store, the digest a version
+# reports, and its errors.
+from .versions import (
+    NothingToVersion,
+    NotVersionable,
+    VersioningError,
+    VersioningNotConfigured,
+    VersioningNotReady,
+    VersionKeyExists,
+    VersionNotFound,
+    VersionRenamePending,
+    VersionStore,
+    VersionTooLarge,
+    content_digest,
 )

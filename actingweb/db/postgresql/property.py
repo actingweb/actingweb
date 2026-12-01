@@ -1,6 +1,5 @@
 """PostgreSQL implementation of property database operations."""
 
-import json
 import logging
 from typing import Any
 
@@ -8,6 +7,39 @@ from actingweb.db.exceptions import DbError
 from actingweb.db.postgresql.connection import get_connection
 
 logger = logging.getLogger(__name__)
+
+# Version history (4.1) reads names in byte order within an actor's
+# partition; this index serves those reads (revision b8c9d0e1f2a3).
+NAME_INDEX = "ix_properties_name_c"
+NAME_INDEX_REVISION = "b8c9d0e1f2a3"
+
+
+def name_index_problems() -> list[str]:
+    """What keeps version history from reading efficiently on this schema:
+    the byte-order name index missing or INVALID. ``[]`` when ready. Raises
+    on a fault (``check_ready()`` refuses then too)."""
+    from actingweb.db.postgresql.connection import get_schema_name
+
+    schema = get_schema_name()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT i.indisvalid FROM pg_index i "
+                "JOIN pg_class c ON c.oid = i.indexrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relname = %s AND n.nspname = %s",
+                (NAME_INDEX, schema),
+            )
+            index = cur.fetchone()
+    if index is None:
+        return [f"the index {NAME_INDEX} is missing"]
+    if not index[0]:
+        return [
+            f"the index {NAME_INDEX} is INVALID (a concurrent build that failed "
+            "part-way): run 'alembic upgrade head' again, which drops and "
+            f"rebuilds it, or 'REINDEX INDEX CONCURRENTLY {NAME_INDEX}'"
+        ]
+    return []
 
 
 def _backoff(attempt: int) -> None:
@@ -21,26 +53,16 @@ def _backoff(attempt: int) -> None:
 
 
 def _serialize_property_value(value: Any) -> str | None:
-    """Serialize a property value the same way ``DbProperty.set()`` does.
+    """Serialize a property value the same way ``DbProperty.set()`` does
+    (:func:`actingweb.db.utils.serialize_property_value`).
 
     Returns ``None`` if the serialized value is empty (nothing to write —
     callers treat this as "would delete", which conditional-create callers
     must reject rather than silently no-op).
     """
-    from actingweb.db.utils import sanitize_json_data
+    from actingweb.db.utils import serialize_property_value
 
-    if value is not None and not isinstance(value, str):
-        try:
-            sanitized_value = sanitize_json_data(value, log_source="property")
-            value = json.dumps(sanitized_value)
-        except (TypeError, ValueError):
-            value = str(value)
-    elif isinstance(value, str):
-        value = sanitize_json_data(value, log_source="property")
-
-    if not value or (hasattr(value, "__len__") and len(value) == 0):
-        return None
-    return value
+    return serialize_property_value(value)
 
 
 class DbProperty:
@@ -230,23 +252,11 @@ class DbProperty:
         if not name:
             return False
 
-        # Convert non-string values to JSON strings for storage
-        from actingweb.db.utils import sanitize_json_data
-
-        if value is not None and not isinstance(value, str):
-            try:
-                # Defensive sanitization of own data before JSON encoding
-                sanitized_value = sanitize_json_data(value, log_source="property")
-                value = json.dumps(sanitized_value)
-            except (TypeError, ValueError):
-                value = str(value)
-        elif isinstance(value, str):
-            # Sanitize string values too — surrogates in pre-serialized JSON
-            # strings bypass json.dumps sanitization and corrupt storage
-            value = sanitize_json_data(value, log_source="property")
+        # One encoding for every property write (plain and conditional)
+        value = _serialize_property_value(value)
 
         # Empty value means delete
-        if not value or (hasattr(value, "__len__") and len(value) == 0):
+        if value is None:
             if actor_id and self._should_index_property(name):
                 self._delete_indexed(actor_id, name)
             elif self.get(actor_id=actor_id, name=name):
@@ -737,6 +747,9 @@ class DbProperty:
         value changed" and "the row is gone" the same way.
         """
         if not actor_id or not name or expected is None or value is None:
+            return False
+        value = _serialize_property_value(value)
+        if value is None:
             return False
 
         try:

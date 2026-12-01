@@ -339,6 +339,138 @@ class PropertyStore:
             )
             return self.__dict__[k]
 
+    # --- Conditional writes (4.1) -------------------------------------------
+    #
+    # The property counterparts of the attribute calls
+    # (``Attributes.conditional_update_attr`` and friends). Each is one
+    # conditional backend call; none maintains the reverse-lookup table, so
+    # an indexed name is refused. ``expected`` is the stored string, as
+    # ``store[name]`` returns it. ``False`` covers "holds something else"
+    # and "does not exist" alike. A fault raises ``DbError``.
+
+    def check_conditional_write(
+        self,
+        name: Any,
+        *,
+        value: Any = None,
+        expected: Any = None,
+        check_value: bool = False,
+        check_expected: bool = False,
+    ) -> str | None:
+        """Refuse a conditional write before anything is read or written.
+
+        Returns the encoded ``value`` when ``check_value`` is set.
+
+        Raises:
+            ValueError: ``name`` is not a non-empty string, is a ``list:``
+                name, carries a control character or is reverse-lookup
+                indexed; ``value`` is one a write stores as a delete
+                (``None``, ``""``); ``expected`` is not a string.
+        """
+        from actingweb.db.utils import serialize_property_value
+
+        if not isinstance(name, str) or not name:
+            raise ValueError("A property name must be a non-empty string")
+        if name.startswith("list:"):
+            raise ValueError(
+                f"Cannot write list properties conditionally: use "
+                f"property_lists.{name[5:]} instead."
+            )
+        bad = first_control_character(name)
+        if bad is not None:
+            raise ValueError(
+                f"Cannot write property {name!r}: name contains the control "
+                f"character {bad}"
+            )
+        indexed = list(getattr(self.__dict__.get("_config"), "indexed_properties", []))
+        if name in indexed:
+            raise ValueError(
+                f"Property {name!r} is reverse-lookup indexed; a conditional "
+                f"write does no lookup maintenance, so it is refused. Use a "
+                f"plain write."
+            )
+        if check_expected and not isinstance(expected, str):
+            raise ValueError(
+                "expected must be the stored string, as store[name] returns it"
+            )
+        if not check_value:
+            return None
+        encoded = serialize_property_value(value)
+        if encoded is None:
+            raise ValueError(
+                f"A conditional write of {value!r} would delete property "
+                f"{name!r}; use delete_if_equal()"
+            )
+        return encoded
+
+    def replace_if_equal(self, name: str, expected: str, value: Any) -> bool:
+        """Store ``value`` when ``name`` holds ``expected``; say whether it
+        wrote. ``False`` leaves the stored value as it is and drops the
+        cached value, so the next read is from the store."""
+        encoded = self.check_conditional_write(
+            name, value=value, expected=expected, check_value=True, check_expected=True
+        )
+        db = get_property(self.__dict__["_config"])
+        wrote = bool(
+            db.set_if_value_equals(
+                actor_id=self.__dict__["_actor_id"],
+                name=name,
+                expected=expected,
+                value=encoded,
+            )
+        )
+        self._after_conditional(name, value if wrote else None, wrote)
+        return wrote
+
+    def set_if_absent(self, name: str, value: Any) -> bool:
+        """Store ``value`` when ``name`` does not exist; say whether it
+        wrote.
+
+        Raises:
+            ListNameTakenError: a list of that name exists.
+        """
+        encoded = self.check_conditional_write(name, value=value, check_value=True)
+        config = self.__dict__.get("_config")
+        if config is not None:
+            list_store = PropertyListStore(
+                actor_id=self.__dict__.get("_actor_id"), config=config
+            )
+            if list_store.exists(name):
+                raise ListNameTakenError(
+                    f"Cannot create property '{name}': a list with this name "
+                    f"already exists. Delete the list first or use a "
+                    f"different name."
+                )
+        db = get_property(self.__dict__["_config"])
+        wrote = bool(
+            db.create_if_not_exists(
+                actor_id=self.__dict__["_actor_id"], name=name, value=encoded
+            )
+        )
+        self._after_conditional(name, value if wrote else None, wrote)
+        return wrote
+
+    def delete_if_equal(self, name: str, expected: str) -> bool:
+        """Delete ``name`` when it holds ``expected``; say whether it
+        deleted."""
+        self.check_conditional_write(name, expected=expected, check_expected=True)
+        db = get_property(self.__dict__["_config"])
+        deleted = bool(
+            db.delete_if_value_equals(
+                actor_id=self.__dict__["_actor_id"], name=name, value=expected
+            )
+        )
+        self._after_conditional(name, None, False)
+        return deleted
+
+    def _after_conditional(self, name: str, value: Any, wrote: bool) -> None:
+        if name.startswith("_"):
+            return  # never the store's own attributes
+        if wrote:
+            self.__dict__[name] = value
+        else:
+            self.__dict__.pop(name, None)
+
     def get_all(self) -> dict[str, Any]:
         """Fetch all properties from the database and return as dictionary."""
         if not self._actor_id or not self._config:

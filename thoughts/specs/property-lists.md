@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-30 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md
+**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
 **ID prefix:** PLS
 
 ## Summary
@@ -83,6 +83,14 @@ list routes and a spanned item's head fields.
 - **PLS-18** — When a request addresses the whole collection, a `"*"` hook
   runs once. [plan+test]
   `tests/test_property_hook_property_name.py::test_the_whole_collection_is_named_star` (plans/2026-11-29-large-list-items-unhooked-routes-and-bodyless-reads.md, iteration 13)
+
+## History
+
+- **PLS-29** — A list element's versions are filed under a key the
+  application passes, per actor (property lists) or per bucket (attribute
+  lists); they are unaffected by the list and survive its deletion;
+  `rename` moves a history to a new key (see `version-history.md`, VHS-11,
+  VHS-12). [plan+test] `tests/test_versions_elements.py` (plans/2026-11-26-version-history-and-restore.md, AC-29, AC-32, AC-55, AC-61, AC-63, AC-70)
 
 ## Stored format
 
@@ -194,6 +202,9 @@ list routes and a spanned item's head fields.
 - **PLS-D12** — A stored-format pin is a literal row taken from the tag
   that wrote it, in the codec tests. A plan that changes a stored shape
   adds the new literal and keeps the old ones. (plans/2026-11-30-span-format-cross-version-guarantee.md)
+- **PLS-D13** — List storage is unchanged by element history: nothing is
+  written to an envelope, and the key is the application's (PLS-D2 is not
+  engaged). (plans/2026-11-26-version-history-and-restore.md)
 
 ## Untested
 

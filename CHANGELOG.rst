@@ -5,744 +5,25 @@ CHANGELOG
 Unreleased
 ----------
 
-v4.0.0rc6: December 1, 2026
----------------------------
+v4.0.0: December 1, 2026
+------------------------
 
 .. note::
 
    **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** From 4.0.0rc5 there is no new upgrade step:
-   no migration, no new operator command to run. Client registration
-   refuses more shapes of ``redirect_uris``, and a stored URI it refuses
-   authorises nothing (a WARNING names the client, which registers again).
-   A custom attribute backend's ``conditional_update_attr`` must take
-   ``strict``. An ``async def`` MCP tool, prompt or resource now runs on
-   Flask.
+   here") before upgrading.** This is the consolidated release: it
+   supersedes ``v4.0.0rc1`` through ``v4.0.0rc6``, whose separate sections
+   have been merged here. Changes that existed only between release
+   candidates (a defect one candidate introduced and a later one fixed) are
+   not listed, since no release before 4.0.0 had them; the history of each
+   candidate is in the git log for ``CHANGELOG.rst``. 4.0.0 is
+   ``v4.0.0rc6`` with no code change, and every stored shape a release
+   candidate wrote is read by 4.0.0 without an operator step.
 
-SECURITY
-~~~~~~~~
-
-- **A store fault's log line could carry a token or a code in full.** The
-  attribute backends named the row in their fault lines (a conditional
-  update or delete, and a read with ``strict=False``, on DynamoDB and
-  PostgreSQL), and so did the PostgreSQL delete diagnostics, the
-  attribute wrapper's "could not be read" and "could not confirm the
-  write" lines, and the email sign-in code's fault (whose text the Flask
-  and FastAPI integrations log). Tokens, authorization codes and sign-in
-  challenges are stored as rows named by the credential, so anyone who
-  could read the application's logs during a store fault could read them
-  there. These lines now show the first eight characters of a row name of
-  24 characters or more and ``***`` for a shorter name or one containing
-  ``@``. **Behavior change:** the texts of these lines change; the
-  DynamoDB conditional-operation line now names the actor (``<op> on
-  <bucket>:<masked name> of <actor_id> failed: ...``). A list item's row
-  is no longer identified by the line alone: find it by the actor, the
-  bucket and the request id. The text of an exception raised by the
-  database driver is still logged as the driver wrote it.
-
-CHANGED
-~~~~~~~
-
-- **Client registration refuses more shapes of ``redirect_uris``.** A
-  value that is not a list of strings (a string, an object, a number, a
-  list holding a non-string) was stored as sent, and a URI with a
-  fragment was accepted; a stored string was then matched as a substring
-  of itself, and a stored ``null`` raised at authorization. The refusal
-  of a URI with a user name or password asked Python's ``urlparse``, which
-  sees no user name in shapes a browser repairs (``https:\\a@b/cb``,
-  ``http:/a@b/cb``, ``https:///a@b/cb``): a browser sends the code to
-  ``b`` while the confirmation page named no host. A URI ``urlparse``
-  could not read was answered with its error, which quoted the URI.
-  ``POST /oauth/register`` now answers 400 ``invalid_client_metadata``
-  with a fixed text: ``redirect_uris must be a list of strings``,
-  ``redirect_uris must not carry a fragment`` (any ``#``, a bare trailing
-  one included), or ``redirect_uris must be well-formed URIs``: a URI
-  without a scheme (``///b/cb`` reaches ``b``, resolved against the
-  server's own URL), whitespace or a control character, a backslash, a
-  URI with a scheme a browser gives an authority (``http``, ``https``,
-  ``ws``, ``wss``, ``ftp``, ``file``) without ``://`` after the scheme or
-  without a host, a host a browser rewrites before it connects (anything
-  but ASCII letters, digits, ``-``, ``_`` and dots, a dotted-quad IPv4
-  address or a bracketed IPv6 address without a zone: a homograph such as
-  a Cyrillic ``а``, a percent-encoded or Unicode dot, ``2130706433``), a
-  port that is not a number up to 65535, or one ``urlparse`` cannot read.
-  A host in Unicode registers in its punycode form (``xn--...``). A
-  well-formed ``ws``, ``wss``, ``ftp`` or ``file`` URI is refused with
-  ``redirect_uris must not use the ws, wss, ftp or file scheme``: no
-  browser takes a code there. Nothing is stored. Absent or ``null`` still registers no
-  URI. A stored string matches only the same URI, and a stored value that
-  is neither a list nor a string matches nothing. A redirect URI that
-  registration refuses (other than for a fragment) authorises nothing,
-  whatever an earlier release stored. **Breaking:** ``POST
-  /oauth/register`` and ``OAuth2ClientManager.create_client(redirect_uris=...)``
-  (which raises ``ValueError``) refuse these values where they stored
-  them before; a tuple is accepted and stored as a list. **Behavior
-  change:** a client registered earlier with a fragment in a listed URI
-  keeps it and still matches it exactly; one registered with a single
-  string matches only that exact URI from now on; one registered with a
-  URI that carries a user name or password, or with one of the shapes
-  above, can no longer authorise with it (a WARNING names the client and
-  the reason) and has to register again. For a URI with an application's
-  own scheme (``claude://claude.ai/cb``, ``com.example.app:/cb``) the
-  confirmation page no longer names the host written after the scheme,
-  which is not where the code goes: it reads "the application that opens
-  claude: links".
-
-- **A custom attribute backend's ``conditional_update_attr`` must take
-  ``strict``.** The custom-backend contract asked for the keyword-only
-  ``strict`` on reads only; the library passed it to
-  ``conditional_update_attr`` only for a caller that asked. The
-  subscriber's callback pending queue now passes ``strict=True`` (see
-  FIXED), so a store fault there is not counted as a lost
-  compare-and-swap. **Breaking:** a custom ``DbAttribute`` backend's
-  ``conditional_update_attr`` must take the keyword-only ``strict`` and,
-  when it is ``True``, raise ``DbError`` for a fault (``False`` stays the
-  answer for a condition that did not hold); one without it raises
-  ``TypeError`` when a callback is queued behind a gap. The built-in
-  DynamoDB and PostgreSQL backends take it already.
-
-FIXED
-~~~~~
-
-- **A subscriber's poll warned "processed 0 (likely duplicates)" when it
-  was in step.** A poll that fetched diffs it had all applied already
-  logged a WARNING before fetching the baseline, the same line it logged
-  when diffs were queued behind a gap or refused. The poll now counts why
-  none applied: all already applied is an INFO line (``Fetched N diffs,
-  all already applied; fetching baseline ...``); any queued behind a gap,
-  refused or triggering a resync stays a WARNING that gives each count.
-  The baseline is fetched in both cases, as before. **Behavior change:**
-  an alert on that WARNING now fires only when a diff was not applied.
-- **An ``async def`` MCP tool, prompt or resource never ran on Flask.**
-  The synchronous MCP handler, which serves ``/mcp`` under Flask, called
-  the hook without awaiting it and answered with the coroutine's ``repr``;
-  ``/actions`` and ``/methods`` already ran such hooks with
-  ``asyncio.run()``. ``/mcp`` now runs them the same way, and a raising
-  async tool gets the same tool-failure result and log line as a
-  synchronous one. **Behavior change:** the hook now runs, in an event
-  loop of its own for the call; like every ``async def`` hook run from
-  synchronous code, the tasks started on that loop are cancelled when it
-  returns, among them the subscription callbacks of its writes unless
-  ``with_sync_callbacks()`` is set (see the hooks reference,
-  "Framework-Specific Behavior"). The same bridge also replaced a
-  ``RuntimeError`` such a hook raised, when a loop was running in the
-  caller, with "asyncio.run() cannot be called from a running event
-  loop", and let a cancellation inside the hook's loop escape the
-  handlers' error handling; the hook's own error now reaches the caller,
-  and a cancellation is a ``RuntimeError`` naming the hook.
-- **Contention on a subscriber's callback pending queue was logged as a
-  database fault.** Concurrent deliveries to one subscription write the
-  same pending-queue row by compare-and-swap; a delivery that lost five
-  times in a row raised a plain ``DbError``, logged at ERROR as ``Database
-  fault answered 503`` (or ``Pruning processed callbacks faulted``), and a
-  store fault in that write was counted as a lost try. The write now
-  pauses briefly between tries (under 25 ms each, under 100 ms in all),
-  a store fault now raises at once, and a write that keeps losing
-  raises ``DbContention``, a ``DbError`` subclass. The callback still
-  answers 503 and the publisher keeps the diff. **Behavior change:** the
-  line is a WARNING, ``Request answered 503: contention on the callback
-  pending queue for actor ...`` (``Pruning processed callbacks met
-  contention ...`` for the prune); an alert keyed on ``Database fault
-  answered 503`` no longer sees it, and still sees a real fault.
-  A custom attribute backend must now take ``strict`` on
-  ``conditional_update_attr`` (see CHANGED). A ``DbError`` (any subclass)
-  that is copied or pickled, as an error reporter or a process pool does,
-  keeps its text, its attributes and its notes; the copy's text doubled
-  before (``database error during database error during ...``).
-
-v4.0.0rc5: November 30, 2026
-----------------------------
-
-.. note::
-
-   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** From 4.0.0rc4 there is no new upgrade step:
-   no migration, no new operator command to run. Every list route now asks
-   the application's property hook (a security fix: rc1 to rc4 wrote list
-   items and metadata through ``/items``, the metadata ``PUT``, bulk
-   ``items`` and the web UI without it), so an application whose property
-   hook treats every value as the whole list dispatches on ``path``; see
-   items 38 and 39 of the guide's one-line list. A start now reads one
-   store-layout marker (``StoreLayoutNewer``); head fields of large list
-   items and ``mcp_tool(meta=)`` are opt-in.
-
-SECURITY
-~~~~~~~~
-
-- **A peer with a write grant on a list could store, change or delete items
-  the application's property hook refuses.** ``POST
-  /properties/<list>/items`` (``add``, ``update``, ``delete``), ``PUT
-  /properties/<list>/metadata``, a ``_type: list`` ``POST`` carrying a
-  description or explanation (for a new list or one that exists) and the
-  item entries of a bulk ``POST /properties`` wrote without
-  asking the hook, the web UI's list forms asked it only with the read-only
-  probe (``{}``), never with the item, and ``GET
-  /properties/<list>/items`` served every item without the ``get`` hook,
-  while the path forms (``PUT`` and ``DELETE /properties/<list>/<n>``,
-  ``POST`` and ``GET /properties/<list>``) asked it. A peer granted
-  ``write`` on the list, and the owner's own clients, could therefore pass a
-  hook that validates, transforms or refuses items, and delete items with
-  ``write`` alone. 3.15.x and earlier, and 4.0.0rc1 to rc4, are affected;
-  on those, grant no peer ``write`` on a list whose hook must hold, or put
-  the check in the storage layer, and upgrade. Every item and metadata
-  write, ``GET /items`` and the path-form reads now ask the hook (the web
-  UI's list and item pages still read without the ``get`` hook, and ``GET
-  .../metadata`` and the metadata in property listings without any hook):
-  an item write asks ``put`` with the item and ``[name, "<n>"]``
-  (on an append the index it will most likely land at, advisory), an item
-  delete asks ``delete`` with the stored item and ``[name, "<n>"]``, a
-  metadata change asks ``put`` with a dict of the fields sent and ``[name,
-  "metadata"]`` (the ``description`` and ``explanation`` of the dict it
-  returns are stored as text; a field it leaves out is unchanged, so a
-  hook that returns ``{}`` changes nothing), ``GET
-  /items`` asks the whole-list ``get`` with all items and ``[]``, and each
-  bulk entry asks its hook in the validation pass, before anything is
-  written. The bulk update's whole-list ``post`` hook is asked with the
-  list as the batch will leave it and ``[name]``, also before anything is
-  written; it ran after the writes, so a refusal answered 403 with the
-  batch stored. The hook's return value is what is stored, announced to
-  subscribers and checked against the item-size ceiling (413). A refused
-  ``add`` or ``update`` answers 400 ``Item rejected by hooks``, a refused
-  delete 403 (the item stays), a refused bulk entry or bulk ``post`` 403
-  with nothing of that list's batch applied, a refused metadata change 400 ``Metadata rejected
-  by hooks``, and a hook's own permission check that denies answers 403.
-  An application that
-  registers no property hook sees no change. **Behavior change:** a hook
-  registered for a list (or ``"*"``) is now also given list items (``path
-  == [name, "<n>"]``) and metadata dicts (``path == [name, "metadata"]``);
-  a hook that treats every ``put`` value as the whole list, or as an item,
-  dispatches on ``path``. **Behavior change:** a ``delete`` through
-  ``/items``, and an index-only entry of a bulk update from a peer, need
-  the ``delete`` grant, as ``DELETE /properties/<list>/<n>`` does; a peer
-  whose grant allows ``write`` but not ``delete`` gets 403. **Behavior
-  change:** clients of ``/items``, of the metadata ``PUT`` and of the bulk
-  update can get 400 or 403 where they got 201 or 204; a client that needs
-  to know what the hook stored reads it back. **Behavior change:** ``GET
-  /properties/<list>/items`` serves the whole-list ``get`` hook's answer
-  (an index a client sends back names the item it was shown when the hook
-  keeps the items' order and either only drops items or only changes them
-  in place: the same number of items keeps their storage indices; a
-  different number keeps the storage index of each item equal to one it was
-  given, matched in order, and lists an item the hook made up, or one equal
-  to more than one stored item, with ``"index": null``. Indices are matched
-  by value, not by where an item came from, so a hook that both drops and
-  changes items, reorders them, or hides one and adds another can be given
-  another item's index: give such items an id field and act on that) and answers 404 for ``None`` or anything but a list.
-  **Behavior change:** a bulk ``POST /properties`` whose ``items`` delete
-  one index twice answers 400 with nothing written (on a v2 list it
-  removed one row; on a v1 list it also removed the next item, which the
-  ``delete`` hook was never asked about). **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
-  that already exists writes only the metadata the hook returned; a bare
-  ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
-  the metadata as it is. **Behavior change:** on
-  ``/items`` an ``item_index`` that is out of range, negative or not a
-  canonical non-negative integer answers 400 and calls no hook (a JSON
-  ``1.9`` or ``true`` was truncated to ``1``), and a body that is not a JSON
-  object answers 400 there and on the metadata ``PUT``. **Behavior
-  change:** in the web UI, adding, updating (by index or by rank) and
-  deleting an item, and the metadata form, ask the hook with the real item
-  or metadata after the read-only probe (``put`` with ``{}`` and
-  ``[name]``, unchanged, which still alone decides "read-only"); a refusal
-  shows "The item was refused by the application; nothing was saved"
-  (400), "The application refused the change; nothing was saved" (400) or
-  "The application refused the delete; nothing was deleted" (403) with a
-  link back. **Behavior change:** deleting the whole list from the web UI
-  gives the ``delete`` hook the list's items, where it gave ``{}``, as
-  ``DELETE /properties/<list>`` does; a list it cannot read (a newer
-  storage format, or corrupted) answers 409 and the hook is not asked. A hooked delete of one
-  spanned item reads only that item's body. An exception in a ``put`` hook
-  refuses, as before; one in a ``delete`` hook does not. See
-  ``docs/reference/hooks-reference.rst`` ("List properties: the shapes of
-  ``path`` and ``value``"), ``docs/guides/property-lists.rst`` ("What a
-  refusal answers") and ``docs/migration/v4.0.rst`` ("Hooks").
-
-ADDED
-~~~~~
-
-- **A ``"*"`` property hook could not tell which property it was guarding
-  on some routes.** A bulk ``POST /properties`` of plain values, ``GET
-  /properties/<name>`` and a read of a list's items call the hook with
-  ``path=[]`` (as before 4.0), and the four-argument signature
-  carries no name. A property hook that declares a keyword-only
-  ``property_name`` parameter (``func(actor, operation, value, path, *,
-  property_name)``) is now given the name the request addresses on every
-  route, sync or async, and ``"*"`` for the whole collection. Opt-in: a hook
-  without the parameter, or with only ``**kwargs``, is called exactly as
-  before, so ``path`` keeps its shape on every route.
-- **A start of this release refuses a store a later release has re-laid,
-  instead of misreading it.** Nothing told a 4.0 process that a later
-  release's operator step had moved stored rows (re-keyed attributes, a
-  list format 4.0 cannot read), so a rollback or a late-starting instance
-  would read moved data as absent. ``check_ready()`` (and so
-  ``integrate_flask`` and ``integrate_fastapi``) now reads one store-layout
-  marker and raises ``StoreLayoutNewer``, a ``StoreNotReady``, when it
-  names a layout above this release's, with the release that set it and
-  why. 4.0 writes no marker, so nothing refuses today; the cost is one point
-  read per start. ``actingweb-check-ready`` reports it as the "store layout"
-  gate. An instance already running when a later release writes the marker
-  is not reached: deploy such a release everywhere before running its
-  re-layout step. See ``docs/quickstart/deployment.rst``.
-
-- **An MCP tool can carry client-specific metadata in** ``tools/list``.
-  There was no way to attach the ``_meta`` field the MCP specification
-  allows on a tool definition. ``@mcp_tool(meta={...})`` lists a copy of
-  the dict as the tool's ``_meta`` in the MCP ``tools/list`` response, and
-  nowhere else (the ``/actions`` listing does not show it). The dict is
-  copied through a JSON round trip when the tool is declared (an ``int``
-  key is listed as a string, a tuple as a list), so a later change to it,
-  or to a listing a caller received, does not reach the declared metadata.
-  ``None`` or ``{}`` lists no ``_meta``; a value that is not a dict, or a
-  dict that does not serialise to JSON (``NaN`` and ``Infinity``
-  included), raises ``TypeError`` at the decorator. See
-  ``docs/guides/mcp-applications.rst``.
-
-- **A listing of large list items can show their small fields without
-  reading their bodies.** ``items_with_handles(resolve=False)`` skipped a
-  spanned item's bodies, but the item's slot held only ``UNRESOLVED``, so a
-  listing that showed a title or an id still read every body (about 288
-  strongly consistent read units per 1 MiB item on DynamoDB).
-  ``ActingWebApp.with_list_head_fields(property_lists={...},
-  attribute_lists={...}, max_bytes=1024)`` now declares, per list (an exact
-  name, or a prefix ending in ``*``), top-level scalar fields of a dict
-  item; when the item spans, the fields it has are stored in its head row
-  and the handle returns them as ``head_fields``, a read-only mapping, with
-  no body read. ``head_fields_cut`` names the declared fields left out for
-  the head's bound (1,024 bytes by default, at most 4,096, counted as UTF-8,
-  and never past the span threshold); a write that cuts, or that leaves an
-  item no head, logs one WARNING naming the list, the fields, the size and
-  the bound. The head is stored as UTF-8 in property lists and in attribute
-  lists on PostgreSQL; the DynamoDB attribute backend stores it escaped. ``head_fields`` is ``None`` for
-  an item that does not span, has no head, or whose head does not cover a
-  field the list declares now: read the body then. Head fields are hints,
-  not covered by the body's digest; they never appear on the wire, in a
-  diff or in the web UI. ``items_with_handles_from_rows()`` returns the
-  same handles from a ``list_all_with_rows()`` dump with no read,
-  ``refresh_head_fields(handle)`` gives an existing item its fields without
-  writing a body, ``verify()`` counts spanned items with and without head
-  fields under the application's declaration, and
-  ``actingweb-verify-property-lists`` (which has none) counts those with
-  and without any stored head. A list without a declaration stores the
-  same head rows as before. Every process that
-  writes a declared list carries the same declaration: a writer without it
-  stores heads without fields, which read as ``None``. Items under the span
-  threshold are read whole, as before, and PostgreSQL spans only with a
-  configured threshold. See ``docs/guides/property-lists.rst`` ("Fields of
-  a large item without its body").
-
-FIXED
-~~~~~
-
-- **A ``"*"`` property hook ran twice for a request on the whole
-  collection.** ``GET /properties`` and ``DELETE /properties`` ask the
-  hooks for the name ``"*"``, so a ``"*"`` hook ran once as that name's hook
-  and again as the wildcard, and a transforming hook applied its change
-  twice. It runs once. **Behavior change:** a ``"*"`` hook that counted on
-  the second call (applying half its change each time, say) sees one.
-
-v4.0.0rc4: November 25, 2026
-----------------------------
-
-.. note::
-
-   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** From 4.0.0rc3 there is no new upgrade step:
-   no migration, no new operator command to run. One method is added
-   (``Attributes.delete_attr_if_data_equals``), and four attribute
-   behaviours change: every conditional compare is by JSON value on both
-   backends (on DynamoDB a stored ``true`` no longer matches ``1``), a null
-   row matches ``None``, a non-finite number in attribute data raises
-   ``UnserialisableValue``, and a subscription replica deletes a key whose
-   new value it cannot store. See item 37 of the guide's one-line list.
-
-ADDED
-~~~~~
-
-- **An application can delete an attribute only while it still holds the
-  value it read.** A sweep that read a record and then called
-  ``delete_attr`` deleted a value another request wrote in between, and the
-  backends' compare-and-delete was not public.
-  ``Attributes.delete_attr_if_data_equals(name, expected)`` answers
-  ``True`` when this call deleted the row and ``False`` when the row holds
-  something else, there is no row, or another bucket owns the key; a store
-  fault raises ``DbError``, never ``False``. The compare is by JSON value on
-  both backends (key order and number spelling do not matter, a stored
-  ``true`` is not ``1``, a null row matches ``None``). A missing name raises
-  ``ValueError``, and an ``expected`` JSON cannot encode raises
-  ``UnserialisableValue`` before the store is touched. On DynamoDB an
-  ``expected`` that is not a string costs one consistent read before the
-  conditional delete. See
-  ``docs/sdk/attributes-buckets.rst`` ("Deleting only what you read").
-
-FIXED
-~~~~~
-
-- **On DynamoDB, ``set_attr_if_data_equals`` and
-  ``delete_attr_if_data_equals`` missed a dict whose keys were in another
-  order.** They compared the stored JSON text, so only a byte-identical
-  encoding matched; both have been in the library since 4.0.0rc1. A string
-  (what list storage passes) is still compared in one conditional write; any
-  other value is read consistently, compared by JSON value, and written on
-  the condition that the row still holds what was read. A custom
-  ``DbAttribute`` backend must compare these two methods by JSON value too
-  (``docs/migration/v4.0.rst``, "Custom database backends").
-- **On DynamoDB, ``conditional_update_attr`` and ``create_attr_if_absent``'s
-  read-back matched a stored ``true`` against ``1``.** They compared with
-  Python's ``==``, which folds booleans into numbers; PostgreSQL's ``jsonb``
-  does not. Both backends now apply the same JSON value equality.
-  **Behavior change:** on DynamoDB, a ``conditional_update_attr`` whose
-  ``old_data`` differs from the stored value only by ``true`` against ``1``
-  (or ``false`` against ``0``) answers ``False``; 3.15.1 matched them too.
-  Check any caller that builds ``old_data`` by hand rather than from a read.
-  **Behavior change:** on DynamoDB, ``conditional_update_attr`` without
-  ``strict`` compares an ``old_data`` whose keys mix types (``{1: "a", "b":
-  2}``) as its JSON encoding (``{"1": "a", "b": 2}``), as PostgreSQL did,
-  where it answered ``False``; with ``strict=True`` it still raises.
-- **On DynamoDB, ``conditional_update_attr`` with ``old_data=None`` never
-  matched a row that stores null.** A row created with null data has no
-  ``data`` attribute, which the write's condition did not accept;
-  PostgreSQL matched it. **Behavior change:** on DynamoDB that call now
-  replaces the row's data, as on PostgreSQL. The write is also conditioned
-  on the row and its bucket, so a row deleted between the read and the
-  write answers ``False`` and is not recreated.
-- **On DynamoDB, an attribute update with a dict whose one key is a
-  DynamoDB type name (such as ``{"S": "x"}``) stored the wrong row.**
-  PynamoDB took such a dict as an already-serialised value in an update or
-  a condition, so ``conditional_update_attr`` (since 3.x) and
-  ``set_attr_if_data_equals`` stored its bare inner value, and a compare on
-  such a value never matched or raised ``DbError``. ``{"S": "x"}`` stored
-  the text ``x``, which no read can decode: every read of the row,
-  ``get_bucket`` included, raised ``DbError``, and so did ``delete_bucket``
-  and deleting the actor. An inner value that is itself JSON text
-  (``{"S": "5"}``) was read back silently as that value (``5``). Other type
-  names were rejected by DynamoDB and stored nothing. Values are now passed
-  as JSON text, so such a dict is stored and compared like any other.
-  Deletes (``delete_attr``, ``delete_attr_conditional``, ``delete_bucket``
-  and deleting all of an actor's attributes) read only a row's keys, so a
-  row an earlier release corrupted this way can be removed. An application
-  that wrote type-named dicts through ``conditional_update_attr`` checks
-  those rows; ``get_bucket`` raising ``DbError`` while the store is up is
-  one symptom.
-- **A non-finite number in an attribute write was stored on DynamoDB and
-  raised** ``DbError`` **on PostgreSQL.** ``NaN`` and ``Infinity`` are not
-  JSON, and ``jsonb`` rejects them, so the same write was an outage on one
-  backend and a success on the other. **Behavior change:** every attribute
-  write whose data holds one raises ``UnserialisableValue`` (a
-  ``ValueError``) on both backends before the store is touched, and
-  ``conditional_update_attr(strict=True)`` raises ``ValueError`` for a
-  non-finite ``old_data`` where PostgreSQL raised ``DbError``. A DynamoDB
-  row that already holds one stays readable and can be overwritten or
-  deleted, but no compare matches it. List items are not covered: a list
-  stores each item as a string. **Behavior change:** a subscription
-  replica deletes a key whose new value it cannot store (a peer's
-  non-finite value, or a resource write into a property stored before
-  this release that holds one), logs it at ERROR and applies the rest of
-  the callback or baseline. On DynamoDB the value was stored; on PostgreSQL
-  the whole callback failed and was resent. The key does not keep a rebuild
-  owed, and a later finite value from the peer stores it again. At a
-  resource path only that path is deleted and the property's other paths
-  stay; a property stored before this release that holds such a number
-  is replaced by the next resource write to it. A revocation that
-  rewrites such a property deletes it whole.
-
-v4.0.0rc3: November 23, 2026
-----------------------------
-
-.. note::
-
-   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** From 4.0.0rc2 there is no new upgrade step:
-   no migration, no new operator command to run. Three answers change on
-   the wire: a failing MCP tool answers the model with an ``isError``
-   result where it answered a protocol error, the other MCP error answers
-   no longer carry exception text, and an attribute key another bucket
-   holds answers 500; see below.
-
-CHANGED
-~~~~~~~
-
-- **Breaking: a failing MCP tool answers the model, not a protocol error.**
-  A ``tools/call`` whose hook raised answered the JSON-RPC error ``-32603``:
-  with HTTP 503 or 500 and a fixed message for a store fault (``DbError``),
-  and with ``Tool execution failed: <the exception's text>`` for anything
-  else. MCP keeps protocol errors for a request that could not be
-  dispatched; a failure while the tool runs belongs in a result the model
-  reads, and the exception's text can name an actor. Whatever a tool hook
-  raises now answers HTTP 200 with a result whose ``isError`` is true and
-  one fixed text: ``The service is temporarily unavailable. Try again
-  shortly.`` (a transient ``DbError``, ``DeletionInProgress``, a token-store
-  fault); ``A change was saved, but the tool did not finish. Check the
-  current state before calling it again.`` (``DbErrorAfterWrite``); ``The
-  request could not be stored. Trying again will not help.`` (a permanent
-  backend error, ``AttributeKeyCollision``); ``That address already belongs
-  to another account. Use a different one.`` (``CreatorTaken``); ``The tool
-  failed. The error was logged.`` (any other exception). The exception's own
-  text goes to the log only, in one line that names the tool. A fault
-  outside the hook call (authentication, the permission check,
-  ``initialize``, ``tools/list`` and every other method) answers as before.
-  **Behavior change:** a client or test that matched ``-32603``, ``Tool
-  execution failed`` or HTTP 503 on ``tools/call`` should read
-  ``result.isError`` and the text; a tool that raised an exception to tell
-  the model what was wrong should raise ``ToolError`` (below); a 5xx alarm
-  on ``/mcp`` no longer sees a fault inside a tool, so alert on the ERROR
-  line ``Tool '<name>' failed ...``; and because a model that reads "try
-  again" calls the tool again, a tool that writes more than once must be
-  safe to repeat. See ``docs/guides/mcp-applications.rst`` ("When a Tool
-  Fails").
-- **Breaking: the other MCP error answers no longer carry exception text.**
-  A ``prompts/get`` or ``resources/read`` hook that raised, and an
-  unexpected error in the MCP handler, answered ``-32603`` with the
-  exception's own text (``Prompt generation failed: ...``, ``Resource read
-  failed: ...``, ``Internal error: ...``). The code is unchanged; the
-  message is now the fixed part alone (``Prompt generation failed`` on both
-  integrations, where FastAPI said ``Prompt execution failed``; ``Resource
-  read failed`` where a failing resource hook said ``Resource execution
-  failed``), and the exception is logged with a traceback. A hook that
-  wraps a store fault in its own exception (``raise ... from e``) gets the
-  fault's 503 or 500 where it got the wrapper's text. **Behavior change:**
-  code that read the exception text from these errors finds it in the log.
-- **Breaking: an attribute key another bucket holds answers 500, not 503.**
-  ``AttributeKeyCollision`` subclasses ``DbError`` and had no answer of its
-  own, so a route that met one answered 503 with ``Retry-After: 5``, though
-  a retry meets the same row. It now answers 500 with ``{"error":
-  "internal_error"}`` and no ``Retry-After``. **Behavior change:** a client
-  that retried on this 503 stops; the application's bucket and attribute
-  names are what to fix (bucket ``a`` name ``b:c`` and bucket ``a:b`` name
-  ``c`` share a key).
-
-ADDED
-~~~~~
-
-- **An MCP tool can tell the model what went wrong.** ``raise
-  ToolError("A note needs a title.")`` (``from actingweb.mcp import
-  ToolError``) answers ``tools/call`` with an ``isError`` result whose text
-  is the message, exactly as written. It is the one exception whose text is
-  sent, so the author vouches for it: no identifier or stored value the
-  caller may not read. A ``ToolError`` raised for a store fault (``raise
-  ToolError(...) from e``, or inside the ``except`` block) still logs the
-  fault, at ERROR for an outage, in a line that starts ``Tool '<name>'
-  failed with a store fault``. The same hook serves
-  ``/<actor_id>/actions/<name>``: there a ``ToolError`` answers 400 with
-  ``{"error": "<message>"}`` on ``GET``, ``POST``, ``PUT`` and ``DELETE``,
-  no other hook runs for the call, and a store fault behind it is logged as
-  ``Action '<name>' failed with a store fault``. Before, any exception from
-  an action hook other than a store fault was logged and the wildcard hook
-  was tried; when no hook answered, the answer had no body: 400 for
-  ``POST`` and ``PUT``, 404 for ``GET``, 403 for ``DELETE`` (still so for
-  every other exception). **Behavior change:**
-  ``HookRegistry.execute_action_hooks()`` and
-  ``execute_action_hooks_async()`` raise a hook's ``ToolError`` where they
-  returned ``None`` (or the wildcard hook's result), so a test or route
-  that calls them directly for a hook that raises it should expect the
-  exception.
-- **A conditional attribute update can raise on a fault.**
-  ``Attributes.conditional_update_attr(..., strict=True)`` raises
-  ``DbError`` when the store faulted, so ``False`` is left to mean that the
-  condition lost. The default is unchanged (``False`` for both, where a
-  caller makes its own ``get_attr_strict`` read to tell them apart). The
-  ``DbError`` is chained to the backend's exception, so a fault a retry
-  cannot fix classifies as permanent; a value JSON cannot order or encode
-  (``old_data`` with mixed key types, say) raises ``TypeError`` or
-  ``ValueError`` before the store is touched, as the caller's error. The default is ``False``, unlike the
-  reads' ``strict``. A ``False`` is still not proof that the write did not
-  land (a write whose answer was lost and whose retry met its own value); a
-  caller that must know puts a value unique to the call in ``new_data``. A
-  custom attribute backend is passed ``strict`` only when a caller asks for
-  it, and must accept the keyword to support that caller.
-- **Code in front of** ``/mcp`` **can ask whether a token is cached.**
-  ``actingweb.mcp.is_token_cached(token, config)`` answers whether this
-  process holds a fresh MCP token-cache entry for the token, by the
-  handler's own rule, without reading a store or changing an entry.
-  Middleware that had to know read the private
-  ``handlers.mcp._token_cache``. It is advisory: true does not authorize
-  (the handler still loads the actor and its trust), and false means "not
-  cached in this process", which is every token on a cold instance, never
-  "invalid". ``actingweb.mcp.cached_token_actor_id(token, config)`` answers
-  by the same rule which actor the entry belongs to, or ``None``: for a
-  guard that must check the account (a suspension, say) when the token
-  store says "invalid" or cannot be read and the handler would still serve
-  the token from its cache. It exposes nothing else of the entry.
-- **An application can classify a store fault.**
-  ``actingweb.faults.classify_fault(exc)`` returns the fault's class
-  (``FaultClass.RETRYABLE``, ``STORED``, ``PERMANENT`` or ``CONFLICT``) and
-  the seconds to wait before a retry, or ``None`` when the exception is not
-  a store fault; it follows ``raise ... from`` as the integrations do. The
-  integrations' HTTP answers are derived from it. Before, a webhook, a
-  WebSocket handler or a background job that built its own answer had to
-  import the private ``interface/integrations/_errors`` to tell a
-  retryable fault from a permanent one.
-
-FIXED
-~~~~~
-
-- **The authorization redirect broke a redirect URI that has a query.** The
-  code was joined with a bare ``?``, so a client registered with
-  ``https://client.example/cb?tenant=a`` was sent to
-  ``...cb?tenant=a?code=...``: its ``code`` and ``state`` landed inside the
-  value of its last parameter, and the sign-in failed at the client. The
-  denial redirect picked ``&`` by looking for ``?`` anywhere in the URI,
-  which a fragment defeats. Both now append to the URI's query and leave
-  the rest of it byte for byte as registered, a fragment after the query.
-  A redirect URI without a query gets the same URL as before. **Behavior
-  change:** a client whose registered redirect URI has a query or a
-  fragment receives ``code`` and ``state`` as query parameters of their
-  own; one that worked around the old URL by parsing them out of its last
-  parameter's value should read them directly.
-- **A list lookup could hide a programming error behind "no such list".**
-  ``PropertyListStore.exists()`` answered ``False`` and ``list_all()``
-  logged and returned what it had for any exception that was not a store
-  fault (a ``DbError`` already propagated). They now let it through.
-  **Behavior change:** an unexpected exception under either call reaches
-  the caller, and over HTTP answers 500, where the list read as absent.
-
-v4.0.0rc2: November 21, 2026
-----------------------------
-
-.. note::
-
-   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** From 4.0.0rc1 there is no new upgrade step:
-   no migration, no new operator command to run. The answer to a peer's
-   trust request carries its ``secret`` again, and its refusals carry a JSON
-   ``error``; see below.
-
-ADDED
-~~~~~
-
-- **An application can announce its own MCP server version.**
-  ``with_mcp(server_version="2.3.1")`` sets ``serverInfo.version`` in the
-  MCP ``initialize`` answer, which was always the ActingWeb library's
-  version. Unset, it still is, and ``with_app_version()`` does not change
-  it. A value that is not a non-empty string raises ``ValueError``.
-  ``initialize`` is answered without authentication by default, so the
-  version is public.
-
-- **One actor's creator record can be written without a scan.**
-  ``actingweb-unique-creators record --actor ID [--previous ADDR]
-  [--apply]`` and ``actingweb.maintenance.unique_creators.record_creator()``
-  record one actor's current creator: for an actor restored from a backup
-  or renamed back, whose creator has no ``creators`` record on DynamoDB
-  while a record of its earlier address still names it. Before, ``enable``
-  refused ``--creator``, and settling one actor took ``resolve --apply``
-  and ``enable --apply``, two full scans. ``record`` writes the record
-  conditioned on the actor row as read, releases ``--previous`` only after
-  that succeeded, refuses capitals, reserved values and system creators,
-  and only checks on PostgreSQL. Run it with sign-ins for that address
-  quiet; see the deployment guide ("Restoring one actor").
-
-FIXED
-~~~~~
-
-- **In 4.0.0rc1 the answer to a peer's trust request carried no**
-  ``secret`` **, so a request sent without one could never be approved.**
-  ``POST /<id>/trust/<rel>`` without a ``secret`` makes the actor generate
-  one (protocol spec 1.5 allows it), and the requester can store it in its
-  own relationship only from the 201 or 202 answer. rc1 removed ``secret``
-  from that answer together with the verification token, so the requester
-  never learned the secret and the owner's approval, which repeats the
-  verification with it, always failed (403). The answer now carries
-  ``secret`` again: the one the request sent, or the one generated for it.
-  It still carries no ``verification_token`` while the owner has not
-  approved the row. **Behavior change:** relative to 4.0.0rc1 only; 3.15.1
-  also answered the secret (and the token, which stays out). **Check:**
-  pending rows rc1 created from requests without a secret cannot be
-  approved; the owner deletes them and the peer asks again. A requester
-  should send a secret: if the answer to a request without one is lost, a
-  repeated request does not replace the pending row, and only the owner
-  can clear it.
-- **The answer to a trust request could reflect what the**
-  ``trust_request_received`` **hook or a concurrent request did to the
-  row.** The answer was built after the hook ran, from the dict the hook
-  received, and a re-pair's answer was read back after its swap. The answer
-  and its status (201 or 202) are now fixed from the row as written, before
-  the hook runs; the hook gets a copy. A re-pair whose read-back row holds
-  a secret other than the one it sent (the row was deleted and another
-  request filed meanwhile) answers 403 and no secret. **Behavior change:**
-  a hook that changes ``trust_data`` no longer changes the answer or its
-  status; a hook that approves the row does so through the trust API, and
-  the requester learns it from the approval notification.
-- **A refused trust request gave the peer no readable reason.** The
-  refusals of ``POST /<id>/trust/<rel>`` (a body that is not JSON, missing
-  ``baseuri`` or ``id``, a reserved relationship name, an id or base URI
-  that is not plain, a bearer for a peer with no trust, a re-pair not
-  proven, a creation that a pending or existing row blocks) answered with an
-  empty body. They now carry ``{"error": "<reason>"}`` as
-  ``application/json``, with the same status as before. A re-pair whose
-  sender proved the trust's secret is told why it was refused (another
-  relationship, a new secret already in use, a row that changed or was
-  deleted meanwhile); any other sender is told only that it did not prove
-  it. **Behavior change:** these refusals have a JSON body and a
-  ``Content-Type`` of ``application/json`` where they had none; a peer that
-  parsed the body or matched on an empty one should read ``error``
-  instead. The status codes are unchanged.
-- **A trust request whose body was not a JSON object, or whose fields were
-  not text, could answer 500.** A number as ``secret`` reached the store,
-  and on a re-pair it was written before the request was refused. The body
-  must be a JSON object and ``baseuri``, ``id``, ``secret``, ``desc``,
-  ``verify`` and ``type`` text (``null`` counts as absent); anything else
-  answers 400 with the field named, and nothing is stored.
-- **A malformed ``Authorization`` header answered 500.** Basic
-  authentication split the header on every space and unpacked two parts, so
-  ``Bearer two words`` (a bearer that failed token authentication, then
-  fell to basic), a header with no credentials, credentials that were not
-  base64 or not UTF-8, or a decoded value without a colon raised instead of
-  refusing. They now answer 403. **Behavior change:** a passphrase that
-  contains ``:`` authenticates (RFC 7617: the user id ends at the first
-  colon; it raised before), and credentials must be strict base64.
-- **An MCP authorization code issued just before a disconnect could still
-  be exchanged afterwards, also after the user reconnected the client.**
-  Deleting a user's connection to an MCP client revoked that user's tokens
-  for it but left its unexchanged authorization codes (they live ten
-  minutes), and the exchange checks no trust: a client holding such a code
-  got working tokens. A disconnect now removes the client's codes for that
-  user with its tokens, each removal confirmed (a store fault fails the
-  disconnect and keeps the trust row for the retry, as for a token), and an
-  exchange in progress during the disconnect revokes what it minted and
-  answers ``invalid_grant``. A reconnect always needs the user on an
-  ActingWeb page (the sign-in form, or the confirmation page when the client
-  posted the form itself), and starts from a fresh grant: the level chosen
-  then, no permission override from before.
-- **Every permission change logged one WARNING per OAuth2/MCP client.**
-  ``Cannot notify peer oauth2_client:… no baseuri in trust`` (or, on the
-  sync path, ``Failed to notify peer … status=0``) was logged for each MCP
-  client connection whose permissions changed: a permission change notifies
-  the peer at its base URI, and an OAuth2 row has none by construction. A
-  peer whose id has an OAuth2 prefix (``oauth2:``, ``oauth2_client:``,
-  ``oauth2_interactive:``) is now not notified, and the skip logs at DEBUG.
-  **Behavior change:** no permission-change notification is attempted for
-  such a peer, on either path. **Check:** an alert on that WARNING now fires only for a peer that should
-  have a base URI.
-- **``actingweb-unique-creators`` tried to record a reserved creator.** An
-  actor row holding a reserved ``#…`` value (a legacy or restored row; the
-  library refuses them since 4.0) was counted as unrecorded by ``report``
-  and given a record by ``enable``, a first start and ``resolve`` (two
-  actors sharing one formed a duplicate group); on DynamoDB the value
-  ``#meta#backfill`` is the key of the backfill-complete item itself. Such
-  a creator is now never recorded nor grouped, and ``report`` lists it as
-  ``reserved creator`` (informational: nothing can sign in with it; rename
-  or delete the actor).
-- **The Agent Skill told an agent that a fresh database's first start
-  stops, and an agent opted out of creator uniqueness to avoid the step.**
-  ``skills/actingweb-app/SKILL.md`` still described the rc1-era sequence
-  (start, ``UniqueCreatorNotReady``, ``actingweb-unique-creators enable
-  --apply``, start again); since 4.0.0rc1 an empty store enables creator
-  uniqueness at its first start. Given that text, an agent building a small
-  application chose ``with_unique_creator(False)`` instead. The skill now
-  says a fresh store needs no setup step (with ``AWS_DB_PREFIX`` set
-  explicitly on DynamoDB, after ``alembic upgrade head`` on PostgreSQL),
-  that opting out is a product decision and never a way past the first
-  start, and its environment block sets the prefix. **Check:** a project
-  that copied the skill copies it again.
-
-v4.0.0rc1: November 20, 2026
-----------------------------
-
-.. note::
-
-   **4.0.0 is a major release; read** ``docs/migration/v4.0.rst`` **("Start
-   here") before upgrading.** The first steps: ``alembic upgrade head`` on
-   PostgreSQL; ``actingweb-mark-actors-vouched --apply`` where actors created
-   before 4.0 are to be kept (no start checks it: an unmarked actor is
-   cleaned at its next sign-in); ``actingweb-property-lookup backfill
+   **From 3.15.1**, the first steps: ``alembic upgrade head`` on
+   PostgreSQL; ``actingweb-mark-actors-vouched --apply`` where actors
+   created before 4.0 are to be kept (no start checks it: an unmarked actor
+   is cleaned at its next sign-in); ``actingweb-property-lookup backfill
    --apply`` where indexed properties hold data;
    ``actingweb-unique-creators`` ``report``, ``resolve --apply`` and
    ``enable --apply`` only for a store that already holds actors (creator
@@ -752,7 +33,18 @@ v4.0.0rc1: November 20, 2026
    ones it needs have run, and names them; ``actingweb-check-ready`` shows
    what the start will say. Run them from an installation of 4.0 against
    the production database before the deploy; the guide's "The operator
-   commands" says when each is safe.
+   commands" says when each is safe. Then read the **Breaking** and
+   **Behavior change** points below; among them, every list route asks the
+   application's property hook (a hook that treats every value as the whole
+   list dispatches on ``path``), a failing MCP tool answers the model with
+   an ``isError`` result, client registration refuses more shapes of
+   ``redirect_uris``, and a custom attribute backend implements the methods
+   the guide's "Custom database backends" lists.
+
+   **From a release candidate** there is no new upgrade step: no
+   migration, no new operator command to run. The **Breaking** and
+   **Behavior change** points each candidate added are in its own section
+   of ``CHANGELOG.rst`` at that candidate's tag.
 
 SECURITY
 ~~~~~~~~
@@ -1675,6 +967,111 @@ SECURITY
   peer per 300 seconds; a storage fault on that read answers 503 where the
   cached entry answered before.
 
+- **A peer with a write grant on a list could store, change or delete items
+  the application's property hook refuses.** ``POST
+  /properties/<list>/items`` (``add``, ``update``, ``delete``), ``PUT
+  /properties/<list>/metadata``, a ``_type: list`` ``POST`` carrying a
+  description or explanation (for a new list or one that exists) and the
+  item entries of a bulk ``POST /properties`` wrote without
+  asking the hook, the web UI's list forms asked it only with the read-only
+  probe (``{}``), never with the item, and ``GET
+  /properties/<list>/items`` served every item without the ``get`` hook,
+  while the path forms (``PUT`` and ``DELETE /properties/<list>/<n>``,
+  ``POST`` and ``GET /properties/<list>``) asked it. A peer granted
+  ``write`` on the list, and the owner's own clients, could therefore pass a
+  hook that validates, transforms or refuses items, and delete items with
+  ``write`` alone. 3.15.x and earlier, and 4.0.0rc1 to rc4, are affected;
+  on those, grant no peer ``write`` on a list whose hook must hold, or put
+  the check in the storage layer, and upgrade. Every item and metadata
+  write, ``GET /items`` and the path-form reads now ask the hook (the web
+  UI's list and item pages still read without the ``get`` hook, and ``GET
+  .../metadata`` and the metadata in property listings without any hook):
+  an item write asks ``put`` with the item and ``[name, "<n>"]``
+  (on an append the index it will most likely land at, advisory), an item
+  delete asks ``delete`` with the stored item and ``[name, "<n>"]``, a
+  metadata change asks ``put`` with a dict of the fields sent and ``[name,
+  "metadata"]`` (the ``description`` and ``explanation`` of the dict it
+  returns are stored as text; a field it leaves out is unchanged, so a
+  hook that returns ``{}`` changes nothing), ``GET
+  /items`` asks the whole-list ``get`` with all items and ``[]``, and each
+  bulk entry asks its hook in the validation pass, before anything is
+  written. The bulk update's whole-list ``post`` hook is asked with the
+  list as the batch will leave it and ``[name]``, also before anything is
+  written; it ran after the writes, so a refusal answered 403 with the
+  batch stored. The hook's return value is what is stored, announced to
+  subscribers and checked against the item-size ceiling (413). A refused
+  ``add`` or ``update`` answers 400 ``Item rejected by hooks``, a refused
+  delete 403 (the item stays), a refused bulk entry or bulk ``post`` 403
+  with nothing of that list's batch applied, a refused metadata change 400 ``Metadata rejected
+  by hooks``, and a hook's own permission check that denies answers 403.
+  An application that
+  registers no property hook sees no change. **Behavior change:** a hook
+  registered for a list (or ``"*"``) is now also given list items (``path
+  == [name, "<n>"]``) and metadata dicts (``path == [name, "metadata"]``);
+  a hook that treats every ``put`` value as the whole list, or as an item,
+  dispatches on ``path``. **Behavior change:** a ``delete`` through
+  ``/items``, and an index-only entry of a bulk update from a peer, need
+  the ``delete`` grant, as ``DELETE /properties/<list>/<n>`` does; a peer
+  whose grant allows ``write`` but not ``delete`` gets 403. **Behavior
+  change:** clients of ``/items``, of the metadata ``PUT`` and of the bulk
+  update can get 400 or 403 where they got 201 or 204; a client that needs
+  to know what the hook stored reads it back. **Behavior change:** ``GET
+  /properties/<list>/items`` serves the whole-list ``get`` hook's answer
+  (an index a client sends back names the item it was shown when the hook
+  keeps the items' order and either only drops items or only changes them
+  in place: the same number of items keeps their storage indices; a
+  different number keeps the storage index of each item equal to one it was
+  given, matched in order, and lists an item the hook made up, or one equal
+  to more than one stored item, with ``"index": null``. Indices are matched
+  by value, not by where an item came from, so a hook that both drops and
+  changes items, reorders them, or hides one and adds another can be given
+  another item's index: give such items an id field and act on that) and answers 404 for ``None`` or anything but a list.
+  **Behavior change:** a bulk ``POST /properties`` whose ``items`` delete
+  one index twice answers 400 with nothing written (on a v2 list it
+  removed one row; on a v1 list it also removed the next item, which the
+  ``delete`` hook was never asked about). **Behavior change:** a ``_type: list`` ``POST`` (JSON or form) on a list
+  that already exists writes only the metadata the hook returned; a bare
+  ``{"<list>": {"_type": "list"}}`` blanked the description and now leaves
+  the metadata as it is. **Behavior change:** on
+  ``/items`` an ``item_index`` that is out of range, negative or not a
+  canonical non-negative integer answers 400 and calls no hook (a JSON
+  ``1.9`` or ``true`` was truncated to ``1``), and a body that is not a JSON
+  object answers 400 there and on the metadata ``PUT``. **Behavior
+  change:** in the web UI, adding, updating (by index or by rank) and
+  deleting an item, and the metadata form, ask the hook with the real item
+  or metadata after the read-only probe (``put`` with ``{}`` and
+  ``[name]``, unchanged, which still alone decides "read-only"); a refusal
+  shows "The item was refused by the application; nothing was saved"
+  (400), "The application refused the change; nothing was saved" (400) or
+  "The application refused the delete; nothing was deleted" (403) with a
+  link back. **Behavior change:** deleting the whole list from the web UI
+  gives the ``delete`` hook the list's items, where it gave ``{}``, as
+  ``DELETE /properties/<list>`` does; a list it cannot read (a newer
+  storage format, or corrupted) answers 409 and the hook is not asked. A hooked delete of one
+  spanned item reads only that item's body. An exception in a ``put`` hook
+  refuses, as before; one in a ``delete`` hook does not. See
+  ``docs/reference/hooks-reference.rst`` ("List properties: the shapes of
+  ``path`` and ``value``"), ``docs/guides/property-lists.rst`` ("What a
+  refusal answers") and ``docs/migration/v4.0.rst`` ("Hooks").
+
+- **A store fault's log line could carry a token or a code in full.** The
+  attribute backends named the row in their fault lines (a conditional
+  update or delete, and a read with ``strict=False``, on DynamoDB and
+  PostgreSQL), and so did the PostgreSQL delete diagnostics, the
+  attribute wrapper's "could not be read" and "could not confirm the
+  write" lines, and the email sign-in code's fault (whose text the Flask
+  and FastAPI integrations log). Tokens, authorization codes and sign-in
+  challenges are stored as rows named by the credential, so anyone who
+  could read the application's logs during a store fault could read them
+  there. These lines now show the first eight characters of a row name of
+  24 characters or more and ``***`` for a shorter name or one containing
+  ``@``. **Behavior change:** the texts of these lines change; the
+  DynamoDB conditional-operation line now names the actor (``<op> on
+  <bucket>:<masked name> of <actor_id> failed: ...``). A list item's row
+  is no longer identified by the line alone: find it by the actor, the
+  bucket and the request id. The text of an exception raised by the
+  database driver is still logged as the driver wrote it.
+
 REMOVED
 ~~~~~~~
 
@@ -1873,8 +1270,10 @@ CHANGED
   ``set_attr_if_data_equals``, ``delete_attr_if_data_equals``,
   ``delete_attrs`` and ``put_attr`` (``ATTRIBUTE_LIST_PRIMITIVES`` in
   ``actingweb.db.protocols``) carry attribute lists, and every attribute
-  write is conditioned on its bucket (``AttributeKeyCollision``). **Check:**
-  a backend of your own; ``docs/migration/v4.0.rst``, "Custom database
+  write is conditioned on its bucket (``AttributeKeyCollision``).
+  ``set_attr_if_data_equals`` and ``delete_attr_if_data_equals`` compare by
+  JSON value (key order and number spelling do not matter, ``true`` is not
+  ``1``). **Check:** a backend of your own; ``docs/migration/v4.0.rst``, "Custom database
   backends".
 
 - **Breaking: attribute lists use the property list format.** Rows are
@@ -3309,6 +2708,102 @@ CHANGED
   deleted subscription too (it answered ``True``). The library ignores the
   answer in its sequence updates.
 
+- **Breaking: a failing MCP tool answers the model, not a protocol error.**
+  A ``tools/call`` whose hook raised answered the JSON-RPC error ``-32603``
+  with ``Tool execution failed: <the exception's text>`` (in 4.0.0rc1 and
+  rc2, HTTP 503 or 500 with a fixed message for a store fault). MCP keeps protocol errors for a request that could not be
+  dispatched; a failure while the tool runs belongs in a result the model
+  reads, and the exception's text can name an actor. Whatever a tool hook
+  raises now answers HTTP 200 with a result whose ``isError`` is true and
+  one fixed text: ``The service is temporarily unavailable. Try again
+  shortly.`` (a transient ``DbError``, ``DeletionInProgress``, a token-store
+  fault); ``A change was saved, but the tool did not finish. Check the
+  current state before calling it again.`` (``DbErrorAfterWrite``); ``The
+  request could not be stored. Trying again will not help.`` (a permanent
+  backend error, ``AttributeKeyCollision``); ``That address already belongs
+  to another account. Use a different one.`` (``CreatorTaken``); ``The tool
+  failed. The error was logged.`` (any other exception). The exception's own
+  text goes to the log only, in one line that names the tool. A fault
+  outside the hook call (authentication, the permission check,
+  ``initialize``, ``tools/list`` and every other method) answers as before.
+  **Behavior change:** a client or test that matched ``-32603``, ``Tool
+  execution failed`` or HTTP 503 on ``tools/call`` should read
+  ``result.isError`` and the text; a tool that raised an exception to tell
+  the model what was wrong should raise ``ToolError`` (below); a 5xx alarm
+  on ``/mcp`` no longer sees a fault inside a tool, so alert on the ERROR
+  line ``Tool '<name>' failed ...``; and because a model that reads "try
+  again" calls the tool again, a tool that writes more than once must be
+  safe to repeat. See ``docs/guides/mcp-applications.rst`` ("When a Tool
+  Fails").
+- **Breaking: the other MCP error answers no longer carry exception text.**
+  A ``prompts/get`` or ``resources/read`` hook that raised, and an
+  unexpected error in the MCP handler, answered ``-32603`` with the
+  exception's own text (``Prompt generation failed: ...``, ``Resource read
+  failed: ...``, ``Internal error: ...``). The code is unchanged; the
+  message is now the fixed part alone (``Prompt generation failed`` on both
+  integrations, where FastAPI said ``Prompt execution failed``; ``Resource
+  read failed`` where a failing resource hook said ``Resource execution
+  failed``), and the exception is logged with a traceback. A hook that
+  wraps a store fault in its own exception (``raise ... from e``) gets the
+  fault's 503 or 500 where it got the wrapper's text. **Behavior change:**
+  code that read the exception text from these errors finds it in the log.
+
+- **Client registration refuses more shapes of ``redirect_uris``.** A
+  value that is not a list of strings (a string, an object, a number, a
+  list holding a non-string) was stored as sent, and a URI with a
+  fragment was accepted; a stored string was then matched as a substring
+  of itself, and a stored ``null`` raised at authorization. The refusal
+  of a URI with a user name or password asked Python's ``urlparse``, which
+  sees no user name in shapes a browser repairs (``https:\\a@b/cb``,
+  ``http:/a@b/cb``, ``https:///a@b/cb``): a browser sends the code to
+  ``b`` while the confirmation page named no host. A URI ``urlparse``
+  could not read was answered with its error, which quoted the URI.
+  ``POST /oauth/register`` now answers 400 ``invalid_client_metadata``
+  with a fixed text: ``redirect_uris must be a list of strings``,
+  ``redirect_uris must not carry a fragment`` (any ``#``, a bare trailing
+  one included), or ``redirect_uris must be well-formed URIs``: a URI
+  without a scheme (``///b/cb`` reaches ``b``, resolved against the
+  server's own URL), whitespace or a control character, a backslash, a
+  URI with a scheme a browser gives an authority (``http``, ``https``,
+  ``ws``, ``wss``, ``ftp``, ``file``) without ``://`` after the scheme or
+  without a host, a host a browser rewrites before it connects (anything
+  but ASCII letters, digits, ``-``, ``_`` and dots, a dotted-quad IPv4
+  address or a bracketed IPv6 address without a zone: a homograph such as
+  a Cyrillic ``а``, a percent-encoded or Unicode dot, ``2130706433``), a
+  port that is not a number up to 65535, or one ``urlparse`` cannot read.
+  A host in Unicode registers in its punycode form (``xn--...``). A
+  well-formed ``ws``, ``wss``, ``ftp`` or ``file`` URI is refused with
+  ``redirect_uris must not use the ws, wss, ftp or file scheme``: no
+  browser takes a code there. Nothing is stored. Absent or ``null`` still registers no
+  URI. A stored string matches only the same URI, and a stored value that
+  is neither a list nor a string matches nothing. A redirect URI that
+  registration refuses (other than for a fragment) authorises nothing,
+  whatever an earlier release stored. **Breaking:** ``POST
+  /oauth/register`` and ``OAuth2ClientManager.create_client(redirect_uris=...)``
+  (which raises ``ValueError``) refuse these values where they stored
+  them before; a tuple is accepted and stored as a list. **Behavior
+  change:** a client registered earlier with a fragment in a listed URI
+  keeps it and still matches it exactly; one registered with a single
+  string matches only that exact URI from now on; one registered with a
+  URI that carries a user name or password, or with one of the shapes
+  above, can no longer authorise with it (a WARNING names the client and
+  the reason) and has to register again. For a URI with an application's
+  own scheme (``claude://claude.ai/cb``, ``com.example.app:/cb``) the
+  confirmation page no longer names the host written after the scheme,
+  which is not where the code goes: it reads "the application that opens
+  claude: links".
+
+- **A custom attribute backend's ``conditional_update_attr`` must take
+  ``strict``.** The subscriber's callback pending queue passes
+  ``strict=True`` (see FIXED), so a store fault there is not counted as a
+  lost compare-and-swap, and an application can ask for it too (see
+  ADDED). **Breaking:** a custom ``DbAttribute`` backend's
+  ``conditional_update_attr`` must take the keyword-only ``strict`` and,
+  when it is ``True``, raise ``DbError`` for a fault (``False`` stays the
+  answer for a condition that did not hold); one without it raises
+  ``TypeError`` when a callback is queued behind a gap. The built-in
+  DynamoDB and PostgreSQL backends take it already.
+
 ADDED
 ~~~~~
 
@@ -3463,7 +2958,11 @@ ADDED
   spanned items, ``verify``, ``compact``. ``actingweb.list_core`` holds the
   format (``ListCore`` over a ``ListStorage``).
 - **``ListRankExhaustedError``, ``ListLayoutConflictError``,
-  ``AttributeKeyCollision`` and ``AttributeSchemaNotReady``.**
+  ``AttributeKeyCollision`` and ``AttributeSchemaNotReady``.** An
+  ``AttributeKeyCollision`` (bucket ``a`` name ``b:c`` and bucket ``a:b``
+  name ``c`` share a key) answers 500 with ``{"error": "internal_error"}``
+  and no ``Retry-After``: a retry meets the same row, and the application's
+  bucket and attribute names are what to fix.
 - **``actingweb-verify-property-lists --attributes``** (with ``--bucket``,
   ``--delete-damaged-replicas`` for replica buckets, and a checkpoint mode)
   verifies, converts and repairs attribute lists.
@@ -3879,6 +3378,171 @@ ADDED
 - **``DeletionInProgress``** (``actingweb.db.exceptions``, a ``DbError``):
   another request is finishing the actor's deletion; answered 503 with
   ``Retry-After`` from its ``retry_after``.
+
+- **An application can announce its own MCP server version.**
+  ``with_mcp(server_version="2.3.1")`` sets ``serverInfo.version`` in the
+  MCP ``initialize`` answer, which was always the ActingWeb library's
+  version. Unset, it still is, and ``with_app_version()`` does not change
+  it. A value that is not a non-empty string raises ``ValueError``.
+  ``initialize`` is answered without authentication by default, so the
+  version is public.
+
+- **One actor's creator record can be written without a scan.**
+  ``actingweb-unique-creators record --actor ID [--previous ADDR]
+  [--apply]`` and ``actingweb.maintenance.unique_creators.record_creator()``
+  record one actor's current creator: for an actor restored from a backup
+  or renamed back, whose creator has no ``creators`` record on DynamoDB
+  while a record of its earlier address still names it. Before, ``enable``
+  refused ``--creator``, and settling one actor took ``resolve --apply``
+  and ``enable --apply``, two full scans. ``record`` writes the record
+  conditioned on the actor row as read, releases ``--previous`` only after
+  that succeeded, refuses capitals, reserved values and system creators,
+  and only checks on PostgreSQL. Run it with sign-ins for that address
+  quiet; see the deployment guide ("Restoring one actor").
+
+- **An MCP tool can tell the model what went wrong.** ``raise
+  ToolError("A note needs a title.")`` (``from actingweb.mcp import
+  ToolError``) answers ``tools/call`` with an ``isError`` result whose text
+  is the message, exactly as written. It is the one exception whose text is
+  sent, so the author vouches for it: no identifier or stored value the
+  caller may not read. A ``ToolError`` raised for a store fault (``raise
+  ToolError(...) from e``, or inside the ``except`` block) still logs the
+  fault, at ERROR for an outage, in a line that starts ``Tool '<name>'
+  failed with a store fault``. The same hook serves
+  ``/<actor_id>/actions/<name>``: there a ``ToolError`` answers 400 with
+  ``{"error": "<message>"}`` on ``GET``, ``POST``, ``PUT`` and ``DELETE``,
+  no other hook runs for the call, and a store fault behind it is logged as
+  ``Action '<name>' failed with a store fault``. Before, any exception from
+  an action hook other than a store fault was logged and the wildcard hook
+  was tried; when no hook answered, the answer had no body: 400 for
+  ``POST`` and ``PUT``, 404 for ``GET``, 403 for ``DELETE`` (still so for
+  every other exception). **Behavior change:**
+  ``HookRegistry.execute_action_hooks()`` and
+  ``execute_action_hooks_async()`` raise a hook's ``ToolError`` where they
+  returned ``None`` (or the wildcard hook's result), so a test or route
+  that calls them directly for a hook that raises it should expect the
+  exception.
+- **A conditional attribute update can raise on a fault.**
+  ``Attributes.conditional_update_attr(..., strict=True)`` raises
+  ``DbError`` when the store faulted, so ``False`` is left to mean that the
+  condition lost. The default is unchanged (``False`` for both, where a
+  caller makes its own ``get_attr_strict`` read to tell them apart). The
+  ``DbError`` is chained to the backend's exception, so a fault a retry
+  cannot fix classifies as permanent; a value JSON cannot order or encode
+  (``old_data`` with mixed key types, say) raises ``TypeError`` or
+  ``ValueError`` before the store is touched, as the caller's error. The default is ``False``, unlike the
+  reads' ``strict``. A ``False`` is still not proof that the write did not
+  land (a write whose answer was lost and whose retry met its own value); a
+  caller that must know puts a value unique to the call in ``new_data``. A
+  custom attribute backend must take the keyword (see CHANGED).
+- **Code in front of** ``/mcp`` **can ask whether a token is cached.**
+  ``actingweb.mcp.is_token_cached(token, config)`` answers whether this
+  process holds a fresh MCP token-cache entry for the token, by the
+  handler's own rule, without reading a store or changing an entry.
+  Middleware that had to know read the private
+  ``handlers.mcp._token_cache``. It is advisory: true does not authorize
+  (the handler still loads the actor and its trust), and false means "not
+  cached in this process", which is every token on a cold instance, never
+  "invalid". ``actingweb.mcp.cached_token_actor_id(token, config)`` answers
+  by the same rule which actor the entry belongs to, or ``None``: for a
+  guard that must check the account (a suspension, say) when the token
+  store says "invalid" or cannot be read and the handler would still serve
+  the token from its cache. It exposes nothing else of the entry.
+- **An application can classify a store fault.**
+  ``actingweb.faults.classify_fault(exc)`` returns the fault's class
+  (``FaultClass.RETRYABLE``, ``STORED``, ``PERMANENT`` or ``CONFLICT``) and
+  the seconds to wait before a retry, or ``None`` when the exception is not
+  a store fault; it follows ``raise ... from`` as the integrations do. The
+  integrations' HTTP answers are derived from it. Before, a webhook, a
+  WebSocket handler or a background job that built its own answer had to
+  import the private ``interface/integrations/_errors`` to tell a
+  retryable fault from a permanent one.
+
+- **An application can delete an attribute only while it still holds the
+  value it read.** A sweep that read a record and then called
+  ``delete_attr`` deleted a value another request wrote in between, and the
+  backends' compare-and-delete was not public.
+  ``Attributes.delete_attr_if_data_equals(name, expected)`` answers
+  ``True`` when this call deleted the row and ``False`` when the row holds
+  something else, there is no row, or another bucket owns the key; a store
+  fault raises ``DbError``, never ``False``. The compare is by JSON value on
+  both backends (key order and number spelling do not matter, a stored
+  ``true`` is not ``1``, a null row matches ``None``). A missing name raises
+  ``ValueError``, and an ``expected`` JSON cannot encode raises
+  ``UnserialisableValue`` before the store is touched. On DynamoDB an
+  ``expected`` that is not a string costs one consistent read before the
+  conditional delete. See
+  ``docs/sdk/attributes-buckets.rst`` ("Deleting only what you read").
+
+- **A ``"*"`` property hook could not tell which property it was guarding
+  on some routes.** A bulk ``POST /properties`` of plain values, ``GET
+  /properties/<name>`` and a read of a list's items call the hook with
+  ``path=[]`` (as before 4.0), and the four-argument signature
+  carries no name. A property hook that declares a keyword-only
+  ``property_name`` parameter (``func(actor, operation, value, path, *,
+  property_name)``) is now given the name the request addresses on every
+  route, sync or async, and ``"*"`` for the whole collection. Opt-in: a hook
+  without the parameter, or with only ``**kwargs``, is called exactly as
+  before, so ``path`` keeps its shape on every route.
+- **A start of this release refuses a store a later release has re-laid,
+  instead of misreading it.** Nothing told a 4.0 process that a later
+  release's operator step had moved stored rows (re-keyed attributes, a
+  list format 4.0 cannot read), so a rollback or a late-starting instance
+  would read moved data as absent. ``check_ready()`` (and so
+  ``integrate_flask`` and ``integrate_fastapi``) now reads one store-layout
+  marker and raises ``StoreLayoutNewer``, a ``StoreNotReady``, when it
+  names a layout above this release's, with the release that set it and
+  why. 4.0 writes no marker, so nothing refuses today; the cost is one point
+  read per start. ``actingweb-check-ready`` reports it as the "store layout"
+  gate. An instance already running when a later release writes the marker
+  is not reached: deploy such a release everywhere before running its
+  re-layout step. See ``docs/quickstart/deployment.rst``.
+
+- **An MCP tool can carry client-specific metadata in** ``tools/list``.
+  There was no way to attach the ``_meta`` field the MCP specification
+  allows on a tool definition. ``@mcp_tool(meta={...})`` lists a copy of
+  the dict as the tool's ``_meta`` in the MCP ``tools/list`` response, and
+  nowhere else (the ``/actions`` listing does not show it). The dict is
+  copied through a JSON round trip when the tool is declared (an ``int``
+  key is listed as a string, a tuple as a list), so a later change to it,
+  or to a listing a caller received, does not reach the declared metadata.
+  ``None`` or ``{}`` lists no ``_meta``; a value that is not a dict, or a
+  dict that does not serialise to JSON (``NaN`` and ``Infinity``
+  included), raises ``TypeError`` at the decorator. See
+  ``docs/guides/mcp-applications.rst``.
+
+- **A listing of large list items can show their small fields without
+  reading their bodies.** ``items_with_handles(resolve=False)`` skipped a
+  spanned item's bodies, but the item's slot held only ``UNRESOLVED``, so a
+  listing that showed a title or an id still read every body (about 288
+  strongly consistent read units per 1 MiB item on DynamoDB).
+  ``ActingWebApp.with_list_head_fields(property_lists={...},
+  attribute_lists={...}, max_bytes=1024)`` now declares, per list (an exact
+  name, or a prefix ending in ``*``), top-level scalar fields of a dict
+  item; when the item spans, the fields it has are stored in its head row
+  and the handle returns them as ``head_fields``, a read-only mapping, with
+  no body read. ``head_fields_cut`` names the declared fields left out for
+  the head's bound (1,024 bytes by default, at most 4,096, counted as UTF-8,
+  and never past the span threshold); a write that cuts, or that leaves an
+  item no head, logs one WARNING naming the list, the fields, the size and
+  the bound. The head is stored as UTF-8 in property lists and in attribute
+  lists on PostgreSQL; the DynamoDB attribute backend stores it escaped. ``head_fields`` is ``None`` for
+  an item that does not span, has no head, or whose head does not cover a
+  field the list declares now: read the body then. Head fields are hints,
+  not covered by the body's digest; they never appear on the wire, in a
+  diff or in the web UI. ``items_with_handles_from_rows()`` returns the
+  same handles from a ``list_all_with_rows()`` dump with no read,
+  ``refresh_head_fields(handle)`` gives an existing item its fields without
+  writing a body, ``verify()`` counts spanned items with and without head
+  fields under the application's declaration, and
+  ``actingweb-verify-property-lists`` (which has none) counts those with
+  and without any stored head. A list without a declaration stores the
+  same head rows as before. Every process that
+  writes a declared list carries the same declaration: a writer without it
+  stores heads without fields, which read as ``None``. Items under the span
+  threshold are read whole, as before, and PostgreSQL spans only with a
+  configured threshold. See ``docs/guides/property-lists.rst`` ("Fields of
+  a large item without its body").
 
 FIXED
 ~~~~~
@@ -4564,6 +4228,201 @@ FIXED
   is still 403, now with a plain-text body saying to close the browser (or
   open a private window) to try again, on both integrations: a browser keeps
   the refused credentials and showed its bare error page on every reload.
+
+- **The answer to a trust request could reflect what the**
+  ``trust_request_received`` **hook or a concurrent request did to the
+  row.** The answer was built after the hook ran, from the dict the hook
+  received. The answer
+  and its status (201 or 202) are now fixed from the row as written, before
+  the hook runs; the hook gets a copy. A re-pair whose read-back row holds
+  a secret other than the one it sent (the row was deleted and another
+  request filed meanwhile) answers 403 and no secret. **Behavior change:**
+  a hook that changes ``trust_data`` no longer changes the answer or its
+  status; a hook that approves the row does so through the trust API, and
+  the requester learns it from the approval notification.
+- **A refused trust request gave the peer no readable reason.** The
+  refusals of ``POST /<id>/trust/<rel>`` (a body that is not JSON, missing
+  ``baseuri`` or ``id``, a reserved relationship name, an id or base URI
+  that is not plain, a bearer for a peer with no trust, a re-pair not
+  proven, a creation that a pending or existing row blocks) answered with an
+  empty body. They now carry ``{"error": "<reason>"}`` as
+  ``application/json``, with the same status as before. A re-pair whose
+  sender proved the trust's secret is told why it was refused (another
+  relationship, a new secret already in use, a row that changed or was
+  deleted meanwhile); any other sender is told only that it did not prove
+  it. **Behavior change:** these refusals have a JSON body and a
+  ``Content-Type`` of ``application/json`` where they had none; a peer that
+  parsed the body or matched on an empty one should read ``error``
+  instead. The status codes are unchanged.
+- **A trust request whose body was not a JSON object, or whose fields were
+  not text, could answer 500.** A number as ``secret`` reached the store.
+  The body
+  must be a JSON object and ``baseuri``, ``id``, ``secret``, ``desc``,
+  ``verify`` and ``type`` text (``null`` counts as absent); anything else
+  answers 400 with the field named, and nothing is stored.
+- **A malformed ``Authorization`` header answered 500.** Basic
+  authentication split the header on every space and unpacked two parts, so
+  ``Bearer two words`` (a bearer that failed token authentication, then
+  fell to basic), a header with no credentials, credentials that were not
+  base64 or not UTF-8, or a decoded value without a colon raised instead of
+  refusing. They now answer 403. **Behavior change:** a passphrase that
+  contains ``:`` authenticates (RFC 7617: the user id ends at the first
+  colon; it raised before), and credentials must be strict base64.
+- **An MCP authorization code issued just before a disconnect could still
+  be exchanged afterwards, also after the user reconnected the client.**
+  Deleting a user's connection to an MCP client revoked that user's tokens
+  for it but left its unexchanged authorization codes (they live ten
+  minutes), and the exchange checks no trust: a client holding such a code
+  got working tokens. A disconnect now removes the client's codes for that
+  user with its tokens, each removal confirmed (a store fault fails the
+  disconnect and keeps the trust row for the retry, as for a token), and an
+  exchange in progress during the disconnect revokes what it minted and
+  answers ``invalid_grant``. A reconnect always needs the user on an
+  ActingWeb page (the sign-in form, or the confirmation page when the client
+  posted the form itself), and starts from a fresh grant: the level chosen
+  then, no permission override from before.
+- **Every permission change logged one WARNING per OAuth2/MCP client.**
+  ``Cannot notify peer oauth2_client:… no baseuri in trust`` (or, on the
+  sync path, ``Failed to notify peer … status=0``) was logged for each MCP
+  client connection whose permissions changed: a permission change notifies
+  the peer at its base URI, and an OAuth2 row has none by construction. A
+  peer whose id has an OAuth2 prefix (``oauth2:``, ``oauth2_client:``,
+  ``oauth2_interactive:``) is now not notified, and the skip logs at DEBUG.
+  **Behavior change:** no permission-change notification is attempted for
+  such a peer, on either path. **Check:** an alert on that WARNING now fires only for a peer that should
+  have a base URI.
+
+- **The authorization redirect broke a redirect URI that has a query.** The
+  code was joined with a bare ``?``, so a client registered with
+  ``https://client.example/cb?tenant=a`` was sent to
+  ``...cb?tenant=a?code=...``: its ``code`` and ``state`` landed inside the
+  value of its last parameter, and the sign-in failed at the client. The
+  denial redirect picked ``&`` by looking for ``?`` anywhere in the URI,
+  which a fragment defeats. Both now append to the URI's query and leave
+  the rest of it byte for byte as registered, a fragment after the query.
+  A redirect URI without a query gets the same URL as before. **Behavior
+  change:** a client whose registered redirect URI has a query or a
+  fragment receives ``code`` and ``state`` as query parameters of their
+  own; one that worked around the old URL by parsing them out of its last
+  parameter's value should read them directly.
+- **A list lookup could hide a programming error behind "no such list".**
+  ``PropertyListStore.exists()`` answered ``False`` and ``list_all()``
+  logged and returned what it had for any exception that was not a store
+  fault (a ``DbError`` already propagated). They now let it through.
+  **Behavior change:** an unexpected exception under either call reaches
+  the caller, and over HTTP answers 500, where the list read as absent.
+
+- **On DynamoDB, ``conditional_update_attr`` and ``create_attr_if_absent``'s
+  read-back matched a stored ``true`` against ``1``.** They compared with
+  Python's ``==``, which folds booleans into numbers; PostgreSQL's ``jsonb``
+  does not. Both backends now apply the same JSON value equality.
+  **Behavior change:** on DynamoDB, a ``conditional_update_attr`` whose
+  ``old_data`` differs from the stored value only by ``true`` against ``1``
+  (or ``false`` against ``0``) answers ``False``; 3.15.1 matched them too.
+  Check any caller that builds ``old_data`` by hand rather than from a read.
+  **Behavior change:** on DynamoDB, ``conditional_update_attr`` without
+  ``strict`` compares an ``old_data`` whose keys mix types (``{1: "a", "b":
+  2}``) as its JSON encoding (``{"1": "a", "b": 2}``), as PostgreSQL did,
+  where it answered ``False``; with ``strict=True`` it still raises.
+- **On DynamoDB, ``conditional_update_attr`` with ``old_data=None`` never
+  matched a row that stores null.** A row created with null data has no
+  ``data`` attribute, which the write's condition did not accept;
+  PostgreSQL matched it. **Behavior change:** on DynamoDB that call now
+  replaces the row's data, as on PostgreSQL. The write is also conditioned
+  on the row and its bucket, so a row deleted between the read and the
+  write answers ``False`` and is not recreated.
+- **On DynamoDB, an attribute update with a dict whose one key is a
+  DynamoDB type name (such as ``{"S": "x"}``) stored the wrong row.**
+  PynamoDB took such a dict as an already-serialised value in an update or
+  a condition, so ``conditional_update_attr`` (since 3.x) and
+  ``set_attr_if_data_equals`` stored its bare inner value, and a compare on
+  such a value never matched or raised ``DbError``. ``{"S": "x"}`` stored
+  the text ``x``, which no read can decode: every read of the row,
+  ``get_bucket`` included, raised ``DbError``, and so did ``delete_bucket``
+  and deleting the actor. An inner value that is itself JSON text
+  (``{"S": "5"}``) was read back silently as that value (``5``). Other type
+  names were rejected by DynamoDB and stored nothing. Values are now passed
+  as JSON text, so such a dict is stored and compared like any other.
+  Deletes (``delete_attr``, ``delete_attr_conditional``, ``delete_bucket``
+  and deleting all of an actor's attributes) read only a row's keys, so a
+  row an earlier release corrupted this way can be removed. An application
+  that wrote type-named dicts through ``conditional_update_attr`` checks
+  those rows; ``get_bucket`` raising ``DbError`` while the store is up is
+  one symptom.
+- **A non-finite number in an attribute write was stored on DynamoDB and
+  raised** ``DbError`` **on PostgreSQL.** ``NaN`` and ``Infinity`` are not
+  JSON, and ``jsonb`` rejects them, so the same write was an outage on one
+  backend and a success on the other. **Behavior change:** every attribute
+  write whose data holds one raises ``UnserialisableValue`` (a
+  ``ValueError``) on both backends before the store is touched, and
+  ``conditional_update_attr(strict=True)`` raises ``ValueError`` for a
+  non-finite ``old_data`` where PostgreSQL raised ``DbError``. A DynamoDB
+  row that already holds one stays readable and can be overwritten or
+  deleted, but no compare matches it. List items are not covered: a list
+  stores each item as a string. **Behavior change:** a subscription
+  replica deletes a key whose new value it cannot store (a peer's
+  non-finite value, or a resource write into a property stored before
+  this release that holds one), logs it at ERROR and applies the rest of
+  the callback or baseline. On DynamoDB the value was stored; on PostgreSQL
+  the whole callback failed and was resent. The key does not keep a rebuild
+  owed, and a later finite value from the peer stores it again. At a
+  resource path only that path is deleted and the property's other paths
+  stay; a property stored before this release that holds such a number
+  is replaced by the next resource write to it. A revocation that
+  rewrites such a property deletes it whole.
+
+- **A ``"*"`` property hook ran twice for a request on the whole
+  collection.** ``GET /properties`` and ``DELETE /properties`` ask the
+  hooks for the name ``"*"``, so a ``"*"`` hook ran once as that name's hook
+  and again as the wildcard, and a transforming hook applied its change
+  twice. It runs once. **Behavior change:** a ``"*"`` hook that counted on
+  the second call (applying half its change each time, say) sees one.
+
+- **A subscriber's poll warned "processed 0 (likely duplicates)" when it
+  was in step.** A poll that fetched diffs it had all applied already
+  logged a WARNING before fetching the baseline, the same line it logged
+  when diffs were queued behind a gap or refused. The poll now counts why
+  none applied: all already applied is an INFO line (``Fetched N diffs,
+  all already applied; fetching baseline ...``); any queued behind a gap,
+  refused or triggering a resync stays a WARNING that gives each count.
+  The baseline is fetched in both cases, as before. **Behavior change:**
+  an alert on that WARNING now fires only when a diff was not applied.
+- **An ``async def`` MCP tool, prompt or resource never ran on Flask.**
+  The synchronous MCP handler, which serves ``/mcp`` under Flask, called
+  the hook without awaiting it and answered with the coroutine's ``repr``;
+  ``/actions`` and ``/methods`` already ran such hooks with
+  ``asyncio.run()``. ``/mcp`` now runs them the same way, and a raising
+  async tool gets the same tool-failure result and log line as a
+  synchronous one. **Behavior change:** the hook now runs, in an event
+  loop of its own for the call; like every ``async def`` hook run from
+  synchronous code, the tasks started on that loop are cancelled when it
+  returns, among them the subscription callbacks of its writes unless
+  ``with_sync_callbacks()`` is set (see the hooks reference,
+  "Framework-Specific Behavior"). The same bridge also replaced a
+  ``RuntimeError`` such a hook raised, when a loop was running in the
+  caller, with "asyncio.run() cannot be called from a running event
+  loop", and let a cancellation inside the hook's loop escape the
+  handlers' error handling; the hook's own error now reaches the caller,
+  and a cancellation is a ``RuntimeError`` naming the hook.
+- **Contention on a subscriber's callback pending queue was reported as a
+  failure.** Concurrent deliveries to one subscription write the same
+  pending-queue row by compare-and-swap; 3.15.1 gave up after three tries
+  with the ERROR ``Failed to process callback after 3 retries`` and
+  rejected the callback, and a store fault in that write was counted as a
+  lost try. The write now pauses briefly between tries (under 25 ms each,
+  under 100 ms in all), a store fault raises at once, and a write that
+  keeps losing raises ``DbContention``, a ``DbError`` subclass: the
+  callback answers 503 and the publisher keeps the diff. **Behavior
+  change:** the line is a WARNING, ``Request answered 503: contention on
+  the callback pending queue for actor ...`` (``Pruning processed
+  callbacks met contention ...`` for the prune); an alert keyed on the old
+  ERROR no longer sees it, and one keyed on ``Database fault answered
+  503`` still sees a real fault.
+  A custom attribute backend must now take ``strict`` on
+  ``conditional_update_attr`` (see CHANGED). A ``DbError`` (any subclass)
+  that is copied or pickled, as an error reporter or a process pool does,
+  keeps its text, its attributes and its notes; the copy's text doubled
+  before (``database error during database error during ...``).
 
 v3.15.1: September 29, 2026
 ---------------------------

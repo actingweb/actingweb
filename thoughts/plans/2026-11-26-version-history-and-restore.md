@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 approved: 2026-12-01 by Greger Wedel (owner)
 ---
 
@@ -1360,10 +1360,25 @@ built. `docs/` and the changelog name no consumer.
 
 ### Verification
 
-- [ ] The Full tier's `sphinx-build -W` line
-- [ ] Fast tier (docstrings)
+- [x] The Full tier's `sphinx-build -W` line
+- [x] Fast tier (docstrings)
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+Notes (2026-12-01):
+
+- `docs/guides/version-history.rst` follows the list above; its examples
+  are the calls the Phase 1 and 2 tests make. The cost paragraph states
+  the counts `S::test_take_cost_per_kind` pins.
+- `ActorInterface.versions` now keeps one `VersionStore` per interface, so
+  the partition check runs once per interface rather than per access (the
+  guide's cost paragraph relies on it).
+- `docs/reference/actor-deletion.rst`: the version purge is folded into
+  step 9 rather than numbered, so the page's references to steps 1-7 and
+  5-10 stay right.
+- `tests/test_docs_api_consistency.py`: the floor on the names the newest
+  migration guide yields is 15, not 50; the 50 was sized to the 4.0
+  guide, and the check that every named thing exists is unchanged.
 
 ---
 
@@ -1643,3 +1658,38 @@ Review of 2026-11-30, after `master` (4.0.0rc5) was merged into the branch:
 - A default take of an attribute whose stored data is falsy (`attribute.py:394-396` suggests a null row can exist): treated as absent, not traced.
 - Whether two concurrent takes that each carry `max_versions=1` can each spare their own version and leave two was not traced; `S::test_concurrent_takes_at_the_limit_end_at_the_limit` covers the app-wide case.
 - What one version of several megabytes costs in DynamoDB write capacity, and whether a burst of takes on one actor throttles on the shared `$ver` partition key, were not measured (consumer review, 2026-11-27).
+
+## Implementation Summary
+
+**Completed:** 2026-12-01
+**All phases:** Complete
+**Test status:** All passing (Full tier on DynamoDB and PostgreSQL, docs
+build with `-W`)
+
+### Deviations from Plan
+
+- Branch: cut from the plan branch (`master` at 4.0.0rc6 plus `thoughts/`)
+  before the `v4.0.0` tag, to be rebased on it (owner, 2026-12-01).
+- `S` and `K` were written after the store code they test, not before
+  (Phase 1 notes); `P`, the removal wiring, the empty-store test, the
+  orphan test and `E` were seen red first.
+- `rename` removes only what it copied and deletes the old marker
+  conditionally (Phase 2 notes).
+- The start-up refusal is `VersioningStoreNotReady(StoreNotReady,
+  VersioningNotReady)` in `interface/app.py`, as Interfaces allowed.
+- The PostgreSQL index tests are integration tests on an isolated schema.
+- `VersionStore.purge_bucket()`, `purge_buckets()` and `report()` were
+  added for the bucket deletes and the operator command; `report()` works
+  with versioning off.
+- `actingweb.constants` names the seven `mcp_`/`spa_` buckets the scope
+  rule refuses.
+
+### Learnings
+
+- `make test-all-parallel` stops the database containers when it ends;
+  the next direct `pytest` call needs `docker compose ... up -d` first.
+- `$TMPDIR` differs between sandboxed and unsandboxed commands; logs that
+  cross the two go to the scratchpad.
+- `-n auto` without `--dist loadgroup` ignores `xdist_group`: a test that
+  changes shared schema state must sit on an isolated store, not rely on
+  the group.

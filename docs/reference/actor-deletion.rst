@@ -67,7 +67,11 @@ or client cleanup:
 #. Delete trust relationships, including reciprocal ones on peers.
 #. Delete all attribute buckets: every attribute row under the actor's id,
    so peers' replicas (``remote:<peer_id>``) and attribute lists with their
-   ``<bucket>$aux`` side buckets go with them.
+   ``<bucket>$aux`` side buckets go with them. Then (4.1) every version of
+   the actor's history (``{actor_id}$ver``), with versioning on or off; a
+   fault stops the delete with the row in place, as any step's fault does.
+   A version taken after this step leaves rows that a later create of the
+   id, or ``actingweb-versions purge``, removes.
 #. **Delete the actor row** — last.
 #. Run the ``actor_deleted_complete`` lifecycle hook (HTTP path, and a sign-in that
    replaces an unvouched actor; see :doc:`hooks-reference`).

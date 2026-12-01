@@ -19,6 +19,7 @@ Contents
 .. toctree::
    :maxdepth: 2
 
+   v4.1
    v4.0
    v3.15
    v3.14
@@ -31,6 +32,15 @@ Contents
 
 Version Migrations
 ==================
+
+**v4.1 Migration**
+   Guide for upgrading from 4.0 to ActingWeb 4.1, a minor release that adds
+   version history (explicit snapshots of properties, attributes and list
+   elements, ``with_versioning()``) and conditional property writes. An
+   application that does not turn versioning on upgrades with no step; on
+   PostgreSQL ``alembic upgrade head`` builds one new index, which versioning
+   requires. The guide says when to turn versioning on in a rolling deploy
+   and what a 4.0.x process leaves behind.
 
 **v4.0 Migration**
    Guide for upgrading from 3.15.1 to ActingWeb 4.0, a major release. It

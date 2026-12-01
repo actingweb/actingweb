@@ -1,0 +1,452 @@
+===============
+Version History
+===============
+
+**Audience**: App developers who want earlier values of an actor's
+properties, attributes or list elements back.
+
+Version history keeps **explicit snapshots** of an item, taken by the
+application: a property, an attribute, or a list element filed under a key
+the application chooses. The library stores them, lists them, trims them to
+a limit, and removes them with the actor. It never takes one on its own:
+nothing here is an automatic audit trail, unless the application builds one
+with a hook (`Automatic versioning in a hook`_).
+
+Versions are private to the actor's owner. No listing, HTTP answer, peer
+answer, subscription diff or reverse lookup ever sees one, and reading the
+current values costs the same with a thousand versions as with none.
+
+New in 4.1.0. See :doc:`../migration/v4.1` before turning it on.
+
+Turning it on
+=============
+
+.. code-block:: python
+
+   app = (
+       ActingWebApp(aw_type="urn:actingweb:example.com:myapp", ...)
+       .with_versioning()                 # keep every version
+       # .with_versioning(max_versions=20)  # or keep the newest 20 per item
+   )
+
+``max_versions`` is the most versions a take leaves per item, pinned
+versions aside; ``None`` (the default) keeps every version. ``max_bytes``
+(default 2 MiB) is the largest content a version holds, as JSON text.
+
+On PostgreSQL, ``check_ready()`` refuses to start with versioning on until
+``alembic upgrade head`` has built the index ``ix_properties_name_c``
+(revision ``b8c9d0e1f2a3``). Turn versioning on only when every process of
+the deployment, operator commands included, runs 4.1: a 4.0.x process
+deletes an actor without its versions.
+
+Without ``with_versioning()``, every version call raises
+``VersioningNotConfigured``. Turned off after use, the versions already
+stored are kept and unreachable; turned on again, they are listed again.
+``purge()`` and the removal with the actor and the bucket work either way.
+
+Taking, listing, reading
+========================
+
+.. code-block:: python
+
+   versions = actor.versions            # ActorInterface.versions
+
+   item = versions.property("profile")
+   info = item.take()                   # the current value, read from the store
+   info = item.take({"theme": "dark"}, metadata={"by": "settings page"})
+
+   for v in item.all():                 # newest first, without content
+       print(v.id, v.timestamp, v.metadata, v.bytes, v.digest, v.pinned)
+
+   latest = item.get(-1)                # by -x: -1 is the newest
+   same = item.get(latest.id)           # or by id
+   print(latest.content)
+
+   for version in item:                 # newest first, with content,
+       ...                              # one content in memory at a time
+
+   attr = versions.attribute("settings", "layout")
+   attr.take()
+
+``take()`` without content versions the item's current value, read from the
+store (never from a cached instance); an item that does not exist raises
+``NothingToVersion``. Passed content is any JSON value, except content the
+item's write would store as a delete: ``None`` and ``""`` for a property,
+any falsy value for an attribute (``ValueError``). Content more than the
+item's own row can hold on the backend (about 400 KB on DynamoDB) raises
+``VersionTooLarge`` at the take, as does content over ``max_bytes``.
+
+Each version has an id that sorts above every stored one (a version just
+taken is always ``-1``), a timestamp, the metadata passed (a JSON object of
+at most 4 KB), its size in ``bytes`` and a ``digest``. Order is the order of
+the takes, never of the timestamps.
+
+A reference is an id (``str``) or ``-x``. ``0``, a positive number or a
+bool raises ``ValueError``; an id that does not exist, or a ``-x`` past the
+history, raises ``VersionNotFound``.
+
+Listing what has versions
+-------------------------
+
+.. code-block:: python
+
+   for entry in versions.properties(prefix="note"):   # deleted items included
+       print(entry.name, entry.newest.id, entry.newest.timestamp, entry.newest.metadata)
+
+   versions.attributes("settings")
+   versions.buckets()            # the buckets that hold attribute or element versions
+
+A listing reads one marker row per item, never a version. It reports each
+item's newest version, which lags by one read after a take whose marker
+write was lost (``item.all()`` repairs it).
+
+Restoring: write a version back
+===============================
+
+There is no restore call. Read a version and write its content with the
+item's own write. Take a version of the current value first when it should
+be kept:
+
+.. code-block:: python
+
+   props = actor.properties
+   item = actor.versions.property("profile")
+
+   current = props["profile"]
+   if current is not None:
+       item.take(current, metadata={"why": "before restore"})
+   props["profile"] = item.get(-2).content
+
+The write is the item's normal write: it runs the hooks that write runs,
+registers its diff and keeps the reverse lookup in step. The take and the
+write are two store calls, not one transaction: a plain write overwrites a
+value another writer stored in between, as any second write does. Every
+kind has a conditional write that closes that gap:
+
+=================  ==========================================  ==========================
+Kind               Conditional write                           Compared by
+=================  ==========================================  ==========================
+property           ``actor.properties.replace_if_equal()``,    the stored string
+                   ``set_if_absent()``, ``delete_if_equal()``
+attribute          ``Attributes.conditional_update_attr()``,   JSON value
+                   ``create_attr_if_absent()``
+list element       ``update_by_handle()``                      the handle's stored bytes
+=================  ==========================================  ==========================
+
+The loop on each: take the value you read, write on the condition that the
+item still holds it, and on ``False`` remove the version you took (by the
+id the take returned), read again and decide again.
+
+.. code-block:: python
+
+   read = props["profile"]                 # the stored string
+   info = item.take(read)
+   if not props.replace_if_equal("profile", read, new_value):
+       item.remove(info.id)                # someone else wrote meanwhile
+
+   # A deleted property comes back only if nobody wrote it since:
+   props.set_if_absent("profile", item.get(info.id).content)
+
+.. code-block:: python
+
+   attrs = Attributes(actor_id=actor.id, bucket="settings", config=config)
+   row = attrs.get_attr("layout")
+   info = actor.versions.attribute("settings", "layout").take(row["data"])
+   if not attrs.conditional_update_attr(
+       "layout", old_data=row["data"], new_data=new_layout, strict=True
+   ):
+       actor.versions.attribute("settings", "layout").remove(info.id)
+
+Pass ``strict=True`` to ``conditional_update_attr``: without it a store
+fault also answers ``False``, and the loop above would remove a version
+whose write never happened. With it a fault raises ``DbError`` and the
+version stays.
+
+Two more cases answer ``False`` although nothing else wrote: an SDK that
+retried a conditional write whose answer was lost, and (for an attribute)
+an expired row. Read the item again before treating ``False`` as a lost
+race.
+
+``pin()``, ``unpin()`` and the first write of ``rename()`` are conditional
+writes too. Under many concurrent writers of one item they can lose their
+compare five times and raise ``DbContention`` (a ``DbError``; the
+integrations answer 503); nothing has changed then, and the call is
+repeated.
+
+What a written-back value is
+----------------------------
+
+- **A property's default take is the stored string.** A property written
+  as an object is stored as its JSON text, and ``take()`` without content
+  holds that text. Written back as it is, the store holds the same string,
+  but the put hook receives a string and subscribers receive a JSON string
+  where the original write sent an object. An application that writes
+  objects decodes first: ``props["p"] = json.loads(version.content)``.
+- **An attribute version holds the data only**, not the row's timestamp
+  or TTL: written back with ``set_attr(name, content)`` it has a TTL only if
+  you pass one.
+- **A put hook that transforms values runs again** on the content written
+  back; a hook must be idempotent for a restore through it to give the
+  original value.
+
+Which writes run a hook
+-----------------------
+
+In Python, only a property's put runs a property hook (``actor.properties[
+name] = value``, ``replace_if_equal``, ``set_if_absent``). A Python delete
+of a property (``del actor.properties[name]``, ``delete_if_equal``), every
+attribute call and every Python list call run none; each registers the diff
+the plain call registers. The HTTP routes ask the hooks before they write.
+Version calls themselves run no hook and register no diff.
+
+The put hook of a conditional write runs before the compare, so it also
+runs for a write that then loses: a hook with side effects of its own must
+tolerate that, as it must a write that faults.
+
+Automatic versioning in a hook
+------------------------------
+
+A hook can take a version of the value a write is about to replace. A hook
+reaches the store with ``VersionStore(actor_id, config)``:
+
+.. code-block:: python
+
+   from actingweb.versions import NothingToVersion, VersionStore
+
+   @app.property_hook("profile")
+   def keep_history(actor, operation, value, path):
+       if operation in ("put", "delete"):
+           try:
+               VersionStore(actor.id, app.get_config()).property("profile").take()
+           except NothingToVersion:
+               pass  # the first write: nothing to keep
+       return value
+
+A take inside a property's put hook holds the value being replaced, for a
+Python write and for an HTTP ``PUT`` or ``DELETE``; a Python delete runs no
+hook, so it is not versioned this way.
+
+Limits and pins
+===============
+
+With ``max_versions=N`` every take removes the unpinned versions older than
+the newest N of that item, never the version it just wrote. Nothing else
+trims: a lowered limit takes effect at each item's next take.
+
+A take can carry its own limit, higher or lower than the app-wide one
+(``item.take(value, max_versions=5)``). Nothing is stored per item: a take
+without it trims to the app-wide limit again, and the smallest limit seen
+decides what is left. Pass it at every take of that kind of item. A take
+cannot ask for "unlimited" while an app-wide limit is set.
+
+Hosts with different limits (a rolling deploy) each trim to their own.
+
+Without a limit nothing is ever trimmed. History then grows with every take:
+budget the storage, or set a limit.
+
+Pins
+----
+
+A pinned version is a checkpoint no limit removes:
+
+.. code-block:: python
+
+   info = item.take(value, pinned=True)
+   item.pin(older.id)
+   item.unpin(info.id)
+
+Only ``unpin()``, ``remove()``, ``remove_all()``, ``delete_with_versions()``
+and the purges remove a pinned version. Each pinned version older than the
+newest N costs every limited take of that item one point read.
+
+The digest
+==========
+
+``digest`` is the SHA-256 of the content's canonical JSON text (sorted keys,
+compact, UTF-8). Two contents that differ only in key order have one digest;
+``1`` and ``1.0`` have two. ``content_digest(value)`` computes it for any
+JSON value, so a take of unchanged content can be skipped:
+
+.. code-block:: python
+
+   from actingweb import content_digest
+
+   newest = item.all()[:1]
+   if not newest or newest[0].digest != content_digest(value):
+       item.take(value)
+
+It is the digest of the content as a JSON value: a property written as an
+object and taken by default holds the stored string, which has another
+digest than the object. Compare like with like.
+
+Importing existing history
+==========================
+
+``take(timestamp=...)`` records the time the content is from (a
+timezone-aware ``datetime``, kept to the millisecond). Order is still the
+order of the takes, so import oldest first, and keep the original author in
+the metadata:
+
+.. code-block:: python
+
+   for entry in sorted(old_audit_log, key=lambda e: e["at"]):
+       item.take(entry["value"], timestamp=entry["at"], metadata={"by": entry["author"]})
+
+What one take costs
+===================
+
+On DynamoDB a take of the current value, the first through a store object
+(``actor.versions`` keeps one per interface), costs three point reads (the
+partition check, the value, the marker), two writes (the marker's
+conditional create and the head), one query (the newest id) and one
+conditional update (the marker). A later take through the same store skips
+the partition check; a take of passed content skips the value read. Content
+over 4 KB adds one body row per 350,000 bytes. A limited take adds one range
+read of the item's version ids and, per version older than the limit, one
+point read and its deletes. Versioning a bulk delete of N elements costs N
+takes.
+
+Removal
+=======
+
+.. code-block:: python
+
+   item.remove(info.id)          # one version; -x is refused here
+   item.remove_all()             # every version; the current value stays
+   item.delete_with_versions()   # the item and its versions
+   actor.versions.purge()        # every version of the actor (versioning on or off)
+
+A normal delete of an item (``del actor.properties[name]``,
+``delete_attr``, ``clear()``, ``delete_properties()``, an HTTP ``DELETE``)
+keeps its history. Versions go with ``remove``, ``remove_all``,
+``delete_with_versions``, ``purge``, the bucket (``delete_bucket()`` and
+``Buckets.delete()``), the actor, and an adoption that cleans an actor in
+place. A create with a caller-supplied id that is free removes version rows
+an earlier actor of that id left.
+
+``delete_with_versions()`` sends the item's delete only when the store holds
+a value, so a repeat after a fault finishes and sends no second delete
+diff. A property is deleted through ``actor.properties``, so its diff is
+registered as ``del actor.properties[name]`` registers it.
+
+Operators reach the same erasure with ``actingweb-versions purge``
+(:doc:`database-maintenance`).
+
+List elements
+=============
+
+A list element has no identity of its own across moves, so its history is
+filed under a **key the application passes**: actor-wide for property
+lists, bucket-wide for attribute lists. The list itself is never touched:
+inserts, moves, deletes and a whole-list delete or ``clear()`` leave every
+history as it was.
+
+.. code-block:: python
+
+   history = actor.versions.list_element("memory:42")
+   history.take(item, position=7, list_name="memories", metadata={"why": "edit"})
+
+   actor.versions.attribute_list_element("docs", "doc:9").take(doc)
+
+   actor.versions.list_elements(prefix="memory:")
+   actor.versions.attribute_list_elements("docs")
+
+Choose a key that is never reused (the element's own id, say) and namespace
+it by kind (``memory:42``, ``doc:9``): two elements filed under one key
+share one history. A key is stored as given, in plain text, unlike the key
+``append_once()`` hashes; it follows the same rule (at most 512 characters,
+no control characters). Pass what a restore needs (the element as you would
+write it, its position and list name), not fields you can derive.
+
+Element content is any JSON value; the application writes a version back
+with the list's own calls.
+
+Editing with history
+--------------------
+
+.. code-block:: python
+
+   memories = actor.property_lists.memories
+   handle, value = memories.item_at(handle)      # resolve a handle read with resolve=False
+   info = actor.versions.list_element("memory:42").take(value)
+   if not memories.update_by_handle(handle, new_value):
+       actor.versions.list_element("memory:42").remove(info.id)
+
+Take the value the handle read: ``items_with_handles(resolve=False)``
+leaves a spanned item's slot ``UNRESOLVED``, so read it with ``item_at()``
+first. A duplicate version left by a lost write costs a slot at the limit:
+an older unpinned version may already be gone, so pin what must not be
+trimmed.
+
+Moving an element to another key
+--------------------------------
+
+.. code-block:: python
+
+   moved = actor.versions.list_element("memory:42").rename("memory:57")
+
+``rename()`` moves every version with its id, timestamp, digest and pin. It
+records the new key in the old key's marker first, so an interrupted rename
+is listed (``VersionedItem.renaming_to``) and a repeat of the same call
+finishes it. While it is pending, a take under the old key, or a rename to
+another key, raises ``VersionRenamePending``. A new key that already has
+versions raises ``VersionKeyExists``.
+
+Re-key in an order that needs no record of a rename owed: rename the history
+before you change the element's own id, or after it, in the same request,
+and repeat the rename on a retry.
+
+A take that read the old key before the rename started and wrote after its
+last read stays under the old key, listed; nothing is lost.
+
+Removing a deleted list's histories
+-----------------------------------
+
+.. code-block:: python
+
+   actor.versions.remove_list_elements("memory:")
+   actor.versions.remove_attribute_list_elements("docs", "doc:")
+
+A prefix is required; an empty one raises ``ValueError``.
+
+Keeping deleted items for a period
+==================================
+
+There is no time-based retention in the library. A sweep built on the
+listings keeps deleted items for a period: mark the take before a delete in
+its metadata, then remove the histories whose newest version is that mark
+and old enough:
+
+.. code-block:: python
+
+   info = item.take(metadata={"deleted": True})
+   item.all()                         # repairs the listing if the marker write was lost
+   del actor.properties["profile"]
+
+   # Later, per actor (a scheduled job):
+   cutoff = datetime.now(UTC) - timedelta(days=30)
+   for entry in actor.versions.properties():
+       newest = entry.newest
+       if (newest.metadata or {}).get("deleted") and newest.timestamp < cutoff:
+           actor.versions.property(entry.name).remove_all()
+
+Call ``all()`` after a take that precedes a delete: the listing can lag a
+take whose marker write was lost, and a deleted item never takes again to
+repair it.
+
+Storage
+=======
+
+Versions live in the hidden partition ``{actor_id}$ver`` of the properties
+table, attribute and element versions included. A backup or copy of one
+actor must include ``{actor_id}$ver`` (and ``{actor_id}$aux``, the list side
+partition); version rows written after the actor's creation are cleared by
+a create with that id. Replica buckets (``remote:``), the library's own
+buckets and system actors are refused (``NotVersionable``).
+
+See also
+========
+
+- :doc:`property-lists` -- handles, ``update_by_handle`` and ``item_at``
+- :doc:`database-maintenance` -- ``actingweb-versions`` and orphan reports
+- :doc:`../reference/database-backends` -- the partition and the index

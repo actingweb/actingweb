@@ -1,0 +1,97 @@
+==========================
+Migrating to ActingWeb 4.1
+==========================
+
+.. warning::
+
+   This guide shows the API **as it was** during this migration. See
+   :doc:`../guides/index` for the current API.
+
+Start here
+==========
+
+4.1 adds version history and conditional property writes. **An application
+that does not call** ``with_versioning()`` **upgrades with no step**: no
+data is moved, no operator command is needed, and every 4.0 call behaves
+as before, apart from the three new method names on ``actor.properties``
+(below).
+
+1. **PostgreSQL**: run ``alembic upgrade head``. Revision ``b8c9d0e1f2a3``
+   builds the index ``ix_properties_name_c`` for every deployment that runs
+   it; a 4.1 application without versioning starts with or without it.
+2. **To use version history**, deploy 4.1 to every process first (operator
+   commands included), then call ``with_versioning()``
+   (`Turning versioning on`_).
+3. **Code that reads a property named** ``replace_if_equal``,
+   ``set_if_absent`` **or** ``delete_if_equal`` **by attribute** reads it
+   with ``actor.properties["..."]`` instead.
+
+Turning versioning on
+=====================
+
+.. code-block:: python
+
+   app = ActingWebApp(...).with_versioning(max_versions=20)
+
+- **On PostgreSQL** the index must be there before versioning is turned on:
+  ``check_ready()`` refuses to start without it, or with it INVALID
+  (``VersioningStoreNotReady``, an ``actingweb.VersioningNotReady`` and a
+  ``StoreNotReady``), naming ``alembic upgrade head``.
+  ``actingweb-check-ready --versioning`` reports the same gate before a
+  deploy. On a table that holds rows the index is built ``CONCURRENTLY``:
+  the build waits for older transactions to finish.
+- **Every process runs 4.1 first.** Versioning writes no store-layout
+  marker (it adds rows and re-lays none), so a 4.0.x process still starts
+  on a store with versions. Such a process does not know the version
+  partition: when it deletes an actor it leaves that actor's versions
+  behind, and a create of the same id does not clear them.
+  ``actingweb-versions purge`` from 4.1 removes them.
+- **Hosts with different limits** (``max_versions``) during a rolling
+  deploy each trim to their own.
+
+What applies without opting in
+==============================
+
+- **Deletes read the version partition.** An actor delete removes the
+  actor's versions just before its row goes, ``Attributes.delete_bucket()``
+  and ``Buckets.delete()`` those of the bucket first, and an adoption that
+  cleans an actor in place those of the earlier creator. With no versions
+  this is one or two extra range reads (none for a replica or library
+  bucket). A fault there stops the delete, as any step's fault does.
+- **A create with a caller-supplied id** that a read shows free removes
+  version rows an earlier actor of that id left (one actor read and one
+  range read); a fault fails the create.
+- ``ActorInterface`` **gains** ``versions``, and ``actor.properties`` gains
+  ``replace_if_equal()``, ``set_if_absent()`` and ``delete_if_equal()``
+  (conditional writes; versioning need not be on).
+- **Plain and conditional property writes share one value encoding.**
+  ``set_if_value_equals`` on a custom backend now receives the value
+  encoded as ``set()`` encodes it.
+- **Bucket names:** the OAuth2 server's and SPA session's buckets are named
+  in ``actingweb.constants`` (``LIBRARY_BUCKETS``); version history refuses
+  every ``_`` bucket and every ``mcp_``, ``spa_`` and ``remote:`` bucket.
+
+Custom database backends
+========================
+
+No new protocol method. Version history uses ``get``, ``set``,
+``get_range``, ``get_last_in_range``, ``batch_delete`` and the three
+conditional property calls, which every backend has; ``get_range`` and
+``get_last_in_range`` must compare names in byte order, as
+``DbPropertyProtocol`` states.
+
+Rolling back
+============
+
+After a downgrade to 4.0.x, the versions stay in the ``{actor_id}$ver``
+partitions: 4.0.x never reads them, leaves them behind when it deletes an
+actor, and ``actingweb-verify-orphans`` from 4.0.x reports a gone actor's
+as orphans. ``actingweb-versions purge`` from 4.1 removes them. The index
+of revision ``b8c9d0e1f2a3`` is harmless to 4.0.x; ``alembic downgrade -1``
+drops it.
+
+See also
+========
+
+- :doc:`../guides/version-history`
+- :doc:`../guides/database-maintenance` ("Version History (4.1)")

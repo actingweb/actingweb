@@ -23,6 +23,7 @@ Contents
    trust-relationships
    subscriptions
    property-lists
+   version-history
    caching
    hooks
    async-hooks-migration
@@ -57,6 +58,7 @@ Data Management
 ===============
 
 - **Property Lists** - Working with list-type properties and metadata
+- **Version History** - Explicit snapshots of properties, attributes and list elements, written back with the item's own write (4.1)
 - **Caching** - Implementation guide for adding request-scoped caching to endpoints
 - **Hooks** - Implementing lifecycle hooks for custom business logic
 - **Async/Await Hooks Migration** - Migrating to async hooks for better performance with FastAPI

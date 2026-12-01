@@ -125,6 +125,14 @@ Step 1: PostgreSQL Setup
    cd actingweb/db/postgresql/
    alembic upgrade head
 
+Revision ``b8c9d0e1f2a3`` (4.1) adds the index ``ix_properties_name_c`` on
+``properties (id, name COLLATE "C")``, which version history reads
+through. On a table that holds rows it is built ``CONCURRENTLY``, outside
+the migration's transaction: the build waits for every older transaction
+in the database to finish. A failed build leaves an INVALID index, which
+``check_ready()`` refuses with versioning on; run ``alembic upgrade head``
+again to rebuild it.
+
 **Verify tables created**:
 
 .. code-block:: bash

@@ -177,7 +177,7 @@ Scaling Characteristics
 - Read capacity: Auto-scales to millions of requests/second
 - Write capacity: Auto-scales to millions of requests/second
 - Latency: Consistent regardless of table size
-- Limits: 400KB item size, 25 operations per transaction
+- Limits: 400KB item size, 100 items and 4 MB per transaction
 
 **PostgreSQL:**
 
@@ -528,6 +528,26 @@ Index Strategy
   ``a7b8c9d0e1f2`` (an attribute list's item row name carries a rank key of up
   to 180 characters); ``check_ready()`` raises ``AttributeSchemaNotReady``
   until the revision is applied.
+- A name index in byte order (4.1, revision ``b8c9d0e1f2a3``):
+  ``CREATE INDEX ix_properties_name_c ON properties (id, name COLLATE "C")``.
+  Version history reads an actor's versions by name range through it.
+  ``check_ready()`` requires it only with ``with_versioning()`` on
+  (``VersioningStoreNotReady``, a ``VersioningNotReady``); every deployment
+  that runs ``alembic upgrade head`` builds it.
+
+Version history storage (4.1)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Versions live in a hidden partition of the properties table,
+``{actor_id}$ver``, for attributes and list elements too: one marker row
+per item (``vn/<scope>``), one head row per version (``v/<scope>/h/<id>``,
+with the content when it is at most 4 KB) and, for larger content, body
+rows of 350,000 bytes (``v/<scope>/c/<id>/<nnnn>``). The store uses only
+``get``, ``set``, ``get_range``, ``get_last_in_range``, ``batch_delete`` and
+the three conditional property writes, so a custom backend needs no new
+method. ``get_range`` and ``get_last_in_range`` must compare names in byte
+order, as the protocol states. Table scans (the orphan report, the
+reverse-lookup backfill) read version rows too and grow with history.
 
 Connection Management
 ~~~~~~~~~~~~~~~~~~~~~

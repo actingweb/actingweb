@@ -71,6 +71,7 @@ class ActorInterface:
     ):
         self._core_actor = core_actor
         self._property_store: PropertyStore | None = None
+        self._version_store: VersionStore | None = None
         self._property_list_store = None  # Will be initialized on first access
         self._trust_manager: TrustManager | None = None
         self._subscription_manager: SubscriptionManager | None = None
@@ -351,11 +352,16 @@ class ActorInterface:
 
         if not self.id:
             raise RuntimeError("Actor versions need an actor id")
-        return VersionStore(
-            self.id,
-            getattr(self._core_actor, "config", None),
-            property_store=self.properties,
-        )
+        # One store per interface: its partition check runs once.
+        store = self._version_store
+        if store is None or store.actor_id != self.id:
+            store = VersionStore(
+                self.id,
+                getattr(self._core_actor, "config", None),
+                property_store=self.properties,
+            )
+            self._version_store = store
+        return store
 
     @property
     def property_lists(self):

@@ -20,6 +20,13 @@ ActorInterface
    :undoc-members:
    :show-inheritance:
 
+Version History
+---------------
+
+.. automodule:: actingweb.versions
+   :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, VersioningNotReady, NothingToVersion, NotVersionable, VersionNotFound, VersionTooLarge, VersionKeyExists, VersionRenamePending
+   :show-inheritance:
+
 Property Lists
 --------------
 

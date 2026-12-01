@@ -5,6 +5,58 @@ CHANGELOG
 Unreleased
 ----------
 
+ADDED
+~~~~~
+
+- **Version history: an application can keep explicit snapshots of a
+  property, an attribute or a list element and write one back.**
+  ``ActingWebApp.with_versioning(max_versions=None, max_bytes=2 MiB)``
+  turns on ``actor.versions``: ``property(name)``, ``attribute(bucket,
+  name)``, ``list_element(key)`` and ``attribute_list_element(bucket,
+  key)`` each ``take()`` a version (the current value, or content passed,
+  with metadata, an optional timestamp, a per-take limit and a pin),
+  ``all()`` lists them newest first without content, ``get(id or -x)``
+  reads one, and ``remove()``, ``remove_all()``, ``pin()``/``unpin()`` and
+  (for an element key) ``rename()`` manage them. Listings name the items
+  and keys that have versions. A version reports its bytes and the SHA-256
+  of its canonical JSON (``actingweb.content_digest``). There is no restore
+  call: an application writes a version's content back with the item's own
+  write, which runs that write's hooks and diff. Versions live in the
+  hidden partition ``{actor_id}$ver`` of the properties table; no listing,
+  HTTP or peer answer, subscription diff or reverse lookup sees them, and
+  reading current values costs the same with or without them. Nothing is
+  versioned automatically. See ``docs/guides/version-history.rst``.
+  **Behavior change:** without opting in, an actor delete, a bucket delete
+  and an adoption clean also read (and empty) the actor's version partition,
+  and a create with a caller-supplied id that is free removes version rows
+  an earlier actor of that id left; ``ActorInterface`` gains ``versions``.
+  On PostgreSQL, revision ``b8c9d0e1f2a3`` adds the index
+  ``ix_properties_name_c``, which ``check_ready()`` requires only with
+  versioning on (``VersioningStoreNotReady``). Turn versioning on only when
+  every process runs 4.1: a 4.0.x process deletes an actor without its
+  versions. See ``docs/migration/v4.1.rst``.
+- **Conditional property writes.** ``actor.properties.replace_if_equal(name,
+  expected, value)``, ``set_if_absent(name, value)`` and
+  ``delete_if_equal(name, expected)`` write only when the property holds
+  ``expected`` (the stored string), or does not exist, and return whether
+  they wrote. A write that happened runs the put hook (not for the delete)
+  and registers the plain write's diff; a reverse-lookup indexed name, a
+  ``list:`` name and a value that would delete are refused with
+  ``ValueError``. They work without versioning; the views handed to peers
+  and clients have none. **Behavior change:** the three names are methods,
+  so ``actor.properties.replace_if_equal`` no longer reads a property of that
+  name; ``actor.properties["replace_if_equal"]`` does. Plain and conditional
+  writes now share one value encoding, so a custom backend's
+  ``set_if_value_equals`` receives the value encoded as ``set()`` encodes it.
+- **Operator command** ``actingweb-versions``: ``report [--actor ID]``
+  (items, versions, bytes and orphan bodies per actor) and ``purge
+  (--actor ID | --ids-file F) [--live] [--apply]`` (a dry run unless
+  ``--apply``; a live actor only with ``--live``).
+  ``actingweb-check-ready --versioning`` reports the version-history gate;
+  ``actingweb-verify-orphans`` treats ``{actor_id}$ver`` as its actor's
+  partition; ``actingweb-deletions resume`` purges an unfinished
+  deletion's versions before marking it finished.
+
 v4.0.0: December 1, 2026
 ------------------------
 

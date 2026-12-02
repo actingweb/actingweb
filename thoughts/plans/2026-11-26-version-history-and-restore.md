@@ -78,7 +78,17 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
   for every kind - the `$aux` precedent; no new table, hidden by partition.
 - **PostgreSQL index** (owner, after evaluation): this plan adds a
   `COLLATE "C"` index on `properties (id, name)`. Start-up requires it only
-  with versioning on, so AC-1 holds.
+  with versioning on, so AC-1 holds. [Rejected 2026-12-02 by Greger Wedel
+  (owner): the bounded list read of 4.1 reads through the same index, and
+  without it list pages would be silently unbounded.]
+- **PostgreSQL index required on every deployment** [Updated 2026-12-02]
+  (owner; `thoughts/plans/2026-12-02-bounded-list-read.md`, Prerequisite):
+  start-up refuses a PostgreSQL store without the index, INVALID or defined
+  otherwise, with versioning on or off (`PropertySchemaNotReady`, no longer a
+  `VersioningNotReady`); one "properties" gate in `actingweb-check-ready`;
+  the migration turns `statement_timeout` and `lock_timeout` off for the
+  build. AC-1 holds on DynamoDB; on PostgreSQL the one step is `alembic
+  upgrade head`. Iterations entry 17.
 - **Rows**: per version one small head row (timestamp, metadata, position,
   bytes, content up to 4 KB) and, for larger content, body rows; per item
   one marker row naming it and its newest version.
@@ -446,9 +456,15 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **AC-65** (added in plan: owner, erasure) — `actingweb-versions report`
   prints an actor's items, versions and bytes; `purge --actor ID` removes
   its versions only with `--apply`.
-- **AC-66** (added in plan: owner, index) — On PostgreSQL with versioning
+- ~~**AC-66**~~ (added in plan: owner, index) — On PostgreSQL with versioning
   on and the index missing, start-up is refused with `VersioningNotReady`
-  naming `alembic upgrade head`; with versioning off it starts.
+  naming `alembic upgrade head`; with versioning off it starts. Replaced by
+  AC-97 (iteration 17).
+- **AC-97** (added in iteration 17) — On PostgreSQL, with versioning on or
+  off, start-up is refused with `PropertySchemaNotReady` when the index is
+  missing, INVALID or defined otherwise, naming `alembic upgrade head`;
+  `actingweb-check-ready` reports it as the "properties" gate either way; the
+  build completes past a role's `lock_timeout`.
 - ~~**AC-67**~~ — dropped 2026-11-27: with AC-23; a write-back is the
   store's own write and updates its cache as any write does.
 - **AC-68** (added in plan: evaluation; reworded 2026-11-27, a correction) —
@@ -618,7 +634,8 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-63 | 2 | `E::test_rename_moves_a_history`; `E::test_a_rename_fault_loses_nothing_and_a_repeat_finishes`; `E::test_rename_onto_a_used_key_is_refused` | Passing |
 | AC-64 | 1 | `X::test_purge_removes_everything_on_and_off` | Passing |
 | AC-65 | 1 | `O::test_report_prints_items_versions_and_bytes`; `O::test_purge_writes_only_with_apply`; `O::test_purge_of_a_live_actor_needs_the_live_flag`; `tests/test_operator_command_store.py` (the command joins its store-first and no-prefix cases) | Passing |
-| AC-66 | 1 | `tests/integration/test_versions_pg_index.py::test_start_is_refused_without_the_index`; `::test_an_invalid_index_is_refused`; `::test_start_without_versioning_ignores_the_index`; `::test_check_ready_reports_the_index_gate` (PostgreSQL only) | Passing |
+| ~~AC-66~~ | 1 | replaced by AC-97 | — |
+| AC-97 | iteration 17 | `tests/integration/test_versions_pg_index.py::test_start_is_refused_without_the_index`, `::test_start_without_versioning_is_refused_without_the_index`, `::test_an_invalid_index_is_refused`, `::test_an_index_with_another_definition_is_refused`, `::test_the_build_outlasts_a_role_lock_timeout`, `::test_check_ready_reports_the_index_gate` (PostgreSQL); `tests/test_versions_config.py::test_the_index_gate_runs_with_versioning_off`; `tests/test_check_ready_command.py::test_the_properties_gate` | Passing |
 | AC-68 | 1 | `S::test_content_a_write_would_delete_is_refused` (per kind); `S::test_zero_false_and_empty_containers_are_kept_for_a_property` | Passing |
 | AC-69 | 1, 2 | `S::test_names_carry_the_newest_version_and_read_no_version_row`; `S::test_buckets_with_versions_are_listed`; `E::test_keys_by_prefix` (a key long enough to be filed under its digest included) | Passing |
 | AC-70 | 2 | `E::test_remove_by_prefix_removes_only_matching_histories` (long keys included); `E::test_an_empty_prefix_is_refused` | Passing |

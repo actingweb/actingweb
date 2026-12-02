@@ -74,7 +74,7 @@ class Property(Base):
         PrimaryKeyConstraint("id", "name"),
         # Names in byte order within an actor's partition, for version
         # history's range reads (revision b8c9d0e1f2a3, built CONCURRENTLY
-        # there). check_ready() requires it only with versioning on.
+        # there). check_ready() requires it on every PostgreSQL deployment.
         Index("ix_properties_name_c", "id", text('name COLLATE "C"')),
     )
 

@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**Last changed:** 2026-12-02 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entry 17)
 **ID prefix:** SRD
 
 ## Summary
@@ -40,10 +40,12 @@ faults.
 
 ## Versioning
 
-- **SRD-6** — With versioning on, `check_ready()` refuses a PostgreSQL store
-  lacking the `properties` name index (missing or INVALID), with
-  `VersioningStoreNotReady` (a `VersioningNotReady`); with it off nothing is
-  read. [plan+test] `tests/integration/test_versions_pg_index.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-66)
+- **SRD-6** — On PostgreSQL, with versioning on or off, `check_ready()`
+  refuses a store whose `properties` name index `ix_properties_name_c` is
+  missing, INVALID (a build that failed or is still running) or defined
+  other than `(id, name COLLATE "C")`, with `PropertySchemaNotReady` (a
+  `StoreNotReady`, not a `VersioningNotReady`), naming `alembic upgrade
+  head`; on DynamoDB nothing is read. (iterations 17) [plan+test] `tests/integration/test_versions_pg_index.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-66)
 
 ## Faults
 

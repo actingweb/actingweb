@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**Last changed:** 2026-12-02 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entry 17)
 **ID prefix:** OPC
 
 ## Summary
@@ -54,8 +54,9 @@ This partial spec covers what the 2026-11-19 plan changed.
   nothing, and exits 0, 1 or 2; only a missing table reads as empty (a
   denied permission is unreadable, exit 2), and reverse lookup is "ready at
   first start" when no actor has a property row, the start's own test.
-  With `--versioning` it also reports the version-history gate; without, it
-  does not (OPC-D3). (plans/2026-11-26-version-history-and-restore.md, AC-66)
+  It reports a "properties" gate (the PostgreSQL name index) with or
+  without `--versioning`, which it prints as an assumption only
+  (iterations 17). (plans/2026-11-26-version-history-and-restore.md, AC-66)
   [plan+test] `tests/test_check_ready_command.py` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-11; iterations 5, 6)
 
 ## List verification

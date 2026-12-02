@@ -53,9 +53,10 @@ def test_the_suite_runs_on_the_configured_backend() -> None:
     assert backend_of(versions_config()) == BACKEND
 
 
-def test_the_versioning_gate_is_not_run_when_off() -> None:
-    """AC-1: with versioning off the gate reads nothing (control: on, the
-    PostgreSQL probe is asked)."""
+def test_the_index_gate_runs_with_versioning_off() -> None:
+    """The index is required on every PostgreSQL deployment (bounded read
+    plan, AC-20): the probe is asked with versioning off and on, and never
+    on DynamoDB."""
     calls: list[str] = []
 
     def probe() -> list[str]:
@@ -69,13 +70,18 @@ def test_the_versioning_gate_is_not_run_when_off() -> None:
     )
     # The gate reads only on PostgreSQL; the probe is patched, so the run's
     # own backend serves either way.
-    app.get_config().database = "postgresql"
     with patch("actingweb.db.postgresql.property.name_index_problems", probe):
-        app._check_versioning_ready()
+        app.get_config().database = "dynamodb"
+        app._check_property_store_ready()
         assert calls == []
-        app.with_versioning()
-        app._check_versioning_ready()
+        app.get_config().database = "postgresql"
+        app._property_store_checked = False
+        app._check_property_store_ready()
         assert calls == ["probe"]
+        app.with_versioning()
+        app._property_store_checked = False
+        app._check_property_store_ready()
+        assert calls == ["probe", "probe"]
 
 
 def test_no_version_partition_row_without_versioning(off: Any, actor: Any) -> None:
@@ -163,7 +169,7 @@ def test_turning_versioning_on_writes_no_store_layout_marker() -> None:
         database=BACKEND,
         fqdn="test.example.com",
     ).with_versioning(max_versions=5)
-    app._check_versioning_ready = lambda: None  # type: ignore[method-assign]
+    app._check_property_store_ready = lambda: None  # type: ignore[method-assign]
     config = app.get_config()
     actor = new_actor(config)
     try:

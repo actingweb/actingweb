@@ -33,9 +33,10 @@ Turning it on
 versions aside; ``None`` (the default) keeps every version. ``max_bytes``
 (default 2 MiB) is the largest content a version holds, as JSON text.
 
-On PostgreSQL, ``check_ready()`` refuses to start with versioning on until
-``alembic upgrade head`` has built the index ``ix_properties_name_c``
-(revision ``b8c9d0e1f2a3``). Turn versioning on only when every process of
+On PostgreSQL, ``check_ready()`` refuses to start any 4.1 deployment,
+versioning on or off, until ``alembic upgrade head`` has built the index
+``ix_properties_name_c`` (revision ``b8c9d0e1f2a3``) that version history
+reads through. Turn versioning on only when every process of
 the deployment, operator commands included, runs 4.1: a 4.0.x process
 deletes an actor without its versions.
 

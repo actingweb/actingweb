@@ -10,15 +10,23 @@ Migrating to ActingWeb 4.1
 Start here
 ==========
 
-4.1 adds version history and conditional property writes. **An application
-that does not call** ``with_versioning()`` **upgrades with no step**: no
-data is moved, no operator command is needed, and every 4.0 call behaves
-as before, apart from the three new method names on ``actor.properties``
+4.1 adds version history and conditional property writes. **On DynamoDB an
+application that does not call** ``with_versioning()`` **upgrades with no
+step**; **on PostgreSQL the one step is** ``alembic upgrade head``. No data
+is moved, no operator command is needed, and every 4.0 call behaves as
+before, apart from the three new method names on ``actor.properties``
 (below).
 
-1. **PostgreSQL**: run ``alembic upgrade head``. Revision ``b8c9d0e1f2a3``
-   builds the index ``ix_properties_name_c`` for every deployment that runs
-   it; a 4.1 application without versioning starts with or without it.
+1. **PostgreSQL**: run ``alembic upgrade head`` to completion, then deploy
+   4.1. Revision ``b8c9d0e1f2a3`` builds the index ``ix_properties_name_c``,
+   and ``check_ready()`` refuses to start every 4.1 PostgreSQL deployment
+   without it, versioning on or off (``PropertySchemaNotReady``, a
+   ``StoreNotReady``), naming the step. The index does no harm to 4.0.x, so
+   migrate first. On a table that holds rows the build runs
+   ``CONCURRENTLY`` and waits for every older transaction to finish; 4.1
+   processes started meanwhile are refused until it does, and the message
+   says to wait. ``actingweb-check-ready`` reports the same "properties"
+   gate before a deploy.
 2. **To use version history**, deploy 4.1 to every process first (operator
    commands included), then call ``with_versioning()``
    (`Turning versioning on`_).
@@ -33,13 +41,8 @@ Turning versioning on
 
    app = ActingWebApp(...).with_versioning(max_versions=20)
 
-- **On PostgreSQL** the index must be there before versioning is turned on:
-  ``check_ready()`` refuses to start without it, or with it INVALID
-  (``VersioningStoreNotReady``, an ``actingweb.VersioningNotReady`` and a
-  ``StoreNotReady``), naming ``alembic upgrade head``.
-  ``actingweb-check-ready --versioning`` reports the same gate before a
-  deploy. On a table that holds rows the index is built ``CONCURRENTLY``:
-  the build waits for older transactions to finish.
+- **On PostgreSQL** nothing more is needed: the index of step 1 is
+  already required to start.
 - **Every process runs 4.1 first.** Versioning writes no store-layout
   marker (it adds rows and re-lays none), so a 4.0.x process still starts
   on a store with versions. Such a process does not know the version

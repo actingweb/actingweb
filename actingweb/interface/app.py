@@ -19,7 +19,6 @@ from ..property_list_span import (
 )
 from ..single_use import validate_refresh_token_grace
 from ..subscription_config import SubscriptionProcessingConfig
-from ..versions import VersioningNotReady
 from .hooks import HookMetadata, HookRegistry
 
 if TYPE_CHECKING:
@@ -37,7 +36,8 @@ class StoreNotReady(RuntimeError):
 
     The base of :class:`UniqueCreatorNotReady`,
     :class:`PropertyLookupNotReady`, :class:`AttributeSchemaNotReady`,
-    :class:`EmailAsCreatorNotReady` and :class:`StoreLayoutNewer`.
+    :class:`PropertySchemaNotReady`, :class:`EmailAsCreatorNotReady` and
+    :class:`StoreLayoutNewer`.
     ``check_ready()`` raises the specific subclass when one check refuses
     and a plain ``StoreNotReady`` listing every message when more do, so an
     operator fixes them in one deploy window; catch this class to handle
@@ -82,11 +82,12 @@ class EmailAsCreatorNotReady(StoreNotReady):
     lacks ``rename_creator`` (see :meth:`ActingWebApp.check_ready`)."""
 
 
-class VersioningStoreNotReady(StoreNotReady, VersioningNotReady):
-    """Version history is configured, but the database lacks what it reads
-    through (see :meth:`ActingWebApp.check_ready`): on PostgreSQL the index
-    ``ix_properties_name_c`` is missing or INVALID. Caught as
-    :class:`StoreNotReady` or as :class:`actingweb.VersioningNotReady`."""
+class PropertySchemaNotReady(StoreNotReady):
+    """The properties table lacks what 4.1 reads through (see
+    :meth:`ActingWebApp.check_ready`): on PostgreSQL the byte-order name
+    index ``ix_properties_name_c`` is missing, INVALID (a build that failed
+    or is still running) or defined otherwise. Raised with versioning on or
+    off."""
 
 
 class StoreLayoutNewer(StoreNotReady):
@@ -1928,12 +1929,12 @@ class ActingWebApp:
           marker that ``actingweb-unique-creators creator-to-email
           --apply`` completed (one point read; an empty store marks itself
           ready). With the flag off nothing is read.
-        - **Version history.** With ``with_versioning()`` on, raises
-          :class:`VersioningStoreNotReady` (an
-          :class:`actingweb.VersioningNotReady`) on PostgreSQL when the index
-          ``ix_properties_name_c`` is missing or INVALID: run ``alembic
-          upgrade head`` (revision ``b8c9d0e1f2a3``). With versioning off
-          nothing is read.
+        - **Properties table (4.1).** Raises :class:`PropertySchemaNotReady`
+          on PostgreSQL when the byte-order name index
+          ``ix_properties_name_c`` is missing, INVALID or defined otherwise:
+          run ``alembic upgrade head`` (revision ``b8c9d0e1f2a3``). It
+          applies to every PostgreSQL deployment, with versioning on or
+          off. On DynamoDB nothing is read.
 
         When more than one refuses, a single :class:`StoreNotReady` carries
         every message. Catch :class:`StoreNotReady` to handle any.
@@ -1947,7 +1948,7 @@ class ActingWebApp:
         self._check_store_layout_ready()
         refusals: list[StoreNotReady] = []
         for check in (
-            self._check_versioning_ready,
+            self._check_property_store_ready,
             self._check_property_lookup_ready,
             self._check_unique_creator_ready,
             self._check_attribute_schema_ready,
@@ -2203,14 +2204,12 @@ class ActingWebApp:
             raise StoreLayoutNewer(refusal)
         self._store_layout_checked = True
 
-    def _check_versioning_ready(self) -> None:
-        """The version-history gate: run only with versioning on, and reads
-        only on PostgreSQL (the byte-order name index)."""
-        if getattr(self, "_versioning_checked", False):
+    def _check_property_store_ready(self) -> None:
+        """The properties-table gate: on PostgreSQL, the byte-order name
+        index, whether versioning is on or off. Reads nothing on DynamoDB."""
+        if getattr(self, "_property_store_checked", False):
             return
         config = self.get_config()
-        if getattr(config, "versioning", None) is None:
-            return
         if getattr(config, "database", None) == "postgresql":
             from ..db.postgresql.property import (
                 NAME_INDEX_REVISION,
@@ -2220,22 +2219,22 @@ class ActingWebApp:
             try:
                 problems = self._probe(name_index_problems)
             except Exception as e:  # folds DbError: fails closed, like absence
-                raise VersioningStoreNotReady(
-                    "Whether the properties table is ready for version history "
-                    f"could not be checked ({e}); fix the database connection "
-                    "or permissions and start again.",
+                raise PropertySchemaNotReady(
+                    "Whether the properties table is ready could not be checked "
+                    f"({e}); fix the database connection or permissions and "
+                    "start again.",
                     unavailable=not _store_answered(e),
                 ) from e
             if problems:
-                raise VersioningStoreNotReady(
-                    "The properties table is not ready for version history: "
-                    f"{'; '.join(problems)}. Run 'alembic upgrade head' "
-                    f"(revision {NAME_INDEX_REVISION}) before turning versioning "
-                    "on (the version history guide, "
-                    "https://actingweb.readthedocs.io/en/latest/docs/guides/"
-                    "version-history.html)."
+                raise PropertySchemaNotReady(
+                    f"The properties table is not ready: {'; '.join(problems)}. "
+                    f"Run 'alembic upgrade head' (revision {NAME_INDEX_REVISION}) "
+                    "to completion before starting 4.1; every PostgreSQL "
+                    "deployment needs it, with versioning on or off (the 4.1 "
+                    "migration guide, https://actingweb.readthedocs.io/en/latest/"
+                    "docs/migration/v4.1.html)."
                 )
-        self._versioning_checked = True
+        self._property_store_checked = True
 
     def _check_attribute_schema_ready(self) -> None:
         if getattr(self, "_attribute_schema_checked", False):

@@ -1,7 +1,8 @@
-"""The PostgreSQL index version history reads through (AC-66): start-up
-refuses a store without it, or with it INVALID, only with versioning on;
-``actingweb-check-ready --versioning`` reports it; every read shape of the
-version store uses it.
+"""The PostgreSQL byte-order name index (AC-66; the bounded read plan's
+AC-20 and AC-29): start-up refuses a store without it, with it INVALID or
+defined otherwise, with versioning on or off; ``actingweb-check-ready``
+reports it; the migration builds it past a role's lock timeout; every read
+shape of the version store uses it.
 
 PostgreSQL only. The tests drop and rebuild the index, so they run on a
 schema of their own (``isolated_store``), in the ``unique_creator`` xdist
@@ -13,12 +14,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from actingweb.interface.app import ActingWebApp, StoreNotReady, VersioningStoreNotReady
+from actingweb.interface import PropertySchemaNotReady
+from actingweb.interface.app import ActingWebApp, StoreNotReady
 from actingweb.versions import VersioningNotReady
 
 pytestmark = [
@@ -45,15 +49,18 @@ def isolated(docker_services, setup_database, worker_info) -> Iterator[None]:  #
         yield
 
 
-def _alembic(command: str, revision: str) -> int:
+def _alembic(command: str, revision: str, *, pgoptions: str = "") -> int:
     import subprocess
 
     from tests.integration._isolated_store import MIGRATIONS_DIR
 
+    env = dict(os.environ)
+    if pgoptions:
+        env["PGOPTIONS"] = pgoptions  # a role default, as libpq applies one
     return subprocess.run(
         ["poetry", "run", "alembic", command, revision],
         cwd=MIGRATIONS_DIR,
-        env=dict(os.environ),
+        env=env,
         check=False,
         capture_output=True,
         text=True,
@@ -127,13 +134,21 @@ def _app(*, versioning: bool) -> ActingWebApp:
 
 def test_start_is_refused_without_the_index() -> None:
     with _without_index():
-        with pytest.raises(VersioningStoreNotReady) as exc:
-            _app(versioning=True)._check_versioning_ready()
-    assert isinstance(exc.value, VersioningNotReady)
+        with pytest.raises(PropertySchemaNotReady) as exc:
+            _app(versioning=True)._check_property_store_ready()
     assert isinstance(exc.value, StoreNotReady)
+    assert not isinstance(exc.value, VersioningNotReady)
     assert "alembic upgrade head" in str(exc.value)
+    assert REVISION in str(exc.value)
     assert INDEX in str(exc.value)
-    _app(versioning=True)._check_versioning_ready()  # control: with it
+    _app(versioning=True)._check_property_store_ready()  # control: with it
+
+
+def test_start_without_versioning_is_refused_without_the_index() -> None:
+    with _without_index():
+        with pytest.raises(PropertySchemaNotReady):
+            _app(versioning=False)._check_property_store_ready()
+    _app(versioning=False)._check_property_store_ready()  # control: with it
 
 
 def test_an_invalid_index_is_refused() -> None:
@@ -145,14 +160,54 @@ def test_an_invalid_index_is_refused() -> None:
                 autocommit=True,
             )
         assert _index_state() is False
-        with pytest.raises(VersioningStoreNotReady) as exc:
-            _app(versioning=True)._check_versioning_ready()
+        with pytest.raises(PropertySchemaNotReady) as exc:
+            _app(versioning=False)._check_property_store_ready()
     assert "INVALID" in str(exc.value)
+    assert "still running" in str(exc.value)
 
 
-def test_start_without_versioning_ignores_the_index() -> None:
+def test_an_index_with_another_definition_is_refused() -> None:
     with _without_index():
-        _app(versioning=False)._check_versioning_ready()
+        _sql(f"CREATE INDEX {INDEX} ON properties (id, name)")
+        assert _index_state() is True
+        with pytest.raises(PropertySchemaNotReady) as exc:
+            _app(versioning=False)._check_property_store_ready()
+    assert 'COLLATE "C"' in str(exc.value)
+    assert "alembic upgrade head" in str(exc.value)
+
+
+def test_the_build_outlasts_a_role_lock_timeout() -> None:
+    """A concurrent build waits for older transactions; a role or database
+    ``lock_timeout`` (common on managed PostgreSQL) must not cancel that
+    wait and leave an INVALID index on every re-run."""
+    from actingweb.db.postgresql.connection import close_pool, get_connection
+
+    assert _alembic("downgrade", BELOW) == 0
+    close_pool()
+    _sql("INSERT INTO properties (id, name, value) VALUES ('vixlock', 'n', 'v')")
+    try:
+        with get_connection() as blocker:
+            with blocker.cursor() as cur:  # an open writer the build waits for
+                cur.execute(
+                    "INSERT INTO properties (id, name, value) "
+                    "VALUES ('vixlock', 'w', 'v')"
+                )
+            released = threading.Timer(2.0, blocker.rollback)
+            released.start()
+            started = time.monotonic()
+            code = _alembic("upgrade", REVISION, pgoptions="-c lock_timeout=200")
+            waited = time.monotonic() - started
+            released.join()
+    finally:
+        close_pool()
+        _sql("DELETE FROM properties WHERE id = 'vixlock'")
+        if _index_state() is not True:  # leave the module's schema at head
+            _sql(f"DROP INDEX IF EXISTS {INDEX}")
+            _sql(f"CREATE INDEX {INDEX} {DEFINITION}")
+            _alembic("stamp", "head")
+    assert code == 0
+    assert waited >= 2.0  # it waited for the writer instead of timing out
+    assert _index_state() is True
 
 
 def _check_ready_output(capsys: pytest.CaptureFixture[str], *, versioning: bool) -> str:
@@ -170,15 +225,13 @@ def _check_ready_output(capsys: pytest.CaptureFixture[str], *, versioning: bool)
 
 
 def test_check_ready_reports_the_index_gate(capsys: pytest.CaptureFixture[str]) -> None:
-    assert "version history: ready" in _check_ready_output(capsys, versioning=True)
-    assert (
-        "version history"
-        not in _check_ready_output(capsys, versioning=False).split("Gates:")[1]
-    )
+    for versioning in (True, False):
+        assert "properties: ready" in _check_ready_output(capsys, versioning=versioning)
     with _without_index():
-        out = _check_ready_output(capsys, versioning=True)
-    assert "version history: REFUSED" in out
-    assert "alembic upgrade head" in out
+        for versioning in (True, False):
+            out = _check_ready_output(capsys, versioning=versioning)
+            assert "properties: REFUSED" in out
+            assert "alembic upgrade head" in out
 
 
 _QUERIES = {

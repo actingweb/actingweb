@@ -36,6 +36,7 @@ def _no_wait() -> Iterator[None]:
         mock.patch("actingweb.interface.app.time.sleep"),
         # Only the uniqueness check is under test here.
         mock.patch.object(ActingWebApp, "_check_attribute_schema_ready"),
+        mock.patch.object(ActingWebApp, "_check_property_store_ready"),
         mock.patch.object(ActingWebApp, "_check_email_as_creator_ready"),
     ):
         yield

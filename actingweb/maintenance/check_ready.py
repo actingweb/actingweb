@@ -19,8 +19,9 @@ builder, so it takes flags for those settings and prints what it assumed:
   ``INDEXED_PROPERTIES``, else the library default);
 - ``--no-unique-creator`` for ``with_unique_creator(False)``;
 - ``--email-as-creator`` for ``with_email_as_creator()``;
-- ``--versioning`` for ``with_versioning()`` (4.1): the version-history
-  gate is reported only with it.
+- ``--versioning`` for ``with_versioning()`` (4.1): printed as an
+  assumption only; the "properties" gate (the PostgreSQL name index) is
+  reported for every deployment.
 
 Exit status 0 when every gate is ready (or ready at first start), 1 when a
 gate refuses, 2 when the store could not be read.
@@ -126,7 +127,7 @@ def _schema_problems(database: str) -> list[str]:
     return attribute_schema_problems()
 
 
-def _versioning_problems(database: str) -> list[str]:
+def _property_schema_problems(database: str) -> list[str]:
     if database != "postgresql":
         return []
     from actingweb.db.postgresql.property import name_index_problems
@@ -252,7 +253,11 @@ def run(args: argparse.Namespace) -> int:
         "  email as creator: "
         + ("on (--email-as-creator)" if args.email_as_creator else "off")
     )
-    print("  version history: " + ("on (--versioning)" if args.versioning else "off"))
+    print(
+        "  version history: "
+        + ("on (--versioning)" if args.versioning else "off")
+        + " (selects no gate)"
+    )
 
     empty: list[bool] = []
 
@@ -334,8 +339,8 @@ def run(args: argparse.Namespace) -> int:
             "'actingweb-unique-creators creator-to-email', then its --apply"
         )
 
-    def versioning() -> tuple[str, str]:
-        problems = _versioning_problems(database)
+    def properties() -> tuple[str, str]:
+        problems = _property_schema_problems(database)
         if not problems:
             return READY, ""
         return "REFUSED", f"{'; '.join(problems)}. Run 'alembic upgrade head'"
@@ -347,8 +352,7 @@ def run(args: argparse.Namespace) -> int:
     # First, as at start-up: on a re-laid store the other gates' answers
     # are about data this release would misread.
     gate("store layout", layout)
-    if args.versioning:
-        gate("version history", versioning)
+    gate("properties", properties)
     gate("reverse lookup", lookup)
     gate("creator uniqueness", uniqueness)
     gate("attribute lists", schema)
@@ -386,7 +390,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--versioning",
         action="store_true",
-        help="the application calls with_versioning() (4.1)",
+        help="the application calls with_versioning() (4.1); printed only, "
+        "the properties gate is reported either way",
     )
     return parser
 

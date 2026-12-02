@@ -25,6 +25,20 @@ CHANGED
   delete. A custom backend's ``set_if_value_equals`` and
   ``create_if_not_exists`` should encode the same way, so a conditional
   write stores the bytes a plain write stores.
+- **Behavior change (PostgreSQL): start-up requires the byte-order name
+  index on** ``properties``. Revision ``b8c9d0e1f2a3`` adds
+  ``ix_properties_name_c`` on ``(id, name COLLATE "C")``, which version
+  history reads through, and ``check_ready()`` (called by ``integrate_*``)
+  now refuses every PostgreSQL deployment without it, with versioning on or
+  off, and when it is INVALID or defined otherwise
+  (``PropertySchemaNotReady``, a ``StoreNotReady``), naming ``alembic
+  upgrade head``. Run the upgrade to completion before deploying 4.1; the
+  index does no harm to 4.0.x. ``actingweb-check-ready`` reports it as the
+  "properties" gate with or without ``--versioning``. The migration builds
+  the index ``CONCURRENTLY`` with ``statement_timeout`` and ``lock_timeout``
+  off for its session, so a role default cannot cancel the build. An
+  application that calls neither ``integrate_*`` nor ``check_ready()``
+  starts without the index and reads versions slowly.
 
 ADDED
 ~~~~~
@@ -54,8 +68,8 @@ ADDED
   is written (two range reads; a fault rolls the create back);
   ``ActorInterface`` gains ``versions``. On PostgreSQL, revision
   ``b8c9d0e1f2a3`` adds the index ``ix_properties_name_c``, a second b-tree
-  kept up on every property write, which ``check_ready()`` requires only
-  with versioning on (``VersioningStoreNotReady``). Turn versioning on only when
+  kept up on every property write, which ``check_ready()`` requires on every
+  PostgreSQL deployment (CHANGED above). Turn versioning on only when
   every process runs 4.1: a 4.0.x process deletes an actor without its
   versions. See ``docs/migration/v4.1.rst``.
 - **Conditional property writes.** ``actor.properties.replace_if_equal(name,

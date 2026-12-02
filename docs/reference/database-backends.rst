@@ -531,9 +531,10 @@ Index Strategy
 - A name index in byte order (4.1, revision ``b8c9d0e1f2a3``):
   ``CREATE INDEX ix_properties_name_c ON properties (id, name COLLATE "C")``.
   Version history reads an actor's versions by name range through it.
-  ``check_ready()`` requires it only with ``with_versioning()`` on
-  (``VersioningStoreNotReady``, a ``VersioningNotReady``); every deployment
-  that runs ``alembic upgrade head`` builds it.
+  ``check_ready()`` requires it on every deployment, with versioning on or
+  off, and refuses an index of that name that is INVALID or defined
+  otherwise (``PropertySchemaNotReady``) until ``alembic upgrade head``
+  has built it.
 
 Version history storage (4.1)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

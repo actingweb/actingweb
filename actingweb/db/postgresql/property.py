@@ -8,23 +8,26 @@ from actingweb.db.postgresql.connection import get_connection
 
 logger = logging.getLogger(__name__)
 
-# Version history (4.1) reads names in byte order within an actor's
-# partition; this index serves those reads (revision b8c9d0e1f2a3).
+# Version history and list pages (4.1) read names in byte order within an
+# actor's partition; this index serves those reads (revision b8c9d0e1f2a3).
+# check_ready() requires it on every PostgreSQL deployment.
 NAME_INDEX = "ix_properties_name_c"
 NAME_INDEX_REVISION = "b8c9d0e1f2a3"
+NAME_INDEX_COLUMNS = '(id, name COLLATE "C")'
 
 
 def name_index_problems() -> list[str]:
-    """What keeps version history from reading efficiently on this schema:
-    the byte-order name index missing or INVALID. ``[]`` when ready. Raises
-    on a fault (``check_ready()`` refuses then too)."""
+    """What keeps the byte-order name reads from being bounded on this
+    schema: the index missing, INVALID, or with that name but another
+    definition. ``[]`` when ready. Raises on a fault (``check_ready()``
+    refuses then too)."""
     from actingweb.db.postgresql.connection import get_schema_name
 
     schema = get_schema_name()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT i.indisvalid FROM pg_index i "
+                "SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i "
                 "JOIN pg_class c ON c.oid = i.indexrelid "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE c.relname = %s AND n.nspname = %s",
@@ -34,10 +37,22 @@ def name_index_problems() -> list[str]:
     if index is None:
         return [f"the index {NAME_INDEX} is missing"]
     if not index[0]:
+        # A CREATE INDEX CONCURRENTLY that waits for older transactions
+        # holds no lock on the index, so a running build and a failed one
+        # look the same from here.
         return [
-            f"the index {NAME_INDEX} is INVALID (a concurrent build that failed "
-            "part-way): run 'alembic upgrade head' again, which drops and "
-            f"rebuilds it, or 'REINDEX INDEX CONCURRENTLY {NAME_INDEX}'"
+            f"the index {NAME_INDEX} is INVALID: a concurrent build failed "
+            "part-way or is still running. If 'alembic upgrade head' is still "
+            "running, wait for it to finish; otherwise run it again, which "
+            f"drops and rebuilds the index, or 'REINDEX INDEX CONCURRENTLY "
+            f"{NAME_INDEX}'"
+        ]
+    definition = str(index[1])
+    if not definition.endswith(f"USING btree {NAME_INDEX_COLUMNS}"):
+        return [
+            f"the index {NAME_INDEX} is defined as {definition!r}, not on "
+            f"properties {NAME_INDEX_COLUMNS}: drop it, then run 'alembic "
+            "upgrade head' again"
         ]
     return []
 

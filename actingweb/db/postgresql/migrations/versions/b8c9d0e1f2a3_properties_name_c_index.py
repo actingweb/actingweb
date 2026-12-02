@@ -1,4 +1,4 @@
-"""Index properties by name in byte order (version history, 4.1).
+"""Index properties by name in byte order (version history and list pages, 4.1).
 
 Version history (thoughts/plans/2026-11-26-version-history-and-restore.md)
 keeps an actor's versions in the hidden partition ``{actor_id}$ver`` of the
@@ -6,16 +6,17 @@ keeps an actor's versions in the hidden partition ``{actor_id}$ver`` of the
 in a range. The primary key ``(id, name)`` orders ``name`` by the database
 collation, which is not byte order, so those reads walked the actor's whole
 partition. ``ix_properties_name_c`` on ``(id, name COLLATE "C")`` serves
-them. ``check_ready()`` requires it only with versioning on, so a deployment
-that does not opt in starts without it.
+them, and the paged list reads of 4.1. ``check_ready()`` requires it on
+every PostgreSQL deployment, with versioning on or off.
 
-Every deployment that runs ``alembic upgrade head`` builds it. On a table
-that holds rows it is built CONCURRENTLY, outside the migration's
-transaction, with no lock timeout: a concurrent build waits for every
-transaction older than it in the database to finish. A failed build leaves
-an INVALID index, which ``check_ready()`` refuses with versioning on and a
-second ``alembic upgrade head`` rebuilds (the DROP INDEX IF EXISTS first).
-An empty table is indexed inside the migration's transaction instead.
+On a table that holds rows it is built CONCURRENTLY, outside the migration's
+transaction, with ``statement_timeout`` and ``lock_timeout`` set to 0 for
+that session: a concurrent build waits for every transaction older than it
+in the database to finish, and a role or database default (common on
+managed PostgreSQL) would otherwise cancel it on every run. A failed build
+leaves an INVALID index, which ``check_ready()`` refuses and a second
+``alembic upgrade head`` rebuilds (the DROP INDEX IF EXISTS first). An empty
+table is indexed inside the migration's transaction instead.
 
 Revision ID: b8c9d0e1f2a3
 Revises: a7b8c9d0e1f2
@@ -50,11 +51,14 @@ def upgrade() -> None:
         op.execute(f"CREATE INDEX {INDEX_NAME} {INDEX_DEFINITION}")
         return
     with op.get_context().autocommit_block():
+        # Session settings: the build may wait long for older transactions.
+        op.execute("SET statement_timeout = 0")
+        op.execute("SET lock_timeout = 0")
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME}")
         op.execute(f"CREATE INDEX CONCURRENTLY {INDEX_NAME} {INDEX_DEFINITION}")
 
 
 def downgrade() -> None:
-    """Drop the index. A 4.1 deployment with versioning on then refuses to
-    start (``VersioningNotReady``) until ``alembic upgrade head``."""
+    """Drop the index. A 4.1 deployment on PostgreSQL then refuses to start
+    (``PropertySchemaNotReady``) until ``alembic upgrade head``."""
     op.execute(f"DROP INDEX IF EXISTS {INDEX_NAME}")

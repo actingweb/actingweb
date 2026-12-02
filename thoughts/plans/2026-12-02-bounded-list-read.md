@@ -1,6 +1,6 @@
 ---
 status: done
-verified: thoughts/verifications/2026-12-02-bounded-list-read-2.md
+verified: thoughts/verifications/2026-12-02-bounded-list-read-3.md
 spec_merged: 2026-12-02
 iterations: thoughts/plans/2026-12-02-bounded-list-read.iterations.md
 approved: 2026-12-02 by Greger Wedel (owner)

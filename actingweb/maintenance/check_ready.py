@@ -18,7 +18,10 @@ builder, so it takes flags for those settings and prints what it assumed:
 - ``--properties a,b`` for ``with_indexed_properties()`` (default:
   ``INDEXED_PROPERTIES``, else the library default);
 - ``--no-unique-creator`` for ``with_unique_creator(False)``;
-- ``--email-as-creator`` for ``with_email_as_creator()``.
+- ``--email-as-creator`` for ``with_email_as_creator()``;
+- ``--versioning`` for ``with_versioning()`` (4.1): printed as an
+  assumption only; the "properties" gate (the PostgreSQL name index) is
+  reported for every deployment.
 
 Exit status 0 when every gate is ready (or ready at first start), 1 when a
 gate refuses, 2 when the store could not be read.
@@ -122,6 +125,14 @@ def _schema_problems(database: str) -> list[str]:
     from actingweb.db.postgresql.attribute import attribute_schema_problems
 
     return attribute_schema_problems()
+
+
+def _property_schema_problems(database: str) -> list[str]:
+    if database != "postgresql":
+        return []
+    from actingweb.db.postgresql.property import name_index_problems
+
+    return name_index_problems()
 
 
 def _email_marker(config: Any) -> dict[str, Any] | None:
@@ -242,6 +253,11 @@ def run(args: argparse.Namespace) -> int:
         "  email as creator: "
         + ("on (--email-as-creator)" if args.email_as_creator else "off")
     )
+    print(
+        "  version history: "
+        + ("on (--versioning)" if args.versioning else "off")
+        + " (selects no gate)"
+    )
 
     empty: list[bool] = []
 
@@ -323,6 +339,12 @@ def run(args: argparse.Namespace) -> int:
             "'actingweb-unique-creators creator-to-email', then its --apply"
         )
 
+    def properties() -> tuple[str, str]:
+        problems = _property_schema_problems(database)
+        if not problems:
+            return READY, ""
+        return "REFUSED", "; ".join(problems)  # each names its fix
+
     def layout() -> tuple[str, str]:
         refusal = layout_refusal(_layout_marker(config))
         return (READY, "") if refusal is None else ("REFUSED", refusal)
@@ -330,6 +352,7 @@ def run(args: argparse.Namespace) -> int:
     # First, as at start-up: on a re-laid store the other gates' answers
     # are about data this release would misread.
     gate("store layout", layout)
+    gate("properties", properties)
     gate("reverse lookup", lookup)
     gate("creator uniqueness", uniqueness)
     gate("attribute lists", schema)
@@ -363,6 +386,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--email-as-creator",
         action="store_true",
         help="the application calls with_email_as_creator()",
+    )
+    parser.add_argument(
+        "--versioning",
+        action="store_true",
+        help="the application calls with_versioning() (4.1); printed only, "
+        "the properties gate is reported either way",
     )
     return parser
 

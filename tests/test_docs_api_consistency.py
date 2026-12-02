@@ -290,7 +290,9 @@ def test_release_notes_name_only_what_exists():
     problems: list[str] = []
     for source, text in _release_notes().items():
         names = _code_names(text)
-        assert len(names) > 50, f"{source}: only {len(names)} names found"
+        # A floor that catches a broken extractor, not a size rule: a
+        # minor's guide (4.1) names about two dozen things.
+        assert len(names) > 15, f"{source}: only {len(names)} names found"
         for name, line in sorted(names.items()):
             missing = [
                 part

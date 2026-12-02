@@ -11,6 +11,7 @@ require async/await functionality.
 
 import logging
 import os
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -37,6 +38,7 @@ def create_test_app(
     peer_profile: bool = False,
     record: str | None = None,
     oauth_stub: str | None = None,
+    versioning: bool = False,
 ) -> tuple[FastAPI, ActingWebApp]:
     """
     Create a minimal ActingWeb test harness.
@@ -62,6 +64,8 @@ def create_test_app(
             for Google and Apple with every provider endpoint on this app's
             own stand-in (``tests/integration/_oauth_stub.py``), and MCP is on
             with one tool: the ``wire_oauth`` app
+        versioning: ``with_versioning()``, and a property hook that takes a
+            version of ``versioned_on_delete`` before an HTTP delete
 
     Returns:
         Tuple of (fastapi_app, actingweb_app)
@@ -112,6 +116,25 @@ def create_test_app(
     # Optional: Enable MCP for MCP tests
     if enable_mcp:
         aw_app = aw_app.with_mcp(enable=True)
+
+    # Version history (4.1): on for the main test app. One property hook
+    # takes a version before an HTTP delete of ``versioned_on_delete``: the
+    # guide's "automatic versioning in a hook" pattern
+    # (tests/integration/test_versions_http.py).
+    if versioning:
+        aw_app = aw_app.with_versioning()
+
+        @aw_app.property_hook("versioned_on_delete")
+        def version_before_delete(
+            actor: Any, operation: str, value: Any, path: list[str]
+        ) -> Any:
+            if operation == "delete":
+                from actingweb.versions import VersionStore
+
+                VersionStore(actor.id, aw_app.get_config()).property(
+                    "versioned_on_delete"
+                ).take()
+            return value
 
     # The consumer's peer options (its application.py builder chain).
     if sync_callbacks:

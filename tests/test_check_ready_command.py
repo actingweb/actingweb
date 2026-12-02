@@ -39,6 +39,7 @@ def _gates(
     synced: bool = True,
     properties_empty: Any = None,
     layout: Any = None,
+    properties_schema: Any = (),
 ) -> Iterator[dict[str, mock.MagicMock]]:
     """Patch the six probes; a ``BaseException`` value is raised."""
 
@@ -65,6 +66,11 @@ def _gates(
             email if email is not None or not synced else {"state": "synced"}
         ),
         "_layout_marker": answer(layout),
+        "_property_schema_problems": answer(
+            list(properties_schema)
+            if isinstance(properties_schema, tuple | list)
+            else properties_schema
+        ),
     }
     with mock.patch.multiple(P, create=True, **mocks):
         yield mocks
@@ -84,6 +90,29 @@ def test_each_gate_is_reported_with_its_fix(capsys: pytest.CaptureFixture[str]) 
     assert "creator uniqueness: REFUSED" in out
     assert "actingweb-unique-creators report" in out
     assert "attribute lists: ready" in out
+
+
+MISSING_INDEX = (
+    "the index ix_properties_name_c is missing: run 'alembic upgrade head'; if "
+    "revision b8c9d0e1f2a3 is already applied, run 'CREATE INDEX CONCURRENTLY "
+    'ix_properties_name_c ON properties (id, name COLLATE "C")\''
+)
+
+
+def test_the_properties_gate(capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-20/AC-29 of the bounded read plan: the index gate is reported
+    with --versioning on or off, and refuses naming the upgrade."""
+    with _gates():
+        assert command.main([]) == 0
+    assert "properties: ready" in capsys.readouterr().out
+    with _gates(properties_schema=[MISSING_INDEX]):
+        assert command.main([]) == 1
+    out = capsys.readouterr().out
+    assert "properties: REFUSED" in out
+    assert "alembic upgrade head" in out
+    with _gates(properties_schema=[MISSING_INDEX]):
+        assert command.main(["--versioning"]) == 1
+    assert "properties: REFUSED" in capsys.readouterr().out
 
 
 def test_assumed_configuration_is_printed(capsys: pytest.CaptureFixture[str]) -> None:

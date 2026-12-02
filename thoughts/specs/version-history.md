@@ -1,0 +1,119 @@
+# Spec: Version history
+
+**Status:** partial (covers: behaviour added by plans/2026-11-26-version-history-and-restore.md)
+**Reviewed:** 2026-12-01 by Greger Wedel (with the plan)
+**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**ID prefix:** VHS
+
+## Summary
+
+An application keeps explicit snapshots of a property, an attribute or a
+list element (filed under a key it passes), lists and reads them, and writes
+one back with the item's own write. Nothing is versioned automatically.
+Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
+
+## Configuration
+
+- **VHS-1** — Versioning is off unless `with_versioning()` is called; off,
+  nothing is stored and every version call but `purge` raises
+  `VersioningNotConfigured`; versions written earlier are kept and listed
+  when it is on again. [plan+test] `test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-1 to AC-3, AC-51)
+
+## Taking
+
+- **VHS-2** — A version holds the passed JSON value, or the current value of
+  a property or attribute read from the store, with an id above every stored
+  one, a timestamp (the take's, or the one passed), metadata, its bytes and
+  the SHA-256 of its canonical JSON text. [plan+test] `test_versions_store.py` (plans/2026-11-26-version-history-and-restore.md, AC-4, AC-5, AC-8, AC-9, AC-53, AC-82, AC-83)
+- **VHS-3** — Keys, metadata and content are bounded; content a write would
+  store as a delete (any falsy value for an attribute, `None` and `""` for
+  a property) and content the item's row cannot hold are refused.
+  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-49, AC-50, AC-60, AC-68)
+- **VHS-4** — Concurrent takes of one item are all stored under distinct
+  ids; a version a take reports reads back. [plan+test] `test_versions_races.py` (plans/2026-11-26-version-history-and-restore.md, AC-91, AC-92; iterations 1, 2, 15)
+
+## Retention
+
+- **VHS-5** — With `max_versions=N`, app-wide or passed to the take, a take
+  removes the unpinned versions older than the newest N, never the one it
+  wrote; nothing else trims. A version is pinned at the take or with
+  `pin`, and a pin that lands while a take trims keeps the version.
+  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-6, AC-7, AC-52, AC-72, AC-75, AC-84, AC-85, AC-93)
+
+## Invisibility
+
+- **VHS-6** — Versions appear in no listing, HTTP answer, peer answer, diff
+  or reverse lookup, fire no hook, and cost a read of current values
+  nothing. [plan+test] `test_versions_invisibility.py`, `integration/test_versions_http.py` (plans/2026-11-26-version-history-and-restore.md, AC-10 to AC-16, AC-43)
+
+## Reading
+
+- **VHS-7** — `all()` is newest first without content; `get` takes an id or
+  `-x`; iteration yields content; names and keys are listed with their
+  newest version, a pending rename included. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-17 to AC-22, AC-45, AC-69, AC-74)
+
+## Writing back
+
+- **VHS-8** — There is no restore call. The content read from a version,
+  written with the item's normal write, makes the current value what it was
+  at the take; that write fires its own hooks and diff. A take inside a
+  property's put hook holds the value being replaced. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-61, AC-76, AC-86)
+
+## Removal
+
+- **VHS-9** — Versions survive a normal delete; they go with `remove`,
+  `remove_all`, `delete_with_versions`, `purge`, the bucket, the actor and
+  an adoption clean. `remove_all` and `rename` leave body rows no head names
+  for 15 minutes (a take in flight); `purge` removes everything.
+  [plan+test] `test_versions_removal.py` (plans/2026-11-26-version-history-and-restore.md, AC-33, AC-35 to AC-39, AC-56, AC-64, AC-71; iterations 2, 13)
+- **VHS-10** — Replica buckets, library buckets and system actors are
+  refused. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-40)
+
+## List elements
+
+- **VHS-11** — An element's versions are filed under a key the application
+  passes, per actor (property lists) or per bucket (attribute lists); they
+  are unaffected by the list and survive its deletion; removal by key prefix
+  removes exactly the matching histories. [plan+test] `test_versions_elements.py` (plans/2026-11-26-version-history-and-restore.md, AC-29, AC-32, AC-55, AC-70)
+- **VHS-12** — `rename(new_key)` moves a history with its ids, timestamps,
+  digests and pins; a new key with versions, also one gained while the
+  rename records itself, is refused; while a rename is pending, a take,
+  `pin`, `unpin`, `remove` and `remove_all` under the old key are refused;
+  a rename that cannot finish raises `DbContention` and a repeat finishes
+  it. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-63, AC-89, AC-94 to AC-96; iterations 5, 6, 11 to 13)
+
+## Stored format and contention
+
+- **VHS-13** — The marker, head and body rows 4.1.0 writes are pinned as
+  literals in `tests/test_versions_codec.py`; a plan that changes one adds
+  its literal and keeps these (PLS-D12). [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-88)
+- **VHS-14** — A conditional write that loses its compare is tried five
+  times, with a pause of at most 25 ms; `pin`, `unpin` and the first write
+  of a `rename` then raise `DbContention` and have changed nothing; marker
+  upkeep logs a WARNING and is repaired by the next `all()` or take.
+  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-89, AC-90)
+
+## Decisions in force
+
+- **VHS-D1** — Versions live in the `{actor_id}$ver` partition of the
+  properties table, for attributes too; a release that moves them migrates
+  them. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D2** — An attribute version holds data only; written back, it has a
+  TTL only if the application passes one. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D3** — A take and the write that follows it are two store calls;
+  each kind has a conditional write (`update_by_handle`,
+  `conditional_update_attr`, `replace_if_equal`). (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D4** — Order is the order of the takes, not of their timestamps. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D5** — Versioning writes no store-layout marker: it adds rows and
+  re-lays none. A process on 4.0.x does not know `$ver`: versioning is
+  turned on only when every process runs 4.1. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D6** — A take racing an actor delete is not prevented: it can leave
+  rows that `actingweb-versions purge` removes. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D7** — No automatic versioning and no wire surface. (plans/2026-11-26-version-history-and-restore.md)
+
+## Untested
+
+- A take host whose clock lags the sweeper's by more than the 15-minute
+  grace mints ids that look old enough to sweep (second verification, note).
+- Two takes that draw equal 64-bit random parts and mint one id (accepted,
+  iteration 16).

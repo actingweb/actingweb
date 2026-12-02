@@ -117,6 +117,19 @@ Basic Operations
     # Clear all properties
     actor.properties.clear()
 
+    # Write only over what was read (4.1); each returns whether it wrote
+    read = actor.properties["status"]
+    actor.properties.replace_if_equal("status", read, "away")
+    actor.properties.set_if_absent("created", "2025-12-14")
+    actor.properties.delete_if_equal("status", "away")
+
+``replace_if_equal``, ``set_if_absent`` and ``delete_if_equal`` take the
+stored string as ``expected``. A reverse-lookup indexed name is refused
+(``ValueError``): the conditional backend calls do no lookup maintenance.
+The authenticated views for peers and clients have none of the three. See
+:doc:`actor-interface` ("Conditional writes") and
+:doc:`../guides/version-history`.
+
 Automatic Diff Generation
 --------------------------
 

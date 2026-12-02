@@ -240,6 +240,12 @@ def _finish_one(config: Any, finding: Finding, notify_peers: bool) -> None:
             [str(c) for c in ids] if isinstance(ids, list) else [],
             actor_deleted=True,
         )
+        # Version history (4.1): what a take that raced the delete, or a
+        # delete that faulted after its row went, left. A fault leaves the
+        # deletion unfinished for the next run.
+        from actingweb.versions import VersionStore
+
+        VersionStore(finding.actor_id, config).purge()
         deletion.mark_finished(finding.actor_id, config, None)
         _confirm_finished(config, finding.actor_id, own_lease=None)
         return

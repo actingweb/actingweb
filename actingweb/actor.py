@@ -1230,11 +1230,20 @@ class Actor:
                 # tombstone must still be there then.
                 if self.config is not None:
                     subscription.clear_actor_suspensions(actor_id, self.config)
+                    # Version rows (4.1) an earlier actor of this id left (a
+                    # take that raced its delete, or a 4.0.x process that
+                    # deleted it). After the row: the id is this create's,
+                    # so no concurrent create's history can be removed.
+                    if not actor_id.startswith("_") and "$" not in actor_id:
+                        from .versions import VersionStore
+
+                        VersionStore(actor_id, self.config).purge()
                 deletion.clear_actor_tombstone(self.id, self.config, strict=True)
             except DbError:
                 logger.error(
-                    f"Actor {self.id}: its deletion tombstone or suspensions "
-                    "could not be confirmed cleared; failing the create"
+                    f"Actor {self.id}: its deletion tombstone, suspensions or "
+                    "left-over version rows could not be confirmed cleared; "
+                    "failing the create"
                 )
                 if replace_holder is None:
                     try:
@@ -1710,6 +1719,15 @@ class Actor:
         self._wipe_subscription_leftovers()
         buckets = attribute.Buckets(actor_id=self.id, config=self.config)
         buckets.delete()
+        step()
+        # Version history (4.1), with versioning on or off: directly before
+        # the row goes, so only a take after this leaves rows (a create of
+        # this id, or actingweb-versions purge, removes them). A fault
+        # raises DbError and the row stays for the resumed delete.
+        if self.config is not None:
+            from .versions import VersionStore
+
+            VersionStore(self.id, self.config).purge()
         # A backend that answers False for a row that is already gone (a
         # conditional delete, a repeated call) is told apart from one that
         # did not confirm the removal by a strict read.

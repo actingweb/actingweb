@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-21 by thoughts/plans/2026-11-21-trust-request-answer-secret.md (and its iterations log, entries 4-6)
+**Last changed:** 2026-12-02 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entry 17)
 **ID prefix:** OPC
 
 ## Summary
@@ -54,6 +54,9 @@ This partial spec covers what the 2026-11-19 plan changed.
   nothing, and exits 0, 1 or 2; only a missing table reads as empty (a
   denied permission is unreadable, exit 2), and reverse lookup is "ready at
   first start" when no actor has a property row, the start's own test.
+  It reports a "properties" gate (the PostgreSQL name index) with or
+  without `--versioning`, which it prints as an assumption only
+  (iterations 17). (plans/2026-11-26-version-history-and-restore.md, AC-66)
   [plan+test] `tests/test_check_ready_command.py` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-11; iterations 5, 6)
 
 ## List verification
@@ -94,6 +97,19 @@ This partial spec covers what the 2026-11-19 plan changed.
   records, `resolve` groups them like any other value. [plan+test]
   `tests/integration/test_unique_creators_record.py::test_enable_never_records_a_reserved_creator`,
   `::test_resolve_never_records_a_reserved_creator` (plans/2026-11-21-trust-request-answer-secret.md, iterations entries 4 and 5)
+
+## Versions
+
+- **OPC-13** — `actingweb-versions report [--actor ID]` and `purge (--actor
+  ID | --ids-file F) [--live] [--apply]`: a dry run writes nothing; each id
+  is printed as live or gone; a live actor is purged only with `--live`; an
+  id as the orphan report prints it (`{id}$ver`) names its actor.
+  `actingweb-deletions resume` purges the versions of an unfinished deletion
+  before marking it finished. [plan+test] `tests/test_versions_command.py`,
+  `tests/test_versions_removal.py` (plans/2026-11-26-version-history-and-restore.md, AC-65, AC-38; iteration 10)
+- **OPC-14** — `actingweb-verify-orphans` treats `{id}$ver` as its actor's
+  partition; the reverse lookup's empty-store test ignores `$ver`
+  partitions. [plan+test] `tests/test_verify_orphans.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-58, AC-1)
 
 ## Decisions in force
 

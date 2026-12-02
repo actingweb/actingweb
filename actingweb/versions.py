@@ -1,0 +1,1977 @@
+"""Version history for properties, attributes and list elements (4.1).
+
+An application keeps explicit snapshots of an item, lists and reads them, and
+writes one back with the item's own write. Nothing here is automatic: a
+version exists because the application took it. Versioning is off unless
+``ActingWebApp.with_versioning()`` is called.
+
+Storage: every version of an actor lives in the hidden partition
+``{actor_id}$ver`` of the properties table, for attributes too. No listing,
+HTTP answer, peer answer, diff or reverse lookup reads that partition. Per
+item there is one marker row naming the item and its newest version; per
+version one head row (timestamp, metadata, position, bytes, digests and,
+up to 4 KB, the content) and, for larger content, body rows of 350,000
+bytes each::
+
+    vn/<scope>                 marker
+    v/<scope>/h/<id>           head
+    v/<scope>/c/<id>/<nnnn>    content body
+
+``<scope>`` is ``p/<name>``, ``l/<key>``, ``b/<bucket>/a/<name>`` or
+``b/<bucket>/e/<key>``. A name part has ``%``, ``/`` and ``~`` escaped; a part
+whose escaped form is over 240 bytes is ``~`` plus the SHA-256 of the name.
+
+The store uses only calls every property backend has (``set``, ``get``,
+``get_range``, ``get_last_in_range``, ``batch_delete`` and the three
+conditional writes). The marker is an index kept in step with the heads by
+conditional writes only; a lost compare is tried five times, with a pause of
+at most 25 ms, and ``all()`` and the next take repair a marker that lags.
+
+See ``docs/guides/version-history.rst``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import random
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from .db.exceptions import DbContention, DbError
+from .property_list_span import (
+    GEN_RE,
+    gen_age_seconds,
+    join_parts,
+    new_gen,
+    split_parts,
+    value_digest,
+)
+
+if TYPE_CHECKING:
+    from .interface.property_store import PropertyStore as InterfacePropertyStore
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "CURRENT",
+    "ElementVersions",
+    "ItemVersions",
+    "NotVersionable",
+    "NothingToVersion",
+    "Version",
+    "VersionInfo",
+    "VersionKeyExists",
+    "VersionNotFound",
+    "VersionRenamePending",
+    "VersionStore",
+    "VersionTooLarge",
+    "VersionedItem",
+    "VersioningError",
+    "VersioningNotConfigured",
+    "VersioningNotReady",
+    "content_digest",
+    "ver_partition",
+]
+
+# --- Constants ----------------------------------------------------------------
+
+VER_SUFFIX = "$ver"
+HEAD_FORMAT = 1
+# Content up to this many bytes (its JSON text, UTF-8) is kept in the head.
+INLINE_MAX_BYTES = 4096
+# Body rows no head names are swept by remove_all() and rename() only once
+# their id is this old: a take writes its bodies before its head, and a
+# younger orphan can be a take still in flight.
+ORPHAN_BODY_GRACE_SECONDS = 900
+# Larger content is split into body rows of at most this many bytes.
+BODY_PART_BYTES = 350_000
+METADATA_MAX_BYTES = 4096
+NAME_MAX_CHARS = 512
+# A name part whose escaped form is longer is filed under its SHA-256.
+PART_HASH_OVER_BYTES = 240
+# Bounded compares (the rule of the callback pending queue, SUB-3).
+CONTENTION_TRIES = 5
+CONTENTION_PAUSE_MAX = 0.025
+# Room kept for the row's key and the backend's own fields when checking
+# whether an item's own row can hold a version's content (AC-60).
+_ROW_OVERHEAD_BYTES = 1024
+
+_HASHED_PART_RE = re.compile(r"^~[0-9a-f]{64}\Z")
+
+
+class _Current:
+    """The default ``content`` of a take: the item's current value."""
+
+    _instance: _Current | None = None
+
+    def __new__(cls) -> _Current:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "CURRENT"
+
+
+CURRENT: Any = _Current()
+
+# --- Errors -------------------------------------------------------------------
+
+
+class VersioningError(Exception):
+    """Base of every version-history error. ``item`` names the item (a
+    tuple of its names) and ``ref`` the version reference, when known."""
+
+    def __init__(
+        self, message: str, *, item: tuple[str, ...] | None = None, ref: Any = None
+    ) -> None:
+        super().__init__(message)
+        self.item = item
+        self.ref = ref
+
+
+class VersioningNotConfigured(VersioningError):
+    """A version call while versioning is not configured."""
+
+
+class NothingToVersion(VersioningError):
+    """A take of the current value of an item that does not exist."""
+
+
+class VersionNotFound(VersioningError, LookupError):
+    """No version with that id, or a ``-x`` past the history."""
+
+
+class VersionTooLarge(VersioningError, ValueError):
+    """Content over ``max_bytes``, or more than the item's own row holds."""
+
+
+class NotVersionable(VersioningError):
+    """A replica bucket, a library bucket or a system actor."""
+
+
+class VersionKeyExists(VersioningError):
+    """A rename onto a key that already has other versions."""
+
+
+class VersionRenamePending(VersioningError):
+    """A key whose history is being moved to ``pending_key``."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        pending_key: str,
+        item: tuple[str, ...] | None = None,
+    ) -> None:
+        super().__init__(message, item=item)
+        self.pending_key = pending_key
+
+
+class VersioningNotReady(VersioningError):
+    """The store lacks what versioning needs (the PostgreSQL name index)."""
+
+
+# --- Values -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VersionInfo:
+    """A version as listed: everything but its content."""
+
+    id: str
+    timestamp: datetime
+    metadata: dict[str, Any] | None
+    position: Any
+    list_name: str | None
+    bytes: int
+    digest: str
+    pinned: bool
+
+
+@dataclass(frozen=True)
+class Version(VersionInfo):
+    """A version with its content: what the item's normal write takes."""
+
+    content: Any = None
+
+
+@dataclass(frozen=True)
+class NewestVersion:
+    """The newest version of an item, as its marker records it."""
+
+    id: str
+    timestamp: datetime
+    metadata: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class VersionedItem:
+    """An item with versions: its name (or key), its newest version, and the
+    key a pending rename moves it to."""
+
+    name: str
+    newest: NewestVersion
+    renaming_to: str | None = None
+
+
+# --- Codec --------------------------------------------------------------------
+
+
+def content_digest(value: Any) -> str:
+    """The digest a version of ``value`` reports: SHA-256 (hex) of its
+    canonical JSON text (sorted keys, compact, UTF-8), after the sanitising a
+    write applies. Two contents that differ only in key order have one
+    digest; ``1`` and ``1.0`` have two.
+
+    Raises:
+        ValueError: JSON cannot encode ``value``.
+    """
+    from .db.utils import sanitize_json_data
+
+    return _canonical_digest(sanitize_json_data(value, log_source="version"))
+
+
+def _canonical_digest(sanitized: Any) -> str:
+    try:
+        text = json.dumps(
+            sanitized,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"Version content is not a JSON value: {e}") from None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _dumps(obj: Any) -> str:
+    """A stored row's text: compact, insertion order, non-ASCII as is."""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def escape_part(part: str) -> str:
+    """One name part as it appears in a row name."""
+    escaped = part.replace("%", "%25").replace("/", "%2F").replace("~", "%7E")
+    if len(escaped.encode("utf-8")) > PART_HASH_OVER_BYTES:
+        return "~" + hashlib.sha256(part.encode("utf-8")).hexdigest()
+    return escaped
+
+
+def ver_partition(actor_id: str) -> str:
+    """The partition key of ``actor_id``'s versions.
+
+    Raises:
+        ValueError: ``actor_id`` is empty or contains ``$``.
+    """
+    if not actor_id or "$" in actor_id:
+        raise ValueError(
+            f"Actor id {actor_id!r} cannot have versions: '$' is reserved "
+            f"for the library's side partitions"
+        )
+    return actor_id + VER_SUFFIX
+
+
+def _scope(kind: str, names: tuple[str, ...]) -> str:
+    if kind == "p":
+        return f"p/{escape_part(names[0])}"
+    if kind == "l":
+        return f"l/{escape_part(names[0])}"
+    if kind == "a":
+        return f"b/{escape_part(names[0])}/a/{escape_part(names[1])}"
+    if kind == "e":
+        return f"b/{escape_part(names[0])}/e/{escape_part(names[1])}"
+    raise ValueError(f"unknown version kind {kind!r}")
+
+
+def marker_name(scope: str) -> str:
+    return f"vn/{scope}"
+
+
+def head_prefix(scope: str) -> str:
+    return f"v/{scope}/h/"
+
+
+def head_name(scope: str, version_id: str) -> str:
+    return f"{head_prefix(scope)}{version_id}"
+
+
+def body_prefix(scope: str, version_id: str) -> str:
+    return f"v/{scope}/c/{version_id}/"
+
+
+def body_names(scope: str, version_id: str, parts: int) -> list[str]:
+    prefix = body_prefix(scope, version_id)
+    return [f"{prefix}{i:04d}" for i in range(parts)]
+
+
+def item_prefix(scope: str) -> str:
+    return f"v/{scope}/"
+
+
+def upper_of(prefix: str) -> str:
+    """The inclusive upper bound of a range read of a ``/``-terminated
+    prefix: the same text ending in ``0``, which no row name equals."""
+    assert prefix.endswith("/")
+    return prefix[:-1] + "0"
+
+
+def prefix_upper(prefix: str, fallback: str) -> str:
+    """The inclusive upper bound for names starting with ``prefix``: its
+    last code point plus one (results are filtered by ``startswith``). A
+    last code point with no encodable successor falls back to ``fallback``."""
+    if not prefix:
+        return fallback
+    last = ord(prefix[-1])
+    if last == 0xD7FF:
+        return prefix[:-1] + ""
+    if last >= 0x10FFFF:
+        return fallback
+    return prefix[:-1] + chr(last + 1)
+
+
+def next_id_above(newest: str | None, candidate: str) -> str:
+    """``candidate`` when it sorts above ``newest``, else an id above
+    ``newest`` that keeps ``candidate``'s random part: a version just taken
+    is always ``-1``, and two takes that read the same newest id (a clock
+    behind, or one millisecond) still get two ids."""
+    if newest is None or candidate > newest:
+        return candidate
+    rand = candidate[14:]
+    if rand > newest[14:]:
+        return f"{newest[:13]}-{rand}"
+    return f"{int(newest[:13]) + 1:013d}-{rand}"
+
+
+def _ms_to_datetime(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _datetime_to_ms(value: Any) -> int:
+    if not isinstance(value, datetime):
+        raise ValueError("timestamp must be a timezone-aware datetime")
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        raise ValueError("timestamp must be timezone-aware, not naive")
+    return int(value.timestamp() * 1000)
+
+
+@dataclass
+class Head:
+    """A parsed head row."""
+
+    item: list[str]
+    ts: int
+    meta: dict[str, Any] | None
+    pos: Any
+    list: str | None
+    bytes: int
+    sha256: str
+    digest: str
+    pin: bool
+    content: Any = None
+    has_content: bool = False
+    parts: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def info(self, version_id: str) -> VersionInfo:
+        return VersionInfo(
+            id=version_id,
+            timestamp=_ms_to_datetime(self.ts),
+            metadata=self.meta,
+            position=self.pos,
+            list_name=self.list,
+            bytes=self.bytes,
+            digest=self.digest,
+            pinned=self.pin,
+        )
+
+
+_HEAD_KEYS = (
+    "v",
+    "item",
+    "ts",
+    "meta",
+    "pos",
+    "list",
+    "bytes",
+    "sha256",
+    "digest",
+    "pin",
+)
+
+
+def encode_head(head: Head) -> str:
+    obj: dict[str, Any] = {
+        "v": HEAD_FORMAT,
+        "item": head.item,
+        "ts": head.ts,
+        "meta": head.meta,
+        "pos": head.pos,
+        "list": head.list,
+        "bytes": head.bytes,
+        "sha256": head.sha256,
+        "digest": head.digest,
+        "pin": head.pin,
+    }
+    obj.update(head.extra)
+    if head.has_content:
+        obj["content"] = head.content
+    else:
+        obj["parts"] = head.parts
+    return _dumps(obj)
+
+
+def parse_head(raw: str) -> Head:
+    """Parse a head row. Fields it does not know are kept (``extra``) and
+    written back by ``pin``/``unpin``.
+
+    Raises:
+        ValueError: not a head row of a known format.
+    """
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or obj.get("v") != HEAD_FORMAT:
+        raise ValueError("not a version head of a known format")
+    extra = {
+        k: v
+        for k, v in obj.items()
+        if k not in _HEAD_KEYS and k not in ("content", "parts")
+    }
+    has_content = "content" in obj
+    return Head(
+        item=list(obj["item"]),
+        ts=int(obj["ts"]),
+        meta=obj.get("meta"),
+        pos=obj.get("pos"),
+        list=obj.get("list"),
+        bytes=int(obj["bytes"]),
+        sha256=str(obj["sha256"]),
+        digest=str(obj["digest"]),
+        pin=bool(obj.get("pin", False)),
+        content=obj.get("content"),
+        has_content=has_content,
+        parts=0 if has_content else int(obj["parts"]),
+        extra=extra,
+    )
+
+
+@dataclass
+class Marker:
+    """A parsed marker row."""
+
+    item: list[str]
+    newest: dict[str, Any] | None
+    renaming_to: str | None = None
+
+
+def encode_marker(marker: Marker) -> str:
+    obj: dict[str, Any] = {"item": marker.item, "newest": marker.newest}
+    if marker.renaming_to is not None:
+        obj["renaming_to"] = marker.renaming_to
+    return _dumps(obj)
+
+
+def parse_marker(raw: str) -> Marker:
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or not isinstance(obj.get("item"), list):
+        raise ValueError("not a version marker")
+    newest = obj.get("newest")
+    return Marker(
+        item=[str(n) for n in obj["item"]],
+        newest=newest if isinstance(newest, dict) else None,
+        renaming_to=obj.get("renaming_to"),
+    )
+
+
+def _newest_of(head: Head, version_id: str) -> dict[str, Any]:
+    return {"id": version_id, "ts": head.ts, "meta": head.meta}
+
+
+# --- Validation ---------------------------------------------------------------
+
+
+def _validate_name(value: Any, what: str) -> str:
+    """The rule an ``append_once`` key follows, for names and keys."""
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a str")
+    if not value:
+        raise ValueError(f"{what} must not be empty")
+    if len(value) > NAME_MAX_CHARS:
+        raise ValueError(f"{what} must be at most {NAME_MAX_CHARS} characters")
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 for c in value):
+        raise ValueError(f"{what} must not contain control characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{what} must be valid Unicode text") from None
+    return value
+
+
+def _validate_metadata(metadata: Any) -> dict[str, Any] | None:
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata must be a JSON object (a dict) or None")
+    from .db.utils import sanitize_json_data
+
+    clean = sanitize_json_data(metadata, log_source="version")
+    try:
+        text = _dumps(clean)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"metadata is not a JSON object: {e}") from None
+    if len(text.encode("utf-8")) > METADATA_MAX_BYTES:
+        raise ValueError(f"metadata must be at most {METADATA_MAX_BYTES} bytes as JSON")
+    return clean
+
+
+def _validate_limit(max_versions: Any) -> int | None:
+    if max_versions is None:
+        return None
+    if isinstance(max_versions, bool) or not isinstance(max_versions, int):
+        raise ValueError("max_versions must be an int of at least 1")
+    if max_versions < 1:
+        raise ValueError("max_versions must be at least 1")
+    return max_versions
+
+
+def _validate_id(version_id: Any) -> str:
+    if isinstance(version_id, bool) or not isinstance(version_id, str):
+        raise ValueError(
+            "A version is removed or pinned by its id (a str); -x selects "
+            "one for reading only"
+        )
+    if not GEN_RE.match(version_id):
+        raise ValueError(f"{version_id!r} is not a version id")
+    return version_id
+
+
+def _old_enough(version_id: str) -> bool:
+    """Whether an orphan body's id is past the grace (a malformed id is)."""
+    if not GEN_RE.match(version_id):
+        return True
+    return gen_age_seconds(version_id) > ORPHAN_BODY_GRACE_SECONDS
+
+
+def _is_head(row_name: str) -> bool:
+    """Whether a row of the version partition is a head row."""
+    if not row_name.startswith("v/"):
+        return False
+    _scope_part, sep, vid = row_name.rpartition("/h/")
+    return bool(sep) and bool(GEN_RE.match(vid))
+
+
+def _contention_pause() -> None:
+    time.sleep(random.uniform(0.005, CONTENTION_PAUSE_MAX))
+
+
+_LIBRARY_BUCKET_PREFIXES = (
+    "_",
+    "mcp_",
+    "spa_",
+    "remote:",
+)  # with constants.LIBRARY_BUCKET_PREFIXES
+
+
+def _bucket_versionable(bucket: str) -> bool:
+    from .constants import LIBRARY_BUCKETS
+
+    if bucket in LIBRARY_BUCKETS or "$" in bucket:
+        return False
+    return not bucket.startswith(_LIBRARY_BUCKET_PREFIXES)
+
+
+# --- The store ----------------------------------------------------------------
+
+
+class VersionStore:
+    """An actor's version history: ``actor.versions``.
+
+    ``VersionStore(actor_id, config)`` reaches the same store from a hook or
+    a background job. ``property_store`` (an ``actor.properties``) is used
+    only by ``delete_with_versions``, so a property's delete registers its
+    diff as ``del actor.properties[name]`` does.
+
+    Every call but ``purge()`` raises ``VersioningNotConfigured`` while
+    versioning is not configured. Version calls fire no hook and register
+    no diff.
+    """
+
+    def __init__(
+        self,
+        actor_id: str,
+        config: Any,
+        *,
+        property_store: InterfacePropertyStore | None = None,
+    ) -> None:
+        self._actor_id = actor_id
+        self._config = config
+        self._property_store = property_store
+        self._partition_checked: str | None = None
+
+    # -- plumbing --
+
+    @property
+    def actor_id(self) -> str:
+        return self._actor_id
+
+    def _db(self) -> Any:
+        from .db import get_property
+
+        return get_property(self._config)
+
+    def _settings(self) -> Any:
+        settings = getattr(self._config, "versioning", None)
+        if settings is None:
+            raise VersioningNotConfigured(
+                "Version history is not configured: call ActingWebApp.with_versioning()"
+            )
+        return settings
+
+    def _refuse_system_actor(self) -> None:
+        if not self._actor_id or self._actor_id.startswith("_"):
+            raise NotVersionable(
+                f"Actor {self._actor_id!r} is a system store and has no versions"
+            )
+
+    def _partition(self) -> str:
+        """``{actor_id}$ver``, checked once per store not to be a live
+        actor's own id (one created before 4.0 refused ``$``)."""
+        if self._partition_checked is not None:
+            return self._partition_checked
+        self._refuse_system_actor()
+        try:
+            partition = ver_partition(self._actor_id)
+        except ValueError as e:
+            raise NotVersionable(str(e)) from None
+        from .db import get_actor
+
+        if get_actor(self._config).get(actor_id=partition) is not None:
+            raise NotVersionable(
+                f"Partition {partition!r} is an actor's own id (created before "
+                f"4.0 refused '$'); versions of {self._actor_id} cannot be kept"
+            )
+        self._partition_checked = partition
+        return partition
+
+    def _check_bucket(self, bucket: Any) -> str:
+        bucket = _validate_name(bucket, "bucket")
+        if not _bucket_versionable(bucket):
+            raise NotVersionable(
+                f"Bucket {bucket!r} is a replica or library bucket and has no versions",
+                item=(bucket,),
+            )
+        return bucket
+
+    # -- items --
+
+    def property(self, name: str) -> ItemVersions:
+        """The versions of property ``name``."""
+        name = _validate_name(name, "property name")
+        if name.startswith("list:"):
+            raise ValueError(
+                "A list: name is a list; version its elements with list_element()"
+            )
+        self._refuse_system_actor()
+        return ItemVersions(self, "p", (name,))
+
+    def attribute(self, bucket: str, name: str) -> ItemVersions:
+        """The versions of attribute ``name`` in ``bucket``."""
+        bucket = self._check_bucket(bucket)
+        name = _validate_name(name, "attribute name")
+        self._refuse_system_actor()
+        return ItemVersions(self, "a", (bucket, name))
+
+    def list_element(self, key: str) -> ElementVersions:
+        """The versions filed under ``key`` for this actor's property lists
+        (one scope for every list of the actor)."""
+        key = _validate_name(key, "element key")
+        self._refuse_system_actor()
+        return ElementVersions(self, "l", (key,))
+
+    def attribute_list_element(self, bucket: str, key: str) -> ElementVersions:
+        """The versions filed under ``key`` for the attribute lists of
+        ``bucket``."""
+        bucket = self._check_bucket(bucket)
+        key = _validate_name(key, "element key")
+        self._refuse_system_actor()
+        return ElementVersions(self, "e", (bucket, key))
+
+    # -- listings --
+
+    def _markers(self, scope_prefix: str, prefix: str) -> list[tuple[str, Marker]]:
+        """The markers under ``vn/<scope_prefix>`` whose last name starts
+        with ``prefix``: one range read of the escaped names (bounded by the
+        prefix) and one of the names filed under their digest."""
+        self._settings()
+        partition = self._partition()
+        db = self._db()
+        base = marker_name(scope_prefix)
+        rows: dict[str, str] = {}
+        if prefix:
+            lower = base + escape_part(prefix) if len(escape_part(prefix)) else base
+            if _HASHED_PART_RE.match(escape_part(prefix)):
+                lower = base  # a prefix that long: only digest-filed names match
+            upper = prefix_upper(lower, upper_of(base))
+            if lower != base:
+                rows.update(
+                    db.get_range(actor_id=partition, lower=lower, upper=upper) or {}
+                )
+            rows.update(
+                db.get_range(actor_id=partition, lower=base + "~", upper=base + "~g")
+                or {}
+            )
+        else:
+            rows.update(
+                db.get_range(actor_id=partition, lower=base, upper=upper_of(base)) or {}
+            )
+        out: list[tuple[str, Marker]] = []
+        for row_name, raw in rows.items():
+            if "/" in row_name[len(base) :]:
+                continue  # a deeper scope (b/<bucket>/... under b/)
+            try:
+                marker = parse_marker(raw)
+            except ValueError:
+                logger.warning("Skipping a malformed version marker %r", row_name)
+                continue
+            if not marker.item or not marker.item[-1].startswith(prefix):
+                continue
+            out.append((row_name, marker))
+        return out
+
+    @staticmethod
+    def _items(markers: list[tuple[str, Marker]]) -> list[VersionedItem]:
+        items: list[VersionedItem] = []
+        for _row, marker in markers:
+            newest = marker.newest
+            if not newest or "id" not in newest:
+                continue  # an item whose first take has not finished
+            items.append(
+                VersionedItem(
+                    name=marker.item[-1],
+                    newest=NewestVersion(
+                        id=str(newest["id"]),
+                        timestamp=_ms_to_datetime(int(newest["ts"])),
+                        metadata=newest.get("meta"),
+                    ),
+                    renaming_to=marker.renaming_to,
+                )
+            )
+        items.sort(key=lambda i: i.name)
+        return items
+
+    def properties(self, prefix: str = "") -> list[VersionedItem]:
+        """The property names with versions (deleted properties included),
+        each with its newest version; ``prefix`` narrows the read."""
+        return self._items(self._markers("p/", prefix))
+
+    def attributes(self, bucket: str, prefix: str = "") -> list[VersionedItem]:
+        """The attribute names of ``bucket`` with versions."""
+        bucket = self._check_bucket(bucket)
+        return self._items(self._markers(f"b/{escape_part(bucket)}/a/", prefix))
+
+    def list_elements(self, prefix: str = "") -> list[VersionedItem]:
+        """The property-list element keys with versions."""
+        return self._items(self._markers("l/", prefix))
+
+    def attribute_list_elements(
+        self, bucket: str, prefix: str = ""
+    ) -> list[VersionedItem]:
+        """The attribute-list element keys of ``bucket`` with versions."""
+        bucket = self._check_bucket(bucket)
+        return self._items(self._markers(f"b/{escape_part(bucket)}/e/", prefix))
+
+    def buckets(self) -> list[str]:
+        """The buckets that hold attribute or element versions."""
+        self._settings()
+        partition = self._partition()
+        rows = (
+            self._db().get_range(
+                actor_id=partition, lower="vn/b/", upper=upper_of("vn/b/")
+            )
+            or {}
+        )
+        found: set[str] = set()
+        for row_name, raw in rows.items():
+            try:
+                marker = parse_marker(raw)
+            except ValueError:
+                logger.warning("Skipping a malformed version marker %r", row_name)
+                continue
+            if marker.newest and len(marker.item) == 2:
+                found.add(marker.item[0])
+        return sorted(found)
+
+    def remove_list_elements(self, prefix: str) -> int:
+        """Remove every property-list element history whose key starts with
+        ``prefix``; return how many versions went."""
+        return self._remove_by_prefix("l", (), prefix)
+
+    def remove_attribute_list_elements(self, bucket: str, prefix: str) -> int:
+        """Remove every element history of ``bucket`` whose key starts with
+        ``prefix``; return how many versions went."""
+        bucket = self._check_bucket(bucket)
+        return self._remove_by_prefix("e", (bucket,), prefix)
+
+    def _remove_by_prefix(self, kind: str, outer: tuple[str, ...], prefix: str) -> int:
+        if not isinstance(prefix, str) or not prefix:
+            raise ValueError("A removal by prefix needs a non-empty prefix")
+        scope_prefix = "l/" if kind == "l" else f"b/{escape_part(outer[0])}/e/"
+        removed = 0
+        for _row, marker in self._markers(scope_prefix, prefix):
+            names = tuple(marker.item)
+            removed += ElementVersions(self, kind, names).remove_all()
+        return removed
+
+    # -- erasure --
+
+    def purge(self) -> int:
+        """Remove every version of the actor, with versioning on or off;
+        return how many versions went. Item by item, then a sweep of what is
+        left, so an interrupted purge has made progress and a repeat
+        finishes. A system store or a partition that is an actor's own id is
+        skipped without a write."""
+        if (
+            not self._actor_id
+            or self._actor_id.startswith("_")
+            or "$" in self._actor_id
+        ):
+            return 0
+        return self._purge_scope("")
+
+    def purge_bucket(self, bucket: str) -> int:
+        """Remove every version of ``bucket``'s attributes and its lists'
+        elements (with versioning on or off). A replica or library bucket is
+        skipped without a read."""
+        if (
+            not self._actor_id
+            or self._actor_id.startswith("_")
+            or "$" in self._actor_id
+        ):
+            return 0
+        if not isinstance(bucket, str) or not bucket or not _bucket_versionable(bucket):
+            return 0
+        return self._purge_scope(f"b/{escape_part(bucket)}/")
+
+    def purge_buckets(self) -> int:
+        """Remove the versions of every bucket (attributes and their lists'
+        elements), with versioning on or off."""
+        if (
+            not self._actor_id
+            or self._actor_id.startswith("_")
+            or "$" in self._actor_id
+        ):
+            return 0
+        return self._purge_scope("b/")
+
+    def _purge_scope(self, scope_prefix: str) -> int:
+        partition = ver_partition(self._actor_id)
+        db = self._db()
+        marker_base = marker_name(scope_prefix) if scope_prefix else "vn/"
+        row_base = item_prefix(scope_prefix.rstrip("/")) if scope_prefix else "v/"
+        markers = (
+            db.get_range(
+                actor_id=partition,
+                lower=marker_base,
+                upper=upper_of(marker_base),
+                keys_only=True,
+            )
+            or {}
+        )
+        rows_base_probe = (
+            db.get_range(
+                actor_id=partition,
+                lower=row_base,
+                upper=upper_of(row_base),
+                keys_only=True,
+            )
+            if not markers
+            else None
+        )
+        if not markers and not rows_base_probe:
+            return 0  # the common case: one read, nothing to do
+        from .db import get_actor
+
+        if get_actor(self._config).get(actor_id=partition) is not None:
+            logger.error(
+                "Not purging partition %r: an actor with that id exists (created "
+                "before 4.0 refused '$')",
+                partition,
+            )
+            return 0
+        removed = 0
+        for row_name in sorted(markers):
+            scope = row_name[len("vn/") :]
+            names = list(
+                (
+                    db.get_range(
+                        actor_id=partition,
+                        lower=item_prefix(scope),
+                        upper=upper_of(item_prefix(scope)),
+                        keys_only=True,
+                    )
+                    or {}
+                ).keys()
+            )
+            removed += sum(
+                1 for n in names if "/h/" in n[len(item_prefix(scope)) - 1 :]
+            )
+            if names:
+                db.batch_delete(actor_id=partition, names=names)
+            db.batch_delete(actor_id=partition, names=[row_name])
+        # What is left: rows whose marker went first, or never existed.
+        for base in (row_base, marker_base):
+            left = list(
+                (
+                    db.get_range(
+                        actor_id=partition,
+                        lower=base,
+                        upper=upper_of(base),
+                        keys_only=True,
+                    )
+                    or {}
+                ).keys()
+            )
+            if left:
+                removed += sum(1 for n in left if _is_head(n))
+                db.batch_delete(actor_id=partition, names=left)
+        return removed
+
+    def report(self) -> dict[str, int]:
+        """Rows of the actor's version partition, counted without reading a
+        body: ``items`` (markers), ``versions`` (heads), ``bytes`` (content
+        bytes the heads record), ``orphan_bodies`` (body rows no head names).
+        Works with versioning on or off."""
+        result = {"items": 0, "versions": 0, "bytes": 0, "orphan_bodies": 0}
+        if (
+            not self._actor_id
+            or self._actor_id.startswith("_")
+            or "$" in self._actor_id
+        ):
+            return result
+        partition = ver_partition(self._actor_id)
+        db = self._db()
+        markers = (
+            db.get_range(actor_id=partition, lower="vn/", upper="vn0", keys_only=True)
+            or {}
+        )
+        result["items"] = len(markers)
+        rows = (
+            db.get_range(actor_id=partition, lower="v/", upper="v0", keys_only=True)
+            or {}
+        )
+        heads: dict[str, str] = {}
+        bodies: list[str] = []
+        for name in rows:
+            scope, sep, rest = name[2:].rpartition("/h/")
+            if sep and GEN_RE.match(rest):
+                heads[f"{scope}/{rest}"] = name
+                continue
+            bodies.append(name)
+        result["versions"] = len(heads)
+        parts_named: set[str] = set()
+        for key, name in heads.items():
+            raw = db.get(actor_id=partition, name=name)
+            if raw is None:
+                continue
+            try:
+                head = parse_head(raw)
+            except ValueError:
+                continue
+            result["bytes"] += head.bytes
+            scope, _sep, vid = key.rpartition("/")
+            parts_named.update(body_names(scope, vid, head.parts))
+        result["orphan_bodies"] = sum(1 for b in bodies if b not in parts_named)
+        return result
+
+
+class _History:
+    """What item and element histories share."""
+
+    def __init__(self, store: VersionStore, kind: str, names: tuple[str, ...]) -> None:
+        self._store = store
+        self._kind = kind
+        self._names = names
+        self._scope = _scope(kind, names)
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self._kind} {self._names!r}>"
+
+    @property
+    def item(self) -> tuple[str, ...]:
+        return self._names
+
+    # -- plumbing --
+
+    def _ready(self) -> tuple[Any, Any, str]:
+        settings = self._store._settings()
+        partition = self._store._partition()
+        return settings, self._store._db(), partition
+
+    def _marker_name(self) -> str:
+        return marker_name(self._scope)
+
+    def _head_ids(self, db: Any, partition: str) -> list[str]:
+        """Every stored version id of the item, oldest first."""
+        prefix = head_prefix(self._scope)
+        rows = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        ids = [n[len(prefix) :] for n in rows if GEN_RE.match(n[len(prefix) :])]
+        ids.sort()
+        return ids
+
+    def _heads(self, db: Any, partition: str) -> list[tuple[str, Head]]:
+        """Every head of the item, oldest first, with its inline content."""
+        prefix = head_prefix(self._scope)
+        rows = (
+            db.get_range(actor_id=partition, lower=prefix, upper=upper_of(prefix)) or {}
+        )
+        out: list[tuple[str, Head]] = []
+        for name, raw in rows.items():
+            vid = name[len(prefix) :]
+            if not GEN_RE.match(vid):
+                continue
+            try:
+                out.append((vid, parse_head(raw)))
+            except ValueError:
+                logger.warning("Skipping a malformed version head %r", name)
+        out.sort(key=lambda p: p[0])
+        return out
+
+    def _content_present(self, db: Any, partition: str, vid: str, head: Head) -> bool:
+        """Whether every body row ``head`` names is stored."""
+        if not head.parts:
+            return True
+        prefix = body_prefix(self._scope, vid)
+        rows = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        return all(n in rows for n in body_names(self._scope, vid, head.parts))
+
+    def _read_head(
+        self, db: Any, partition: str, version_id: str
+    ) -> tuple[str, Head] | None:
+        raw = db.get(actor_id=partition, name=head_name(self._scope, version_id))
+        if raw is None:
+            return None
+        try:
+            return raw, parse_head(raw)
+        except ValueError:
+            return None
+
+    def _not_found(self, ref: Any) -> VersionNotFound:
+        return VersionNotFound(
+            f"No version {ref!r} of {self._names!r}", item=self._names, ref=ref
+        )
+
+    def _resolve(self, db: Any, partition: str, ref: Any) -> str:
+        if isinstance(ref, bool):
+            raise ValueError("A version reference is an id (str) or -x (int)")
+        if isinstance(ref, int):
+            if ref >= 0:
+                raise ValueError("A version index is negative: -1 is the newest")
+            ids = self._head_ids(db, partition)
+            if -ref > len(ids):
+                raise self._not_found(ref)
+            return ids[ref]
+        return _validate_id(ref)
+
+    def _content(self, db: Any, partition: str, version_id: str, head: Head) -> Any:
+        if head.has_content:
+            return head.content
+        prefix = body_prefix(self._scope, version_id)
+        rows = (
+            db.get_range(actor_id=partition, lower=prefix, upper=upper_of(prefix)) or {}
+        )
+        joined = join_parts(
+            rows,
+            body_names(self._scope, version_id, head.parts),
+            head.bytes,
+            head.sha256,
+        )
+        if joined is None:
+            raise self._not_found(version_id)
+        return json.loads(joined)
+
+    # -- taking --
+
+    def _prepare_content(self, content: Any) -> tuple[Any, str]:
+        """The sanitised content and its stored JSON text."""
+        from .db.utils import sanitize_json_data
+
+        clean = sanitize_json_data(content, log_source="version")
+        try:
+            text = _dumps(clean)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Version content is not a JSON value: {e}") from None
+        return clean, text
+
+    def _check_size(self, settings: Any, text: str) -> int:
+        size = len(text.encode("utf-8"))
+        if size > settings.max_bytes:
+            raise VersionTooLarge(
+                f"Version content of {self._names!r} is {size} bytes, over "
+                f"max_bytes ({settings.max_bytes})",
+                item=self._names,
+            )
+        return size
+
+    def _take(
+        self,
+        clean: Any,
+        text: str,
+        *,
+        metadata: Any,
+        position: Any,
+        list_name: str | None,
+        max_versions: Any,
+        timestamp: Any,
+        pinned: Any,
+    ) -> VersionInfo:
+        settings, db, partition = self._ready()
+        size = self._check_size(settings, text)
+        if not isinstance(pinned, bool):
+            raise ValueError("pinned must be a bool")
+        meta = _validate_metadata(metadata)
+        limit = _validate_limit(max_versions)
+        if limit is None:
+            limit = settings.max_versions
+        ts = _datetime_to_ms(timestamp) if timestamp is not None else _now_ms()
+        self._refuse_pending_rename(db, partition)
+        head = Head(
+            item=list(self._names),
+            ts=ts,
+            meta=meta,
+            pos=position,
+            list=list_name,
+            bytes=size,
+            sha256=value_digest(text),
+            digest=_canonical_digest(clean),
+            pin=pinned,
+        )
+        if size <= INLINE_MAX_BYTES:
+            head.content = clean
+            head.has_content = True
+            parts: list[str] = []
+        else:
+            parts = split_parts(text, BODY_PART_BYTES)
+            head.parts = len(parts)
+        marker = self._marker_name()
+        db.create_if_not_exists(
+            actor_id=partition,
+            name=marker,
+            value=encode_marker(Marker(item=list(self._names), newest=None)),
+        )
+        version_id = ""
+        for _attempt in range(CONTENTION_TRIES):
+            newest_name = db.get_last_in_range(
+                actor_id=partition,
+                lower=head_prefix(self._scope),
+                upper=upper_of(head_prefix(self._scope)),
+            )
+            newest = (
+                newest_name[len(head_prefix(self._scope)) :] if newest_name else None
+            )
+            version_id = next_id_above(newest, new_gen())
+            for name, part in zip(
+                body_names(self._scope, version_id, len(parts)), parts, strict=True
+            ):
+                db.set(actor_id=partition, name=name, value=part)
+            # Created, never overwritten. A False whose head holds our bytes
+            # is our own create whose answer was lost (an SDK retry). Another
+            # take that minted the same id (two equal 64-bit random parts) has
+            # had its bodies overwritten by ours; that is accepted as
+            # impossible in practice, and this take mints again.
+            encoded = encode_head(head)
+            name = head_name(self._scope, version_id)
+            if db.create_if_not_exists(actor_id=partition, name=name, value=encoded):
+                break
+            if db.get(actor_id=partition, name=name) == encoded:
+                break
+        else:
+            raise DbContention("version take", self._store.actor_id)
+        try:
+            self._advance_marker(db, partition, _newest_of(head, version_id))
+        except DbError as e:  # folds DbError: stored; all() repairs
+            logger.error(
+                "Version %s of %r is stored; its marker could not be advanced "
+                "(%s). all() and the next take repair it.",
+                version_id,
+                self._names,
+                e,
+            )
+        if limit is not None:
+            try:
+                self._trim(db, partition, limit, keep=version_id)
+            except DbError as e:  # folds DbError: stored; next take trims
+                logger.error(
+                    "Trimming the versions of %r failed (%s); the next take trims again.",
+                    self._names,
+                    e,
+                )
+        return head.info(version_id)
+
+    def _refuse_pending_rename(self, db: Any, partition: str) -> None:
+        """Element histories only: a take under a key being renamed."""
+
+    def _advance_marker(self, db: Any, partition: str, newest: dict[str, Any]) -> None:
+        """Move the marker to ``newest`` unless it already names a higher id.
+        Bounded: after the fifth lost compare a WARNING and return."""
+        marker = self._marker_name()
+        for attempt in range(CONTENTION_TRIES):
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            if raw is None:
+                if db.create_if_not_exists(
+                    actor_id=partition,
+                    name=marker,
+                    value=encode_marker(Marker(item=list(self._names), newest=newest)),
+                ):
+                    return
+                continue
+            try:
+                current = parse_marker(raw)
+            except ValueError:
+                current = Marker(item=list(self._names), newest=None)
+            if current.newest and str(current.newest.get("id", "")) >= newest["id"]:
+                return
+            current.newest = newest
+            current.item = list(self._names)
+            if db.set_if_value_equals(
+                actor_id=partition,
+                name=marker,
+                expected=raw,
+                value=encode_marker(current),
+            ):
+                return
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: the marker of %r lost %d compares; the "
+            "version is stored and listed by all(), which repairs the marker.",
+            self._names,
+            CONTENTION_TRIES,
+        )
+
+    def _sync_marker(self, db: Any, partition: str) -> None:
+        """Make the marker name the newest stored head, or delete it when
+        there is none. Conditional writes only; bounded as above."""
+        marker = self._marker_name()
+        for attempt in range(CONTENTION_TRIES):
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            ids = self._head_ids(db, partition)
+            if not ids:
+                if raw is None:
+                    return
+                try:
+                    if parse_marker(raw).renaming_to is not None:
+                        return  # a rename's record outlives the old key's heads
+                except ValueError:
+                    pass
+                if db.delete_if_value_equals(
+                    actor_id=partition, name=marker, value=raw
+                ):
+                    return
+                continue
+            found = self._read_head(db, partition, ids[-1])
+            if found is None:
+                continue  # removed meanwhile: read again
+            desired_newest = _newest_of(found[1], ids[-1])
+            if raw is None:
+                if db.create_if_not_exists(
+                    actor_id=partition,
+                    name=marker,
+                    value=encode_marker(
+                        Marker(item=list(self._names), newest=desired_newest)
+                    ),
+                ):
+                    return
+                continue
+            try:
+                current = parse_marker(raw)
+            except ValueError:
+                current = Marker(item=list(self._names), newest=None)
+            if current.newest == desired_newest:
+                return
+            current.newest = desired_newest
+            if db.set_if_value_equals(
+                actor_id=partition,
+                name=marker,
+                expected=raw,
+                value=encode_marker(current),
+            ):
+                return
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: repairing the marker of %r lost %d "
+            "compares; all() and the next take repair it.",
+            self._names,
+            CONTENTION_TRIES,
+        )
+
+    def _upkeep(self, db: Any, partition: str) -> None:
+        try:
+            self._sync_marker(db, partition)
+        except DbError as e:  # folds DbError: upkeep; repaired on read
+            logger.error(
+                "The marker of %r could not be kept in step (%s); all() and "
+                "the next take repair it.",
+                self._names,
+                e,
+            )
+
+    def _trim(self, db: Any, partition: str, limit: int, *, keep: str) -> None:
+        ids = self._head_ids(db, partition)
+        older = ids[: max(0, len(ids) - limit)]
+        for vid in older:
+            if vid == keep:
+                continue
+            found = self._read_head(db, partition, vid)
+            if found is None:
+                continue
+            raw, head = found
+            if head.pin:
+                continue
+            # Only the head as read: a pin that landed since keeps it.
+            if (
+                db.delete_if_value_equals(
+                    actor_id=partition, name=head_name(self._scope, vid), value=raw
+                )
+                and head.parts
+            ):
+                db.batch_delete(
+                    actor_id=partition, names=body_names(self._scope, vid, head.parts)
+                )
+
+    def _delete_version(
+        self, db: Any, partition: str, version_id: str, head: Head
+    ) -> None:
+        """Head first, then bodies: a reader racing it sees no version, or
+        one whose join fails its length or digest check."""
+        db.batch_delete(actor_id=partition, names=[head_name(self._scope, version_id)])
+        if head.parts:
+            db.batch_delete(
+                actor_id=partition,
+                names=body_names(self._scope, version_id, head.parts),
+            )
+
+    # -- reading --
+
+    def all(self) -> list[VersionInfo]:
+        """Every version, newest first, without content and without reading
+        a body row. Repairs a marker that lags the heads."""
+        _settings, db, partition = self._ready()
+        heads = self._heads(db, partition)
+        raw = db.get(actor_id=partition, name=self._marker_name())
+        marker = None
+        if raw is not None:
+            try:
+                marker = parse_marker(raw)
+            except ValueError:
+                marker = None
+        newest = heads[-1] if heads else None
+        expected = _newest_of(newest[1], newest[0]) if newest else None
+        lags = (marker is None and newest is not None) or (
+            marker is not None
+            and marker.newest != expected
+            and (newest or marker.renaming_to is None)
+        )
+        if lags:
+            self._upkeep(db, partition)
+        return [head.info(vid) for vid, head in reversed(heads)]
+
+    def get(self, ref: str | int) -> Version:
+        """A version with its content, by id or by ``-x`` (``-1`` is the
+        newest).
+
+        Raises:
+            ValueError: ``0``, a positive number, a bool or a malformed id.
+            VersionNotFound: no such version.
+        """
+        _settings, db, partition = self._ready()
+        version_id = self._resolve(db, partition, ref)
+        found = self._read_head(db, partition, version_id)
+        if found is None:
+            raise self._not_found(ref)
+        head = found[1]
+        content = self._content(db, partition, version_id, head)
+        info = head.info(version_id)
+        return Version(**info.__dict__, content=content)
+
+    def __iter__(self) -> Iterator[Version]:
+        """Every version with its content, newest first, one content in
+        memory at a time. A version removed meanwhile is skipped."""
+        for info in self.all():
+            try:
+                yield self.get(info.id)
+            except VersionNotFound:
+                continue
+
+    # -- removing --
+
+    def remove(self, version_id: str) -> None:
+        """Remove one version by its id; the others keep their ids, and
+        ``-x`` closes the gap.
+
+        Raises:
+            ValueError: ``-x`` or a malformed id.
+            VersionNotFound: no such version.
+        """
+        _settings, db, partition = self._ready()
+        version_id = _validate_id(version_id)
+        found = self._read_head(db, partition, version_id)
+        if found is None:
+            name = head_name(self._scope, version_id)
+            if db.get(actor_id=partition, name=name) is None:
+                raise self._not_found(version_id)
+            # A head that does not parse: removed by its id, with whatever
+            # body rows carry that id.
+            prefix = body_prefix(self._scope, version_id)
+            bodies = (
+                db.get_range(
+                    actor_id=partition,
+                    lower=prefix,
+                    upper=upper_of(prefix),
+                    keys_only=True,
+                )
+                or {}
+            )
+            db.batch_delete(actor_id=partition, names=[name, *sorted(bodies)])
+        else:
+            self._delete_version(db, partition, version_id, found[1])
+        self._upkeep(db, partition)
+
+    def remove_all(self) -> int:
+        """Remove every version of the item (pinned ones too) and leave its
+        current value; return how many versions went. Body rows no head
+        names go too. The marker goes last, conditionally, so a take that
+        landed meanwhile stays listed."""
+        _settings, db, partition = self._ready()
+        return self._remove_all(db, partition)
+
+    def _remove_all(self, db: Any, partition: str) -> int:
+        raw = db.get(actor_id=partition, name=self._marker_name())
+        prefix = item_prefix(self._scope)
+        names = list(
+            (
+                db.get_range(
+                    actor_id=partition,
+                    lower=prefix,
+                    upper=upper_of(prefix),
+                    keys_only=True,
+                )
+                or {}
+            ).keys()
+        )
+        heads = [n for n in names if n.startswith(head_prefix(self._scope))]
+        doomed = self._rows_to_sweep(
+            names, {n[len(head_prefix(self._scope)) :] for n in heads}
+        )
+        if doomed:
+            db.batch_delete(actor_id=partition, names=doomed)
+        if raw is not None:
+            if not db.delete_if_value_equals(
+                actor_id=partition, name=self._marker_name(), value=raw
+            ):
+                self._upkeep(db, partition)
+        return len(heads)
+
+    def _rows_to_sweep(self, names: Any, versions: set[str]) -> list[str]:
+        """Of the item's row ``names``: the heads and bodies of ``versions``,
+        and body rows no head names whose id is older than the grace."""
+        prefix = item_prefix(self._scope)
+        heads = {
+            n[len(head_prefix(self._scope)) :]
+            for n in names
+            if n.startswith(head_prefix(self._scope))
+        }
+        doomed_heads: list[str] = []
+        doomed_bodies: list[str] = []
+        for name in names:
+            kind, _sep, tail = name[len(prefix) :].partition("/")
+            vid = tail.split("/", 1)[0]
+            if vid in versions:
+                (doomed_heads if kind == "h" else doomed_bodies).append(name)
+            elif kind == "c" and vid not in heads and _old_enough(vid):
+                doomed_bodies.append(name)
+        # Heads first, then bodies (as _delete_version): a reader racing it,
+        # or a fault between the two, sees no version rather than a head
+        # whose join fails.
+        return sorted(doomed_heads) + sorted(doomed_bodies)
+
+    # -- pins --
+
+    def pin(self, version_id: str) -> None:
+        """Keep a version past every trim, until ``unpin``, ``remove`` or a
+        purge.
+
+        Raises:
+            ValueError: ``-x`` or a malformed id.
+            VersionNotFound: no such version.
+            DbContention: the head kept changing (five lost compares);
+                nothing changed, repeat the call.
+        """
+        self._set_pin(version_id, True)
+
+    def unpin(self, version_id: str) -> None:
+        """Let the limit trim a version again. Raises as ``pin``."""
+        self._set_pin(version_id, False)
+
+    def _set_pin(self, version_id: str, pinned: bool) -> None:
+        _settings, db, partition = self._ready()
+        version_id = _validate_id(version_id)
+        name = head_name(self._scope, version_id)
+        for attempt in range(CONTENTION_TRIES):
+            if attempt:
+                _contention_pause()
+            found = self._read_head(db, partition, version_id)
+            if found is None:
+                raise self._not_found(version_id)
+            raw, head = found
+            if head.pin == pinned:
+                return
+            head.pin = pinned
+            if db.set_if_value_equals(
+                actor_id=partition, name=name, expected=raw, value=encode_head(head)
+            ):
+                return
+        raise DbContention(
+            f"version {'pin' if pinned else 'unpin'}", self._store.actor_id
+        )
+
+
+class ItemVersions(_History):
+    """The versions of a property or an attribute."""
+
+    def take(
+        self,
+        content: Any = CURRENT,
+        *,
+        metadata: dict[str, Any] | None = None,
+        max_versions: int | None = None,
+        timestamp: datetime | None = None,
+        pinned: bool = False,
+    ) -> VersionInfo:
+        """Store a version: ``content``, or the item's current value read
+        from the store when none is passed.
+
+        ``max_versions`` replaces the app-wide limit for this take; the take
+        then removes the unpinned versions older than the newest N, never the
+        one it wrote. ``timestamp`` (timezone-aware) is the time the content
+        is from; order is still the order of the takes. ``pinned`` keeps the
+        version past every trim.
+
+        Raises:
+            VersioningNotConfigured: versioning is off.
+            NothingToVersion: no content passed and the item does not exist.
+            ValueError: content a write would store as a delete (any falsy
+                value for an attribute, ``None`` and ``""`` for a property),
+                content that is not a JSON value, metadata that is not a JSON
+                object of at most 4 KB, a ``max_versions`` below 1 or a bool,
+                a naive timestamp.
+            VersionTooLarge: content over ``max_bytes``, or more than the
+                item's own row can hold on this backend.
+            DbError: a store fault before the version was stored.
+        """
+        settings, db, _partition = self._ready()
+        if content is CURRENT:
+            content = self._current(db)
+            if content is None:
+                raise NothingToVersion(
+                    f"{self._names!r} has no current value to version",
+                    item=self._names,
+                )
+        self._check_content(content)
+        clean, text = self._prepare_content(content)
+        self._check_row_fits(db, settings, clean)
+        return self._take(
+            clean,
+            text,
+            metadata=metadata,
+            position=None,
+            list_name=None,
+            max_versions=max_versions,
+            timestamp=timestamp,
+            pinned=pinned,
+        )
+
+    def _current(self, db: Any) -> Any:
+        """The current value, from the store (never an instance cache). An
+        expired attribute is absent."""
+        if self._kind == "p":
+            return db.get(actor_id=self._store.actor_id, name=self._names[0])
+        from .db import get_attribute
+
+        row = get_attribute(self._store._config).get_attr_strict(
+            actor_id=self._store.actor_id, bucket=self._names[0], name=self._names[1]
+        )
+        if not row:
+            return None
+        data = row.get("data")
+        return data if data else None
+
+    def _check_content(self, content: Any) -> None:
+        if self._kind == "p":
+            if content is None or content == "":
+                raise ValueError(
+                    f"A version of property {self._names[0]!r} cannot hold "
+                    f"{content!r}: written back, it would delete the property"
+                )
+            return
+        if not content:
+            raise ValueError(
+                f"A version of attribute {self._names!r} cannot hold "
+                f"{content!r}: written back, it would delete the attribute"
+            )
+
+    def _check_row_fits(self, db: Any, settings: Any, clean: Any) -> None:
+        cap = getattr(type(db), "MAX_ROW_BYTES", None)
+        if not isinstance(cap, int):
+            return
+        if self._kind == "p":
+            from .db.utils import serialize_property_value
+
+            encoded = serialize_property_value(clean) or ""
+            size = len(encoded.encode("utf-8")) + len(self._names[0].encode("utf-8"))
+        else:
+            size = len(json.dumps(clean).encode("utf-8")) + sum(
+                len(n.encode("utf-8")) for n in self._names
+            )
+        if size + _ROW_OVERHEAD_BYTES > cap:
+            raise VersionTooLarge(
+                f"Version content of {self._names!r} is more than the item's "
+                f"row holds on this backend ({cap} bytes)",
+                item=self._names,
+            )
+
+    def delete_with_versions(self) -> None:
+        """Delete the item and every version of it. The item's delete is
+        sent only when the store holds a value, so a repeat after a fault
+        finishes and sends no second delete diff."""
+        _settings, db, partition = self._ready()
+        if self._current(db) is not None:
+            if self._kind == "p":
+                if self._store._property_store is not None:
+                    del self._store._property_store[self._names[0]]
+                else:
+                    from .property import PropertyStore as CoreStore
+
+                    CoreStore(
+                        actor_id=self._store.actor_id, config=self._store._config
+                    )[self._names[0]] = None
+            else:
+                from .attribute import Attributes
+
+                Attributes(
+                    actor_id=self._store.actor_id,
+                    bucket=self._names[0],
+                    config=self._store._config,
+                ).delete_attr(self._names[1])
+        self._remove_all(db, partition)
+
+
+class ElementVersions(_History):
+    """The versions filed under a list element's key."""
+
+    def take(
+        self,
+        content: Any,
+        *,
+        metadata: dict[str, Any] | None = None,
+        position: int | None = None,
+        list_name: str | None = None,
+        max_versions: int | None = None,
+        timestamp: datetime | None = None,
+        pinned: bool = False,
+    ) -> VersionInfo:
+        """Store ``content`` (the element as the application passes it) with
+        the ``position`` and ``list_name`` it had. Limits, timestamp and pins
+        as for ``ItemVersions.take``.
+
+        Raises:
+            VersionRenamePending: the key's history is being renamed.
+            ValueError, VersionTooLarge, DbError: as ``ItemVersions.take``.
+        """
+        if position is not None and (
+            isinstance(position, bool) or not isinstance(position, int)
+        ):
+            raise ValueError("position must be an int or None")
+        if list_name is not None:
+            _validate_name(list_name, "list_name")
+        clean, text = self._prepare_content(content)
+        return self._take(
+            clean,
+            text,
+            metadata=metadata,
+            position=position,
+            list_name=list_name,
+            max_versions=max_versions,
+            timestamp=timestamp,
+            pinned=pinned,
+        )
+
+    def remove(self, version_id: str) -> None:
+        """As ``ItemVersions.remove``; refused while the key's history is
+        being renamed (``VersionRenamePending``): the version may already be
+        copied to the new key."""
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        super().remove(version_id)
+
+    def _set_pin(self, version_id: str, pinned: bool) -> None:
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        super()._set_pin(version_id, pinned)
+
+    def remove_all(self) -> int:
+        """As ``ItemVersions.remove_all``.
+
+        Raises:
+            VersionRenamePending: the key's history is being renamed; finish
+                the rename (repeat it), then remove under the new key.
+        """
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        return self._remove_all(db, partition)
+
+    def _refuse_pending_rename(self, db: Any, partition: str) -> None:
+        raw = db.get(actor_id=partition, name=self._marker_name())
+        if raw is None:
+            return
+        try:
+            pending = parse_marker(raw).renaming_to
+        except ValueError:
+            return
+        if pending is not None:
+            raise VersionRenamePending(
+                f"The history of {self._names!r} is being renamed to "
+                f"{pending!r}; repeat rename() to finish it",
+                pending_key=pending,
+                item=self._names,
+            )
+
+    def rename(self, new_key: str) -> int:
+        """Move every version to ``new_key``, with its id, timestamp, digest
+        and pin; return how many moved.
+
+        The new key is first recorded in the old key's marker, so a repeat
+        after a fault resumes; each version is copied (bodies, head) before
+        the old key's rows go, so every version is under at least one key at
+        any time.
+
+        Raises:
+            ValueError: an invalid key, or the key itself.
+            VersionKeyExists: ``new_key`` has other versions.
+            VersionRenamePending: a rename to another key is pending.
+            DbContention: the record lost five compares; nothing copied.
+        """
+        _settings, db, partition = self._ready()
+        new_key = _validate_name(new_key, "element key")
+        if new_key == self._names[-1]:
+            raise ValueError("rename() needs a key other than the current one")
+        target = ElementVersions(self._store, self._kind, (*self._names[:-1], new_key))
+        marker = self._marker_name()
+        # 1. The record.
+        fresh = False
+        for attempt in range(CONTENTION_TRIES + 1):
+            if attempt == CONTENTION_TRIES:
+                raise DbContention("version rename", self._store.actor_id)
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            current = parse_marker(raw) if raw is not None else None
+            if current is not None and current.renaming_to is not None:
+                if current.renaming_to != new_key:
+                    raise VersionRenamePending(
+                        f"The history of {self._names!r} is being renamed to "
+                        f"{current.renaming_to!r}",
+                        pending_key=current.renaming_to,
+                        item=self._names,
+                    )
+                break  # resume
+            if target._head_ids(db, partition):
+                raise VersionKeyExists(
+                    f"Key {new_key!r} already has versions", item=target.item
+                )
+            if current is None:
+                if not self._head_ids(db, partition):
+                    return 0
+                record = Marker(
+                    item=list(self._names), newest=None, renaming_to=new_key
+                )
+                if db.create_if_not_exists(
+                    actor_id=partition, name=marker, value=encode_marker(record)
+                ):
+                    fresh = True
+                    break
+                continue
+            current.renaming_to = new_key
+            if db.set_if_value_equals(
+                actor_id=partition,
+                name=marker,
+                expected=raw,
+                value=encode_marker(current),
+            ):
+                fresh = True
+                break
+        if fresh and target._head_ids(db, partition):
+            # A take on the target landed between the check above and the
+            # record: refuse, and take the record back.
+            self._withdraw_record(db, partition, new_key)
+            raise VersionKeyExists(
+                f"Key {new_key!r} already has versions", item=target.item
+            )
+        # 2 and 3. Copy each version (bodies, head), then remove only what
+        # was copied; read the old key again until it holds no head that
+        # was not copied (a take that slipped past the record). The old
+        # marker goes last, conditionally: a take that lands after it is
+        # gone stays under the old key, listed.
+        moved: set[str] = set()
+        copied = 0
+        for round_number in range(CONTENTION_TRIES):
+            if round_number:
+                _contention_pause()
+            pending = [vid for vid in self._head_ids(db, partition) if vid not in moved]
+            for vid in pending:
+                outcome = self._copy_to(db, partition, target, vid)
+                if outcome == "copied":
+                    copied += 1
+                if outcome != "wait":
+                    moved.add(vid)  # copied, or removed meanwhile
+            target._upkeep(db, partition)
+            self._remove_copied(db, partition, moved)
+            if any(vid not in moved for vid in self._head_ids(db, partition)):
+                continue
+            raw = db.get(actor_id=partition, name=marker)
+            if raw is None or db.delete_if_value_equals(
+                actor_id=partition, name=marker, value=raw
+            ):
+                return copied
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: the rename of %r to %r is unfinished "
+            "(%d copied; versions still arriving or the old marker kept "
+            "changing); repeat rename() to finish it.",
+            self._names,
+            new_key,
+            copied,
+        )
+        raise DbContention("version rename", self._store.actor_id)
+
+    def _remove_copied(self, db: Any, partition: str, moved: set[str]) -> None:
+        """Delete the old key's rows of the versions in ``moved``, and body
+        rows no head names once they are past the grace (a take in flight
+        writes its bodies first)."""
+        prefix = item_prefix(self._scope)
+        names = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        doomed = self._rows_to_sweep(list(names), moved)
+        if doomed:
+            db.batch_delete(actor_id=partition, names=doomed)
+
+    def _withdraw_record(self, db: Any, partition: str, new_key: str) -> None:
+        """Take a rename's record back, within the contention budget."""
+        marker = self._marker_name()
+        for attempt in range(CONTENTION_TRIES):
+            if attempt:
+                _contention_pause()
+            raw = db.get(actor_id=partition, name=marker)
+            if raw is None:
+                return
+            current = parse_marker(raw)
+            if current.renaming_to != new_key:
+                return
+            if current.newest is None and not self._head_ids(db, partition):
+                if db.delete_if_value_equals(
+                    actor_id=partition, name=marker, value=raw
+                ):
+                    return
+                continue
+            current.renaming_to = None
+            if db.set_if_value_equals(
+                actor_id=partition,
+                name=marker,
+                expected=raw,
+                value=encode_marker(current),
+            ):
+                return
+        logger.warning(
+            "VERSION_MARKER_CONTENTION: the rename record of %r to %r could not "
+            "be taken back; takes under %r raise VersionRenamePending until it "
+            "is. Do not repeat the rename while %r holds versions of its own: "
+            "remove them first, or repeat it to merge the two histories.",
+            self._names,
+            new_key,
+            self._names[-1],
+            new_key,
+        )
+
+    def _copy_to(
+        self, db: Any, partition: str, target: ElementVersions, vid: str
+    ) -> str:
+        """Copy one version to ``target``: ``"copied"``; ``"gone"`` when its
+        head was removed meanwhile; ``"wait"`` when its bodies are not all
+        there yet and its id is within the grace (a take in flight). A head
+        that does not parse, or one whose bodies are missing past the grace,
+        is copied as it is: it was already unreadable."""
+        name = head_name(self._scope, vid)
+        raw = db.get(actor_id=partition, name=name)
+        if raw is None:
+            return "gone"
+        try:
+            head = parse_head(raw)
+        except ValueError:
+            db.set(actor_id=partition, name=head_name(target._scope, vid), value=raw)
+            return "copied"
+        copied_head = Head(**{**head.__dict__, "item": list(target.item)})
+        if db.get(
+            actor_id=partition, name=head_name(target._scope, vid)
+        ) == encode_head(copied_head) and target._content_present(
+            db, partition, vid, copied_head
+        ):
+            return "copied"  # an earlier call copied it (a repeat after a fault)
+        if head.parts:
+            prefix = body_prefix(self._scope, vid)
+            rows = (
+                db.get_range(actor_id=partition, lower=prefix, upper=upper_of(prefix))
+                or {}
+            )
+            names = body_names(self._scope, vid, head.parts)
+            if any(n not in rows for n in names) and not _old_enough(vid):
+                return "wait"
+            for source, dest in zip(
+                names, body_names(target._scope, vid, head.parts), strict=True
+            ):
+                if source in rows:
+                    db.set(actor_id=partition, name=dest, value=rows[source])
+        head.item = list(target.item)
+        db.set(
+            actor_id=partition,
+            name=head_name(target._scope, vid),
+            value=encode_head(head),
+        )
+        return "copied"
+
+
+def library_bucket_check() -> Callable[[str], bool]:
+    """Whether a bucket can have versions (tests and operator tooling)."""
+    return _bucket_versionable

@@ -1602,3 +1602,15 @@ Web UI
 ------
 
 The UI detects list properties and provides dedicated list pages with item and metadata editing. See :doc:`web-ui` for template customization.
+
+History of an element (4.1)
+---------------------------
+
+With ``with_versioning()``, an element's earlier values are kept under a
+key the application passes, not in the list:
+``actor.versions.list_element(key)`` for property lists and
+``actor.versions.attribute_list_element(bucket, key)`` for attribute lists.
+Nothing about the list changes: its storage, its diffs and its handles are
+the same, and deleting or clearing the list keeps every history. Take the
+value a handle read before ``update_by_handle()``, and write a version back
+with the list's own calls. See :doc:`version-history` ("List elements").

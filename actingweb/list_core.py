@@ -48,6 +48,7 @@ from actingweb.property_list_span import (
     gen_age_seconds,
     head_draft,
     head_view,
+    join_parts,
     key_prefix,
     key_row_name,
     looks_like_envelope,
@@ -1296,14 +1297,9 @@ class ListCore:
         found = sum(1 for name in expected if name in rows)
         if set(rows) != set(expected):
             return None, found
-        joined = "".join(rows[name] for name in expected)
-        if encoded_size(joined) != span.bytes:
-            return None, found
-        if span.sha256 is not None and value_digest(joined) != span.sha256:
-            # Same length, wrong content (a body row restored from the wrong
-            # backup, say): never returned as the item.
-            return None, found
-        return joined, found
+        # A wrong length, or the same length with wrong content (a body row
+        # restored from the wrong backup, say), is never returned as the item.
+        return join_parts(rows, expected, span.bytes, span.sha256), found
 
     def _parse_head(self, raw: str, rank: str) -> Envelope | None:
         """``parse(raw)``, with a malformed envelope reported as the

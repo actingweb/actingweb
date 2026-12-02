@@ -16,6 +16,7 @@ from .trust_manager import TrustManager
 if TYPE_CHECKING:
     from ..attribute_list_store import AttributeListStore
     from ..config import Config
+    from ..versions import VersionStore
     from .authenticated_views import AuthenticatedActorView
     from .hooks import HookRegistry
 
@@ -70,6 +71,7 @@ class ActorInterface:
     ):
         self._core_actor = core_actor
         self._property_store: PropertyStore | None = None
+        self._version_store: VersionStore | None = None
         self._property_list_store = None  # Will be initialized on first access
         self._trust_manager: TrustManager | None = None
         self._subscription_manager: SubscriptionManager | None = None
@@ -339,6 +341,27 @@ class ActorInterface:
                 config=getattr(self._core_actor, "config", None),
             )
         return self._property_store
+
+    @property
+    def versions(self) -> "VersionStore":
+        """The actor's version history (4.1): explicit snapshots of its
+        properties, attributes and list elements. Calls raise
+        ``VersioningNotConfigured`` unless ``with_versioning()`` was called;
+        see ``docs/guides/version-history.rst``."""
+        from ..versions import VersionStore
+
+        if not self.id:
+            raise RuntimeError("Actor versions need an actor id")
+        # One store per interface: its partition check runs once.
+        store = self._version_store
+        if store is None or store.actor_id != self.id:
+            store = VersionStore(
+                self.id,
+                getattr(self._core_actor, "config", None),
+                property_store=self.properties,
+            )
+            self._version_store = store
+        return store
 
     @property
     def property_lists(self):

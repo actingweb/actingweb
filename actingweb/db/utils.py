@@ -157,3 +157,33 @@ def sanitize_json_data(data: Any, *, log_source: str = "") -> Any:
     else:
         # Primitives (int, float, bool, None) pass through unchanged
         return data
+
+
+def serialize_property_value(value: Any) -> str | None:
+    """Encode a property value the way every property write stores it.
+
+    A string is stored as it is, after its lone surrogates are replaced; any
+    other value is stored as its JSON text (``str(value)`` when JSON cannot
+    encode it). ``None`` is returned for a value a write stores as a delete:
+    ``None`` and ``""``. ``0``, ``False``, ``[]`` and ``{}`` encode to
+    non-empty JSON text and are stored.
+
+    ``DbProperty.set()`` and the conditional writes of both backends call
+    this one function, so a conditional write stores the bytes a plain
+    write stores.
+    """
+    import json
+
+    if value is not None and not isinstance(value, str):
+        try:
+            # Defensive sanitization of own data before JSON encoding
+            value = json.dumps(sanitize_json_data(value, log_source="property"))
+        except (TypeError, ValueError):
+            value = str(value)
+    elif isinstance(value, str):
+        # Surrogates in pre-serialized JSON strings bypass json.dumps
+        # sanitization and corrupt storage.
+        value = sanitize_json_data(value, log_source="property")
+    if not value:
+        return None
+    return str(value)

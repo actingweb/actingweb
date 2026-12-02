@@ -82,14 +82,20 @@ def lookup_backend(database: str) -> ModuleType:
 SYSTEM_ACTOR_PREFIX = "_actingweb_"
 
 
+# Version-history partitions (4.1); spelled here so this module does not
+# import the versions module.
+VER_SUFFIX = "$ver"
+
+
 def properties_table_empty(database: str) -> bool:
     """Whether the properties table holds no row of an actor's own.
 
     The library's system actors (``_actingweb_system``, ``_actingweb_oauth2``)
     store their rows in the properties table before the first request, so a
     store with no users still has some. Rows whose id starts with
-    ``_actingweb_`` do not count. One limited read; raises ``DbError`` on a
-    fault or a missing table.
+    ``_actingweb_`` do not count, and neither do version-history
+    partitions (``{actor_id}$ver``, 4.1): a version is never indexed. One
+    limited read; raises ``DbError`` on a fault or a missing table.
     """
     try:
         if database == "postgresql":
@@ -97,8 +103,9 @@ def properties_table_empty(database: str) -> bool:
 
             with get_connection() as conn, conn.cursor() as cur:
                 cur.execute(
-                    "SELECT 1 FROM properties WHERE NOT starts_with(id, %s) LIMIT 1",
-                    (SYSTEM_ACTOR_PREFIX,),
+                    "SELECT 1 FROM properties WHERE NOT starts_with(id, %s) "
+                    "AND right(id, 4) <> %s LIMIT 1",
+                    (SYSTEM_ACTOR_PREFIX, VER_SUFFIX),
                 )
                 return cur.fetchone() is None
         from actingweb.db.dynamodb.property import Property
@@ -108,7 +115,10 @@ def properties_table_empty(database: str) -> bool:
         # cap the total, and a system partition with 25 rows would then read
         # a populated store as empty.)
         for item in Property.scan(page_size=25, attributes_to_get=["id"]):
-            if not str(item.id).startswith(SYSTEM_ACTOR_PREFIX):
+            item_id = str(item.id)
+            if not item_id.startswith(SYSTEM_ACTOR_PREFIX) and not item_id.endswith(
+                VER_SUFFIX
+            ):
                 return False
         return True
     except Exception as e:  # folds DbError: reported

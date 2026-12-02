@@ -347,6 +347,23 @@ class TestAuthenticatedPropertyStore:
             assert "private_key" not in accessible_keys
 
 
+@pytest.mark.parametrize("peer_id", ["peer123", None])
+def test_the_property_view_has_no_conditional_write(peer_id):
+    """4.1 (version history plan): the conditional property writes are on
+    the owner's ``actor.properties`` only. The views handed to hooks and
+    tools for a peer, or for the owner, have none of the three names, so a
+    caller cannot reach the store unchecked through them."""
+    real = Mock()
+    auth_store = AuthenticatedPropertyStore(
+        real, AuthContext(peer_id=peer_id), "actor123", Mock()
+    )
+    for name in ("replace_if_equal", "set_if_absent", "delete_if_equal"):
+        with pytest.raises(AttributeError):
+            getattr(auth_store, name)
+    real.assert_not_called()
+    assert not real.method_calls
+
+
 def _list_store_evaluator(mock_get_evaluator, permission_by_op):
     """Configure the patched get_permission_evaluator() to resolve
     permission per-operation via `permission_by_op` (a dict or a callable

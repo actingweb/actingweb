@@ -44,6 +44,19 @@ Signature: ``func(actor, operation: str, value: Any, path: List[str]) -> Optiona
   does. An exception in a ``delete`` hook is logged and does **not** refuse
   the delete; only ``None`` does.
 
+Which Python calls run a property hook
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In Python, only a property's put runs a property hook:
+``actor.properties[name] = value`` and, since 4.1, the conditional
+``replace_if_equal`` and ``set_if_absent`` (whose hook runs before the
+compare, so also for a write that then loses). A Python delete
+(``del actor.properties[name]``, ``delete_if_equal``), every attribute call
+and every Python list call run none. The HTTP routes ask the hooks before
+they write. Version history calls (``actor.versions``) run no hook and
+register no diff; a hook can take a version itself
+(:doc:`../guides/version-history`, "Automatic versioning in a hook").
+
 List properties: the shapes of ``path`` and ``value``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

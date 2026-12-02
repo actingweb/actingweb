@@ -37,6 +37,7 @@ READ_ONLY: dict[str, list[str]] = {
     "actingweb-deletions": ["report"],
     "actingweb-peer-state": ["report"],
     "actingweb-check-ready": [],
+    "actingweb-versions": ["report"],
 }
 
 #: Every writing mode of every command.
@@ -55,6 +56,7 @@ WRITING: list[tuple[str, list[str]]] = [
     ("actingweb-deletions", ["resume", "--apply"]),
     ("actingweb-deletions", ["clear", "some-actor", "--apply"]),
     ("actingweb-peer-state", ["prune", "--apply"]),
+    ("actingweb-versions", ["purge", "--actor", "some-actor", "--apply"]),
 ]
 
 

@@ -84,6 +84,60 @@ PropertyStore Methods
 - ``delete(key)``: Remove property
 - ``update(mapping)``: Bulk update
 - ``to_dict()``: Convert to plain dict
+- ``replace_if_equal(key, expected, value)``, ``set_if_absent(key, value)``,
+  ``delete_if_equal(key, expected)`` (4.1): conditional writes, below
+
+Conditional writes (4.1)
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A conditional write happens only when the property holds what the caller
+read, and says whether it wrote:
+
+.. code-block:: python
+
+   read = actor.properties["profile"]           # the stored string
+   if not actor.properties.replace_if_equal("profile", read, new_profile):
+       ...                                      # another writer won; read again
+
+   actor.properties.set_if_absent("created_by", "import")
+   actor.properties.delete_if_equal("draft", read_draft)
+
+``expected`` is the stored string, as ``actor.properties[key]`` returns it
+(a value written as an object is stored as its JSON text); ``value`` is
+encoded as a plain write encodes it. ``False`` covers "holds something
+else" and "does not exist" alike, and drops the store object's cached value
+so the next read is from the store. A write that happened runs the put hook
+first (``replace_if_equal``, ``set_if_absent``; the hook's value is what is
+stored) and registers the diff the plain write registers; ``delete_if_equal``
+runs no hook, as a Python delete runs none. Versioning need not be on.
+
+Refused with ``ValueError`` before anything is written: a reverse-lookup
+indexed name (the conditional backend calls do no lookup maintenance; use a
+plain write), a ``list:`` name, a name with a control character, a value a
+write stores as a delete (``None``, ``""``), and an ``expected`` that is not
+a string. ``set_if_absent`` on a name a list holds raises
+``ListNameTakenError``. A fault raises ``DbError``; a diff fault after the
+write raises ``DbErrorAfterWrite``. The views handed to hooks and tools for
+a peer or a client (``as_peer()``, ``as_client()``) have no conditional
+write.
+
+The three names are methods, so ``actor.properties.replace_if_equal`` no
+longer reads a property of that name; ``actor.properties["replace_if_equal"]``
+does.
+
+Version history (4.1)
+---------------------
+
+``actor.versions`` keeps explicit snapshots of the actor's properties,
+attributes and list elements, once ``with_versioning()`` is configured:
+
+.. code-block:: python
+
+   item = actor.versions.property("profile")
+   info = item.take()                     # the current value
+   actor.properties["profile"] = item.get(info.id).content   # write it back
+
+See :doc:`../guides/version-history`.
 
 Trust and Subscriptions
 -----------------------

@@ -36,7 +36,8 @@ class StoreNotReady(RuntimeError):
 
     The base of :class:`UniqueCreatorNotReady`,
     :class:`PropertyLookupNotReady`, :class:`AttributeSchemaNotReady`,
-    :class:`EmailAsCreatorNotReady` and :class:`StoreLayoutNewer`.
+    :class:`PropertySchemaNotReady`, :class:`EmailAsCreatorNotReady` and
+    :class:`StoreLayoutNewer`.
     ``check_ready()`` raises the specific subclass when one check refuses
     and a plain ``StoreNotReady`` listing every message when more do, so an
     operator fixes them in one deploy window; catch this class to handle
@@ -79,6 +80,14 @@ class EmailAsCreatorNotReady(StoreNotReady):
     4.0 have not been moved to their stored email
     (``actingweb-unique-creators creator-to-email``), or the actor backend
     lacks ``rename_creator`` (see :meth:`ActingWebApp.check_ready`)."""
+
+
+class PropertySchemaNotReady(StoreNotReady):
+    """The properties table lacks what 4.1 reads through (see
+    :meth:`ActingWebApp.check_ready`): on PostgreSQL the byte-order name
+    index ``ix_properties_name_c`` is missing, INVALID (a build that failed
+    or is still running) or defined otherwise. Raised with versioning on or
+    off."""
 
 
 class StoreLayoutNewer(StoreNotReady):
@@ -847,6 +856,39 @@ class ActingWebApp:
             max_bytes=max_bytes,
         )
         self._apply_list_item_limits()
+        return self
+
+    def with_versioning(
+        self,
+        *,
+        max_versions: int | None = None,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> "ActingWebApp":
+        """Turn version history on (4.1): ``actor.versions`` keeps explicit
+        snapshots of properties, attributes and list elements, taken by the
+        application. Nothing is versioned automatically, and nothing is
+        stored until a take.
+
+        On PostgreSQL ``check_ready()`` then requires the index of revision
+        ``b8c9d0e1f2a3`` (``alembic upgrade head``). Turn it on only when
+        every process of the deployment runs 4.1: a 4.0.x process leaves
+        versions behind when it deletes an actor.
+
+        Args:
+            max_versions: The most versions a take leaves per item, pinned
+                versions aside; ``None`` (the default) keeps every version.
+                A take can pass its own.
+            max_bytes: The largest version content, as JSON text in bytes.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1.
+        """
+        self.get_config().configure_versioning(
+            max_versions=max_versions, max_bytes=max_bytes
+        )
         return self
 
     def with_list_item_limits(
@@ -1887,6 +1929,12 @@ class ActingWebApp:
           marker that ``actingweb-unique-creators creator-to-email
           --apply`` completed (one point read; an empty store marks itself
           ready). With the flag off nothing is read.
+        - **Properties table (4.1).** Raises :class:`PropertySchemaNotReady`
+          on PostgreSQL when the byte-order name index
+          ``ix_properties_name_c`` is missing, INVALID or defined otherwise:
+          run ``alembic upgrade head`` (revision ``b8c9d0e1f2a3``). It
+          applies to every PostgreSQL deployment, with versioning on or
+          off. On DynamoDB nothing is read.
 
         When more than one refuses, a single :class:`StoreNotReady` carries
         every message. Catch :class:`StoreNotReady` to handle any.
@@ -1900,6 +1948,7 @@ class ActingWebApp:
         self._check_store_layout_ready()
         refusals: list[StoreNotReady] = []
         for check in (
+            self._check_property_store_ready,
             self._check_property_lookup_ready,
             self._check_unique_creator_ready,
             self._check_attribute_schema_ready,
@@ -2154,6 +2203,38 @@ class ActingWebApp:
         if refusal is not None:
             raise StoreLayoutNewer(refusal)
         self._store_layout_checked = True
+
+    def _check_property_store_ready(self) -> None:
+        """The properties-table gate: on PostgreSQL, the byte-order name
+        index, whether versioning is on or off. Reads nothing on DynamoDB."""
+        if getattr(self, "_property_store_checked", False):
+            return
+        config = self.get_config()
+        if getattr(config, "database", None) == "postgresql":
+            from ..db.postgresql.property import (
+                NAME_INDEX_REVISION,
+                name_index_problems,
+            )
+
+            try:
+                problems = self._probe(name_index_problems)
+            except Exception as e:  # folds DbError: fails closed, like absence
+                raise PropertySchemaNotReady(
+                    "Whether the properties table is ready could not be checked "
+                    f"({e}); fix the database connection or permissions and "
+                    "start again.",
+                    unavailable=not _store_answered(e),
+                ) from e
+            if problems:
+                raise PropertySchemaNotReady(
+                    f"The properties table is not ready: {'; '.join(problems)}. "
+                    f"The index (revision {NAME_INDEX_REVISION}) must be built "
+                    "to completion before starting 4.1; every PostgreSQL "
+                    "deployment needs it, with versioning on or off (the 4.1 "
+                    "migration guide, https://actingweb.readthedocs.io/en/latest/"
+                    "docs/migration/v4.1.html)."
+                )
+        self._property_store_checked = True
 
     def _check_attribute_schema_ready(self) -> None:
         if getattr(self, "_attribute_schema_checked", False):

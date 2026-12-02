@@ -524,6 +524,7 @@ def test_app(docker_services, setup_database, worker_info):  # pylint: disable=u
         enable_oauth=True,
         enable_mcp=True,
         enable_devtest=True,
+        versioning=True,
     )
     # The app's config, for fixtures that act through the library (an
     # owner's OAuth2 client, which no HTTP route creates).

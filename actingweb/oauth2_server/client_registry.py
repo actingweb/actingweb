@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 from .. import attribute
 from .. import config as config_class
 from ..client_text import sanitize_client_name
-from ..constants import CLIENT_INDEX_BUCKET, OAUTH2_SYSTEM_ACTOR
+from ..constants import CLIENT_INDEX_BUCKET, MCP_CLIENTS_BUCKET, OAUTH2_SYSTEM_ACTOR
 from ..db.exceptions import DbError
 from ..secret_compare import secret_equals
 
@@ -174,7 +174,9 @@ class MCPClientRegistry:
     def __init__(self, config: config_class.Config):
         self.config = config
         # Use Attributes system for private storage instead of underscore properties
-        self.clients_bucket = "mcp_clients"  # Private attribute bucket for client data
+        self.clients_bucket = (
+            MCP_CLIENTS_BUCKET  # Private attribute bucket for client data
+        )
 
     def register_client(
         self, actor_id: str, registration_data: dict[str, Any]
@@ -451,7 +453,7 @@ class MCPClientRegistry:
         try:
             # Use the proper ActingWeb pattern with attribute buckets
             bucket = attribute.Attributes(
-                actor_id=actor_id, bucket="mcp_clients", config=self.config
+                actor_id=actor_id, bucket=MCP_CLIENTS_BUCKET, config=self.config
             )
 
             # Get all client attributes from the bucket (a listing for display)
@@ -711,7 +713,7 @@ class MCPClientRegistry:
         try:
             # Use the proper ActingWeb pattern with attribute buckets
             bucket = attribute.Attributes(
-                actor_id=actor_id, bucket="mcp_clients", config=self.config
+                actor_id=actor_id, bucket=MCP_CLIENTS_BUCKET, config=self.config
             )
 
             # Store client data in the bucket
@@ -799,7 +801,7 @@ class MCPClientRegistry:
 
             # Load the actual client data from the actor's bucket
             client_bucket = attribute.Attributes(
-                actor_id=actor_id, bucket="mcp_clients", config=self.config
+                actor_id=actor_id, bucket=MCP_CLIENTS_BUCKET, config=self.config
             )
             client_attr = client_bucket.get_attr(name=client_id)
             if not client_attr or "data" not in client_attr:

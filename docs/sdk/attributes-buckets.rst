@@ -321,6 +321,19 @@ convert, and check with ``actingweb-verify-property-lists --attributes --bucket
 revision ``a7b8c9d0e1f2`` (``check_ready()`` raises ``AttributeSchemaNotReady``
 until it is applied).
 
+Version history (4.1)
+---------------------
+
+With ``with_versioning()``, ``actor.versions.attribute(bucket, name)`` keeps
+explicit versions of an attribute (its data only, not its timestamp or TTL)
+and ``actor.versions.attribute_list_element(bucket, key)`` those of an
+attribute-list element. ``delete_bucket()`` and ``Buckets.delete()`` remove
+a bucket's versions first; a fault there raises before any of the bucket's
+rows go. Replica buckets (``remote:``) and the library's own buckets (every
+``_`` bucket, and the ``mcp_`` and ``spa_`` buckets below) have no versions.
+Write a version back with ``conditional_update_attr(..., strict=True)`` or
+``create_attr_if_absent()``; see :doc:`../guides/version-history`.
+
 Complete Bucket Reference
 -------------------------
 

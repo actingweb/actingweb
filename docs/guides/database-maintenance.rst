@@ -144,6 +144,42 @@ tombstone, one point read of the tombstone (an expired one is skipped) and
 one actor-row read; ``resume`` adds one full wipe per stalled actor, and the
 same two reads again per unfinished one.
 
+Version History (4.1)
+---------------------
+
+``actingweb-versions`` reports and erases version history
+(:doc:`version-history`), with versioning on or off and without the
+application's builder. Run it with the application's environment, as every
+operator command:
+
+.. code-block:: bash
+
+   # Items, versions, content bytes and orphan body rows, per actor
+   actingweb-versions report --actor <actor_id>
+   actingweb-versions report                 # every actor with versions (a table scan)
+
+   # Erase: a dry run first, then --apply
+   actingweb-versions purge --actor <actor_id>
+   actingweb-versions purge --ids-file erasure-requests.txt --live --apply
+
+Each id is printed as ``live`` or ``gone``. A live actor's history is erased
+only with ``--live`` (an erasure request); a gone actor's rows are what a
+take that raced its delete, or a 4.0.x process that deleted it, left behind.
+``actingweb-deletions resume`` purges the versions of an unfinished deletion
+before it marks it finished.
+
+``actingweb-check-ready --versioning`` reports the version-history gate (on
+PostgreSQL, the index ``ix_properties_name_c`` of revision
+``b8c9d0e1f2a3``) after the store-layout gate; without the flag the gate is
+not reported, as the application does not apply it without
+``with_versioning()``.
+
+Version rows are rows of the properties table: full-table scans (the orphan
+report, the reverse-lookup backfill, ``report`` without ``--actor``) read
+them and grow with history. A backup or copy of one actor includes its
+partitions ``{actor_id}$ver`` and ``{actor_id}$aux``; version rows written
+after an actor is created under a supplied id are cleared by that create.
+
 Peer State Written Before 4.0
 ------------------------------
 
@@ -875,6 +911,11 @@ that raw key once its actor is gone. An attribute list's side rows are
 different: they live in the bucket ``<bucket>$aux`` under the actor's own
 id (4.0), so they are attribute rows like any other, deleted with the
 actor's buckets and reported under the actor id when orphaned.
+An actor's version-history partition (``{actor_id}$ver``, 4.1) is treated
+the same way: it belongs to its actor and is reported under that raw key
+once the actor is gone (a take that raced the actor's delete, or a 4.0.x
+process that deleted the actor). ``actingweb-versions purge`` removes it
+(below).
 
 Its operational envelope is different enough from the rest of this guide to
 call out explicitly:

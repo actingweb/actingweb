@@ -192,6 +192,30 @@ PENDING_ADOPTION_BUCKET = "_pending_adoptions"
 # DELETED_ACTORS_STORE, not under the deleted actor itself.
 DELETED_ACTORS_BUCKET = "_deleted_actors"
 
+# Buckets the OAuth2 server and the SPA session keep per actor. They predate
+# the "_" convention above, so they are named here: version history (4.1)
+# refuses them, as it refuses every "_" bucket and every "mcp_" and "spa_"
+# bucket.
+MCP_TOKENS_BUCKET = "mcp_tokens"
+MCP_REVOKED_CHAINS_BUCKET = "mcp_revoked_chains"
+MCP_PENDING_AUTHORIZATIONS_BUCKET = "mcp_pending_authorizations"
+MCP_CLIENTS_BUCKET = "mcp_clients"
+SPA_ACCESS_TOKENS_BUCKET = "spa_access_tokens"
+SPA_REFRESH_TOKENS_BUCKET = "spa_refresh_tokens"
+SPA_REVOKED_CHAINS_BUCKET = "spa_revoked_chains"
+LIBRARY_BUCKET_PREFIXES = ("_", "mcp_", "spa_")
+LIBRARY_BUCKETS = frozenset(
+    {
+        MCP_TOKENS_BUCKET,
+        MCP_REVOKED_CHAINS_BUCKET,
+        MCP_PENDING_AUTHORIZATIONS_BUCKET,
+        MCP_CLIENTS_BUCKET,
+        SPA_ACCESS_TOKENS_BUCKET,
+        SPA_REFRESH_TOKENS_BUCKET,
+        SPA_REVOKED_CHAINS_BUCKET,
+    }
+)
+
 # TTL Values for Attribute Storage (in seconds)
 # =============================================
 # These define how long different data types should persist before

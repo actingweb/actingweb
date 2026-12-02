@@ -9,9 +9,11 @@ tail read costs the whole list's range Query.
 
 The design is open in three places, which is why it was cut from the plan:
 
-- **PostgreSQL ordering.** The `properties` table has no `COLLATE "C"`
-  index on `name` (`db/postgresql/schema.py`), so a range read in rank
-  order needs an index revision (and its migration) to be bounded.
+- **PostgreSQL ordering.** Met by 4.1.0: revision `b8c9d0e1f2a3` adds
+  `ix_properties_name_c` on `(id, name COLLATE "C")`
+  (`thoughts/plans/2026-11-26-version-history-and-restore.md`, Phase 1).
+  `check_ready()` requires it only with versioning on; a bounded list read
+  that relies on it must require it too (or work without it, slower).
 - **The handle contract for paging across requests.** `list_core.py` says a
   rank is "never persist or transmit one"; a page cursor that crosses a
   request is exactly that. Either a cursor format the library owns

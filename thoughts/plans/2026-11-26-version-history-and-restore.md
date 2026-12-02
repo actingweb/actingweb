@@ -1,7 +1,7 @@
 ---
 status: done
 approved: 2026-12-01 by Greger Wedel (owner)
-verified: thoughts/verifications/2026-12-01-version-history-and-restore-3.md
+verified: thoughts/verifications/2026-12-02-version-history-and-restore-4.md
 spec_merged: 2026-12-01
 iterations: thoughts/plans/2026-11-26-version-history-and-restore.iterations.md
 ---

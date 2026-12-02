@@ -68,6 +68,12 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   `get(-x)`, which count valid heads. [plan+test]
   `::test_a_malformed_newest_head_is_skipped` (plans/2026-12-02-bounded-list-read.md, AC-36)
 
+- **VHS-19** — A bounded read that meets a run of malformed head rows
+  longer than it covers (about 1,000) raises `VersionHeadsUnreadable`
+  instead of answering short, reads no further, and keeps the marker.
+  [plan+test] `tests/test_versions_store.py::TestBoundedListing::test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker`
+  (plans/2026-12-02-bounded-list-read.md, AC-38; iterations entry 1)
+
 ## Writing back
 
 - **VHS-8** — There is no restore call. The content read from a version,
@@ -133,6 +139,3 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   grace mints ids that look old enough to sweep (second verification, note).
 - Two takes that draw equal 64-bit random parts and mint one id (accepted,
   iteration 16).
-- VHS-15/16: past the pass cap (about 1,000 malformed newest heads) a
-  bounded read answers short as if at the end (verification 2026-12-02,
-  Issue 1).

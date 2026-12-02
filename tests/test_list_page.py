@@ -529,3 +529,21 @@ def test_an_empty_page_of_deleted_spanned_items_keeps_its_markers(
     assert page.items == [] and page.has_older is True
     assert page.older is not None
     assert _ids(_list(config).page(5, before=page.older)) == [0]
+
+
+@pytest.mark.property_only("a v1 sibling is a property list")
+def test_a_capped_page_is_marked_truncated(
+    store: dict[Any, Any], config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-28: the pass cap stops a page early and says so; a page read to
+    its limit or to the list's end does not."""
+    from actingweb import list_core
+
+    _seeded(config, 6)
+    assert _list(config).page(3).truncated is False  # to its limit
+    assert _list(config).page(50).truncated is False  # to the end
+    for base in ("b", "c", "d"):  # three v1 blocks above every rank
+        _seed_list(store, ACTOR, f"{NAME}-#{base}", ["v1"])
+    monkeypatch.setattr(list_core, "_PAGE_MAX_PASSES", 2)
+    page = _list(config).page(3)
+    assert page.truncated is True and page.items == []

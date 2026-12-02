@@ -1487,8 +1487,9 @@ class TestBoundedListing:
     def test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker(
         self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Outside voice on Phase 2 (High): past the pass cap the listing
-        reads no further and the marker sync deletes nothing."""
+        """AC-38 (iteration 1): past the pass cap a bounded read raises
+        VersionHeadsUnreadable instead of answering short, reads no
+        further, and the marker sync deletes nothing."""
         item, ids = self._five(actor)
         monkeypatch.setattr(versions_module, "HEAD_PAGE_PASSES", 1)
         monkeypatch.setattr(versions_module, "HEAD_PAGE_GROW", 1)
@@ -1496,7 +1497,10 @@ class TestBoundedListing:
             _plant_head(config, actor, f"99999999{n:05d}-ffffffffffffffff", "bad")
         patcher, lowers, _limits = _record_head_reads(config)
         with patcher:
-            assert item.all(limit=1) == []  # short, bounded
+            with pytest.raises(versions_module.VersionHeadsUnreadable):
+                item.all(limit=1)
+            with pytest.raises(versions_module.VersionHeadsUnreadable):
+                item.get(-1)
             item._upkeep(*item._ready()[1:])  # pyright: ignore[reportPrivateUsage]
         assert not any("/h/" in low for low in lowers)
         assert _v(actor).properties()[0].newest.id == ids[4]

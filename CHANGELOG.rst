@@ -70,7 +70,9 @@ ADDED
   rows, whatever the history's length; ``all(limit=n, before=id)`` returns
   those older than ``id``, so ``before=page[-1].id`` pages back and a short
   page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
-  ``all()`` without arguments is unchanged.
+  ``all()`` without arguments is unchanged. A bounded read that meets a
+  run of malformed head rows longer than it covers (about 1,000) raises
+  ``VersionHeadsUnreadable`` rather than answer short.
 
 - **Version history: an application can keep explicit snapshots of a
   property, an attribute or a list element and write one back.**

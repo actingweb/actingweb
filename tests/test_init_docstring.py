@@ -46,6 +46,7 @@ def test_init_all_unchanged():
         "NothingToVersion",
         "NotVersionable",
         "VersionNotFound",
+        "VersionHeadsUnreadable",
         "VersionTooLarge",
         "VersionKeyExists",
         "VersionRenamePending",

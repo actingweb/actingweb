@@ -148,6 +148,12 @@ class VersionNotFound(VersioningError, LookupError):
     """No version with that id, or a ``-x`` past the history."""
 
 
+class VersionHeadsUnreadable(VersioningError):
+    """A bounded read (``all(limit=)``, ``get(-x)``) met a run of malformed
+    head rows longer than it reads: it raises rather than answer short.
+    ``all()`` without a limit still lists the history."""
+
+
 class VersionTooLarge(VersioningError, ValueError):
     """Content over ``max_bytes``, or more than the item's own row holds."""
 
@@ -1047,8 +1053,21 @@ class _History:
         self, db: Any, partition: str, count: int, before: str | None = None
     ) -> list[tuple[str, Head]]:
         """Up to ``count`` valid heads, newest first, older than ``before``
-        when given (see ``_newest_heads_bounded``)."""
-        return self._newest_heads_bounded(db, partition, count, before)[0]
+        when given (see ``_newest_heads_bounded``).
+
+        Raises:
+            VersionHeadsUnreadable: the pass cap stopped the read short of
+                ``count`` (never an answer that reads as the end).
+        """
+        heads, capped = self._newest_heads_bounded(db, partition, count, before)
+        if capped:
+            raise VersionHeadsUnreadable(
+                f"The history of {self._names!r} has a run of malformed head "
+                f"rows longer than a bounded read covers; list it with all() "
+                f"or remove the malformed rows",
+                item=self._names,
+            )
+        return heads
 
     def _newest_heads_bounded(
         self, db: Any, partition: str, count: int, before: str | None = None
@@ -1455,6 +1474,8 @@ class _History:
         Raises:
             ValueError: ``limit`` not an int from 1 to 1,000, ``before``
                 malformed, or ``before`` without ``limit``.
+            VersionHeadsUnreadable: a run of malformed head rows longer
+                than a bounded read covers (about 1,000) stopped it.
         """
         if limit is not None and (
             isinstance(limit, bool)

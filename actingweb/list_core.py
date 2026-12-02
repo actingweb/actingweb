@@ -3913,9 +3913,9 @@ class ListCore:
         deleted between its head read and its body read is left out, so a
         page can be short of ``limit`` with more items beyond; trust
         ``has_older`` / ``has_newer``, not the count. ``truncated`` with no
-        entries means a run of foreign rows (pre-4.0 lists named
-        ``{name}-#…``) longer than the pass cap: run ``compact()`` or
-        ``verify()`` on the list.
+        entries means a run of foreign rows longer than the pass cap: other,
+        pre-4.0 v1 lists named ``{name}-#…``, which this list's
+        ``compact()`` never touches. Migrate or delete those lists.
 
         A marker is a position, not an identity: an item inserted into a
         range already read is not returned later, an identical item

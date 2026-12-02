@@ -68,6 +68,7 @@ __all__ = [
     "NothingToVersion",
     "NotVersionable",
     "VersionNotFound",
+    "VersionHeadsUnreadable",
     "VersionTooLarge",
     "VersionKeyExists",
     "VersionRenamePending",
@@ -109,6 +110,7 @@ from .property_list import (
 from .versions import (
     NothingToVersion,
     NotVersionable,
+    VersionHeadsUnreadable,
     VersioningError,
     VersioningNotConfigured,
     VersioningNotReady,

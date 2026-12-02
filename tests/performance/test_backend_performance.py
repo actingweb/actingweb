@@ -653,9 +653,21 @@ class TestListPagePerformance:
     """``page(20)`` beside ``to_list()`` on a 10,000-item list."""
 
     def test_page_of_a_long_list(
-        self, benchmark: Any, backend_name: str, paged_lists: Any
+        self,
+        benchmark: Any,
+        backend_name: str,
+        paged_lists: Any,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         long, short = paged_lists
+        if backend_name == "dynamodb":
+            from tests._read_counters import count_dynamodb_operations
+
+            counts = count_dynamodb_operations(monkeypatch)
+            long.page(20)
+            print(f"\ndynamodb page(20) of 10,000: {counts.scanned} rows scanned")
+            assert counts.scanned <= 22
+            monkeypatch.undo()
         start = time.perf_counter()
         for _ in range(20):
             assert len(short.page(20).items) == 20

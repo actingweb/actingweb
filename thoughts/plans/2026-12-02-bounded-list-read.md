@@ -2,6 +2,7 @@
 status: done
 verified: thoughts/verifications/2026-12-02-bounded-list-read.md
 spec_merged: 2026-12-02
+iterations: thoughts/plans/2026-12-02-bounded-list-read.iterations.md
 approved: 2026-12-02 by Greger Wedel (owner)
 ---
 
@@ -275,6 +276,10 @@ before it merges. Release: 4.1.0, a minor, together with #194.
   versions are listed like any other. A `before` id from another item's
   history pages from that position in this one (ids are positions in
   take order); documented.
+- **AC-38** (added in iteration 1: verification 2026-12-02, Issue 1) — When
+  a bounded version read (`all(limit=)`, `get(-x)`) meets a run of malformed
+  head rows longer than it covers, it raises `VersionHeadsUnreadable`
+  rather than answer short, reads no further, and the marker is kept.
 
 ## Traceability
 
@@ -299,7 +304,7 @@ before it merges. Release: 4.1.0, a minor, together with #194.
 | AC-17 | 2 | `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` | Passing |
 | AC-18 | 2 | `tests/test_list_page.py::test_an_updated_marked_item_returns_on_after` | Passing |
 | AC-19 | 2 | `tests/test_list_page.py::test_compact_between_pages_is_not_detected` (precondition: ranks moved) | Passing |
-| AC-20 | Prerequisite (#194) | `tests/integration/test_versions_pg_index.py`: `::test_start_without_versioning_ignores_the_index` inverted to `::test_start_without_versioning_is_refused_without_the_index`; `::test_start_is_refused_without_the_index` and `::test_an_invalid_index_is_refused` with `PropertySchemaNotReady` (`:132` no longer asserts `VersioningNotReady`); `::test_an_index_with_another_definition_is_refused`; `::test_a_build_waiting_on_an_older_transaction_is_named` | Passing (#194) |
+| AC-20 | Prerequisite (#194) | `tests/integration/test_versions_pg_index.py`: `::test_start_without_versioning_ignores_the_index` inverted to `::test_start_without_versioning_is_refused_without_the_index`; `::test_start_is_refused_without_the_index` and `::test_an_invalid_index_is_refused` with `PropertySchemaNotReady` (`:132` no longer asserts `VersioningNotReady`); `::test_an_index_with_another_definition_is_refused`; (#194 folded "a build waiting on an older transaction" into the INVALID message; `::test_an_invalid_index_is_refused` covers it) | Passing (#194) |
 | AC-21 | 1 | `tests/test_attribute_list_seams.py::test_a_backend_without_the_list_primitives_is_refused_by_name` (extended); `::test_a_property_backend_without_the_page_read_is_refused` | Passing |
 | AC-23 | 2 | `tests/test_list_page.py::test_an_identical_reappend_is_not_returned` | Passing |
 | AC-24 | 2 | `tests/test_list_page.py::test_an_empty_after_page_keeps_the_position` | Passing |
@@ -316,6 +321,7 @@ before it merges. Release: 4.1.0, a minor, together with #194.
 | AC-35 | 1 | `tests/test_versions_store.py::test_bad_limit_or_before_is_refused` (parametrised) | Passing |
 | AC-36 | 1 | `tests/test_versions_store.py::test_a_malformed_newest_head_is_skipped` (`limit=1` and `get(-1)`) | Passing |
 | AC-37 | 1 | `tests/test_versions_races.py::TestDuringARename::test_a_limited_listing_matches_the_unlimited_one`; `tests/test_versions_store.py::test_pinned_versions_are_listed`, `::test_before_from_another_history` | Passing |
+| AC-38 | iteration 1 | `tests/test_versions_store.py::TestBoundedListing::test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker` | Passing |
 
 ## Spec Delta
 
@@ -602,7 +608,8 @@ by its catalog shape, and each refusal names a fix that works at head.
   dispositions, fixed in the Phase 2 commit:
   - Medium: past the pass cap `_newest_heads` answered short, so `get(-1)`
     could miss and `_sync_marker` could delete a marker that still had
-    heads. Fixed: past the cap it reads every head (`_heads`) instead;
+    heads. Fixed first by reading every head past the cap (superseded in
+    Phase 2: unbounded; then iteration 1: `VersionHeadsUnreadable`);
     regression test `TestBoundedListing::test_a_run_of_malformed_heads_past_the_cap_hides_nothing`
     (fails without the fallback).
   - Medium: the start-up check passed when the property backend could not

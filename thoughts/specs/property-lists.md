@@ -172,8 +172,8 @@ list routes and a spanned item's head fields.
 - **PLS-37** — A page stopped early by a pass or scan cap has `truncated`
   true. Its markers come from the entries returned, or from the chosen
   positions when every chosen spanned item vanished during the read.
-  [plan] (plans/2026-12-02-bounded-list-read.md, AC-28; the page-level test is missing: verification
-  2026-12-02, Issue 2)
+  [plan+test] `tests/test_list_page.py::test_a_capped_page_is_marked_truncated`
+  (plans/2026-12-02-bounded-list-read.md, AC-28; iterations entry 2)
 
 ## Limits
 
@@ -260,4 +260,3 @@ list routes and a spanned item's head fields.
   only the value is pinned.
 - A property list with an unparsable meta row is still refused by
   `delete()` (as before 4.0).
-- PLS-37: `truncated` true on a page (verification 2026-12-02, Issue 2).

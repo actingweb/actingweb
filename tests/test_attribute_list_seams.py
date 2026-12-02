@@ -149,13 +149,42 @@ class TestCheckReady:
 
         config, _ = env
         base = config.DbAttribute.DbAttribute
-        lacking = type("Lacking", (base,), {"put_attr": None, "get_attr_range": None})
+        lacking = type(
+            "Lacking",
+            (base,),
+            {"put_attr": None, "get_attr_range": None, "get_attr_range_page": None},
+        )
         config.DbAttribute.DbAttribute = lacking
         app = self._app(config)
         with pytest.raises(AttributeSchemaNotReady) as caught:
             app._check_attribute_schema_ready()  # pyright: ignore[reportPrivateUsage]
         assert "get_attr_range" in str(caught.value)
         assert "put_attr" in str(caught.value)
+        assert "get_attr_range_page" in str(caught.value)
+        assert "stored and read through" in str(caught.value)
+
+    def test_a_property_backend_without_the_page_read_is_refused(
+        self, env, monkeypatch
+    ):
+        """AC-21: a custom property backend without ``get_range_page`` is
+        refused at start-up, on any database, naming the method."""
+        from actingweb.interface.app import PropertySchemaNotReady
+
+        config, _ = env
+        base = config.DbProperty.DbProperty
+        monkeypatch.setattr(
+            config.DbProperty,
+            "DbProperty",
+            type("LackingPage", (base,), {"get_range_page": None}),
+        )
+        app = self._app(config)
+        app.get_config().database = "dynamodb"
+        with pytest.raises(PropertySchemaNotReady) as caught:
+            app._check_property_store_ready()  # pyright: ignore[reportPrivateUsage]
+        assert "get_range_page" in str(caught.value)
+        monkeypatch.setattr(config.DbProperty, "DbProperty", base)
+        app._property_store_checked = False  # pyright: ignore[reportPrivateUsage]
+        app._check_property_store_ready()  # pyright: ignore[reportPrivateUsage]
 
     def test_a_complete_backend_passes(self, env):
         config, _ = env

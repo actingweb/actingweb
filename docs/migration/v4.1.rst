@@ -88,10 +88,21 @@ What applies without opting in
 Custom database backends
 ========================
 
-No new protocol method. Version history uses ``get``, ``set``,
-``get_range``, ``get_last_in_range``, ``batch_delete`` and the three
-conditional property calls, which every backend has; ``get_range`` and
-``get_last_in_range`` must compare names in byte order, as
+**Behavior change: two new methods, checked at start-up.** A custom
+backend implements ``DbPropertyProtocol.get_range_page`` and
+``DbAttributeProtocol.get_attr_range_page``: a page of at most ``limit``
+rows of a name range, forward or (``reverse=True``) backward, starting
+after ``exclusive_start`` when given, as ``(rows, continuation)``. Rows are
+``(name, value)`` pairs (``(name, data)`` for attributes) in byte order;
+``continuation`` is ``None`` unless the read stopped early, and then names
+the last row scanned. A fault raises ``DbError``. ``integrate_*`` and
+``actingweb-check-ready`` refuse a backend that lacks either, naming it
+(``PropertySchemaNotReady``, ``AttributeSchemaNotReady``); the built-in
+backends have both.
+
+Version history otherwise uses ``get``, ``set``, ``get_range``,
+``get_last_in_range``, ``batch_delete`` and the three conditional property
+calls; every range read must compare names in byte order, as
 ``DbPropertyProtocol`` states.
 
 Rolling back

@@ -8,6 +8,15 @@ Unreleased
 CHANGED
 ~~~~~~~
 
+- **A custom database backend needs two new read methods.** Bounded
+  version listings read a page of a name range through
+  ``DbPropertyProtocol.get_range_page`` and
+  ``DbAttributeProtocol.get_attr_range_page``. **Behavior change:** start-up
+  (``integrate_*``, ``actingweb-check-ready``) refuses a property or
+  attribute backend without them, naming the method; the built-in DynamoDB
+  and PostgreSQL backends have both. Check: a custom backend implements
+  them as the 4.1 migration guide, "Custom database backends", describes.
+
 - **Breaking: three property names now read as methods.**
   ``actor.properties.replace_if_equal``, ``.set_if_absent`` and
   ``.delete_if_equal`` are the new conditional writes (ADDED below), so
@@ -42,6 +51,13 @@ CHANGED
 
 ADDED
 ~~~~~
+
+- **A version listing can be bounded and paged.** ``all(limit=n)``
+  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
+  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
+  those older than ``id``, so ``before=page[-1].id`` pages back and a short
+  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
+  ``all()`` without arguments is unchanged.
 
 - **Version history: an application can keep explicit snapshots of a
   property, an attribute or a list element and write one back.**

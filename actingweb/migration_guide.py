@@ -1,16 +1,28 @@
-"""Where the migration guide for this release is, for the library's messages.
+"""Where the migration guides are, for the library's messages.
 
-A message that tells a reader to act names a section of the guide through
-:func:`guide_section`, so renaming the guide is one edit here and
+A message that tells a reader to act names a section of a guide through
+:func:`guide_section`, so renaming a guide is one edit here and
 ``tests/test_migration_guide.py`` can check that every quoted section is a
-heading of the guide. The URL is what a ``pip`` user can open; the path is
+heading of that guide. The URL is what a ``pip`` user can open; the path is
 the file in the source tree.
 """
 
-GUIDE_PATH = "docs/migration/v4.0.rst"
-GUIDE_URL = "https://actingweb.readthedocs.io/en/latest/docs/migration/v4.0.html"
+_DOCS = "https://actingweb.readthedocs.io/en/latest/docs/migration"
+
+#: Release to (source path, URL) of its migration guide.
+GUIDES: dict[str, tuple[str, str]] = {
+    "4.0": ("docs/migration/v4.0.rst", f"{_DOCS}/v4.0.html"),
+    "4.1": ("docs/migration/v4.1.rst", f"{_DOCS}/v4.1.html"),
+}
+
+GUIDE_PATH, GUIDE_URL = GUIDES["4.0"]
 
 
-def guide_section(title: str) -> str:
-    """``title`` as a pointer into the guide, for an error or log message."""
-    return f'the migration guide, "{title}" ({GUIDE_URL})'
+def guide_section(title: str, release: str = "4.0") -> str:
+    """``title`` as a pointer into ``release``'s guide, for an error or log
+    message."""
+    _path, url = GUIDES[release]
+    which = (
+        "the migration guide" if release == "4.0" else f"the {release} migration guide"
+    )
+    return f'{which}, "{title}" ({url})'

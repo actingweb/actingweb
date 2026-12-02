@@ -101,6 +101,24 @@ PG_READS: list[tuple[str, str, str, dict[str, Any], Any]] = [
 ]
 
 
+class TestPostgresRangePageFaults:
+    """The 4.1 paged reads raise DbError on a fault (bounded read plan,
+    AC-26)."""
+
+    def test_property_page(self) -> None:
+        module = _pg_module("property")
+        obj = module.DbProperty(indexed_properties=["email"])
+        with mock.patch.object(module, "get_connection", _pg_down):
+            with pytest.raises(DbError):
+                obj.get_range_page("a", "l", "m", limit=5)
+
+    def test_attribute_page(self) -> None:
+        module = _pg_module("attribute")
+        with mock.patch.object(module, "get_connection", _pg_down):
+            with pytest.raises(DbError):
+                module.DbAttribute.get_attr_range_page("a", "b", "l", "m", limit=5)
+
+
 def _pg_instance(module: Any, cls_name: str) -> Any:
     cls = getattr(module, cls_name)
     if cls_name in ("DbProperty", "DbPropertyList"):
@@ -545,6 +563,20 @@ class TestDynamoReadFaults:
             with pytest.raises(DbError):
                 m.DbAttributeBucketList.fetch_timestamps(actor_id="a")
             assert m.DbAttributeBucketList.fetch(actor_id="a", strict=False) is None
+
+    def test_range_page_reads(self) -> None:
+        """The 4.1 paged reads (bounded read plan, AC-26): a fault mid-page
+        raises DbError, and no partial page is returned."""
+        prop = _ddb()["property"]
+        with mock.patch.object(prop.Property, "query", _faults_mid_page([])):
+            with pytest.raises(DbError):
+                prop.DbProperty(indexed_properties=["email"]).get_range_page(
+                    "a", "l", "m", limit=5
+                )
+        attr = _ddb()["attribute"]
+        with mock.patch.object(attr.Attribute, "query", _faults_mid_page([])):
+            with pytest.raises(DbError):
+                attr.DbAttribute.get_attr_range_page("a", "b", "l", "m", limit=5)
 
     def test_property_lookup_reads(self) -> None:
         m = _ddb()["property_lookup"]

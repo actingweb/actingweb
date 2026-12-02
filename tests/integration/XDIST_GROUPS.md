@@ -56,6 +56,7 @@ Feature-specific tests that logically belong together.
 | `devtest_attributes_flow` | DevTest attributes operations | test_devtest_attributes.py |
 | `mcp_refresh_rotation_backend` | MCP refresh-token rotation, reuse detection and the 3.15 backend protocol keywords on the real backends | test_mcp_refresh_rotation_backend.py |
 | `spa_chain_revocation_backend` | SPA refresh-chain revocation (`delete_by_chain`, `revoke_session`) on the real backends | test_spa_chain_revocation_backend.py |
+| `range_page` | The paged range reads (`get_range_page`, `get_attr_range_page`) on the real backends: seeded long ranges, scanned-row counts and PostgreSQL plans | test_db_range_page.py |
 
 ### Isolation Groups (Technical Requirements)
 Tests with technical isolation needs to prevent conflicts.

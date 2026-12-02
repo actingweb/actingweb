@@ -100,19 +100,25 @@ def test_guide_commands_exist_and_parse(monkeypatch: pytest.MonkeyPatch) -> None
                 )
 
 
-_QUOTED_RE = re.compile(r"""guide_section\(\s*(["'])(.+?)\1\s*\)""")
+_QUOTED_RE = re.compile(
+    r"""guide_section\(\s*(["'])(.+?)\1\s*(?:,\s*release\s*=\s*(["'])(.+?)\3\s*)?\)"""
+)
 
 
-def _quoted_titles() -> dict[str, str]:
-    titles: dict[str, str] = {}
+def _quoted_titles() -> dict[tuple[str, str], str]:
+    """(release, title) to the file that quotes it."""
+    titles: dict[tuple[str, str], str] = {}
     for path in (REPO_ROOT / "actingweb").rglob("*.py"):
         for match in _QUOTED_RE.finditer(path.read_text(encoding="utf-8")):
-            titles.setdefault(match.group(2), str(path.relative_to(REPO_ROOT)))
+            key = (match.group(4) or "4.0", match.group(2))
+            titles.setdefault(key, str(path.relative_to(REPO_ROOT)))
     return titles
 
 
-def _headings() -> set[str]:
-    lines = GUIDE.read_text(encoding="utf-8").splitlines()
+def _headings(release: str = "4.0") -> set[str]:
+    from actingweb.migration_guide import GUIDES
+
+    lines = (REPO_ROOT / GUIDES[release][0]).read_text(encoding="utf-8").splitlines()
     return {
         line.strip()
         for line, under in zip(lines, lines[1:], strict=False)
@@ -123,11 +129,11 @@ def _headings() -> set[str]:
 def test_quoted_guide_sections_are_headings() -> None:
     titles = _quoted_titles()
     assert titles, "no library message quotes a guide section"
-    headings = _headings()
-    missing = {t: where for t, where in titles.items() if t not in headings}
-    assert not missing, (
-        f"quoted sections that are not headings in {GUIDE_PATH}: {missing}"
-    )
+    assert any(release == "4.1" for release, _t in titles), "no 4.1 pointer"
+    missing = {
+        key: where for key, where in titles.items() if key[1] not in _headings(key[0])
+    }
+    assert not missing, f"quoted sections that are not headings: {missing}"
 
 
 def test_no_message_spells_the_guide_path_itself() -> None:
@@ -137,7 +143,9 @@ def test_no_message_spells_the_guide_path_itself() -> None:
         str(path.relative_to(REPO_ROOT))
         for path in (REPO_ROOT / "actingweb").rglob("*.py")
         if path.name != "migration_guide.py"
-        and re.search(r"migration/v\d+\.\d+\.rst", path.read_text(encoding="utf-8"))
+        and re.search(
+            r"migration/v\d+\.\d+\.(rst|html)", path.read_text(encoding="utf-8")
+        )
     ]
     assert not offenders, (
         f"spell the guide through migration_guide ({stem}): {offenders}"

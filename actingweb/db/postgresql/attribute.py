@@ -224,6 +224,16 @@ def _log_delete_aftermath(actor_id: str, bucket: str, name: str, rowcount: int) 
         logger.warning("PG_DELETE_DIAG post-commit re-read failed", exc_info=True)
 
 
+from actingweb.db.postgresql.property import _range_page_sql  # noqa: E402
+
+# Attribute list pages: the list-row index ix_attributes_list_rows serves
+# them (its predicate is the starts_with clause).
+RANGE_PAGE_SQL = _range_page_sql(
+    "id = %s AND bucket = %s AND starts_with(name, 'list:')",
+    "name, data FROM attributes",
+)
+
+
 class DbAttribute:
     """
     DbAttribute does all the db operations for attribute objects (internal).
@@ -889,6 +899,46 @@ class DbAttribute:
         except Exception as e:
             raise DbError("attribute last-in-range read", actor_id) from e
         return row[0] if row else None
+
+    @staticmethod
+    def get_attr_range_page(
+        actor_id: str,
+        bucket: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        """A page of ``bucket``'s list rows in byte order — see
+        ``DbAttributeProtocol.get_attr_range_page``. Bucket is a column
+        here, so nothing collides and there is never a continuation. Only
+        list-row ranges (both bounds ``list:``) are served by the index; a
+        page of other names is answered without it."""
+        if not actor_id or not bucket or limit < 1 or lower > upper:
+            return [], None
+        if exclusive_start is not None and not lower <= exclusive_start <= upper:
+            return [], None
+        started = exclusive_start is not None
+        if DbAttribute._list_clause(lower, upper):
+            sql = RANGE_PAGE_SQL[(reverse, started)]
+        else:
+            sql = RANGE_PAGE_SQL[(reverse, started)].replace(
+                " AND starts_with(name, 'list:')", ""
+            )
+        params: list[Any] = [actor_id, bucket, lower, upper]
+        if started:
+            params.append(exclusive_start)
+        params.append(limit)
+        try:
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, params)
+                    rows = cur.fetchall()
+        except Exception as e:
+            raise DbError("attribute range page read", actor_id) from e
+        return [(r[0], r[1]) for r in rows], None
 
     @staticmethod
     def create_attr_if_not_exists(

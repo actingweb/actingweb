@@ -339,6 +339,15 @@ class TestDuringARename:
             info.id
         ]
 
+    def test_a_limited_listing_matches_the_unlimited_one(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Bounded read plan, AC-37: during a pending rename."""
+        self._pending(config, actor)
+        for key in ("old", "new"):
+            el = _store(config, actor).list_element(key)
+            assert [v.id for v in el.all(limit=1)] == [v.id for v in el.all()][:1]
+
     def test_a_withdrawal_that_loses_a_compare_tries_again(
         self, config: Any, actor: Any
     ) -> None:

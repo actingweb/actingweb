@@ -21,9 +21,9 @@ bytes each::
 ``b/<bucket>/e/<key>``. A name part has ``%``, ``/`` and ``~`` escaped; a part
 whose escaped form is over 240 bytes is ``~`` plus the SHA-256 of the name.
 
-The store uses only calls every property backend has (``set``, ``get``,
-``get_range``, ``get_last_in_range``, ``batch_delete`` and the three
-conditional writes). The marker is an index kept in step with the heads by
+The store uses the property backend's ``set``, ``get``, ``get_range``,
+``get_last_in_range``, ``get_range_page`` (4.1, bounded listings),
+``batch_delete`` and the three conditional writes. The marker is an index kept in step with the heads by
 conditional writes only; a lost compare is tried five times, with a pause of
 at most 25 ms, and ``all()`` and the next take repair a marker that lags.
 
@@ -222,6 +222,13 @@ class VersionedItem:
 
 
 # --- Codec --------------------------------------------------------------------
+
+
+# A bounded listing reads at most this many heads per page read, and the
+# largest limit all() takes.
+HEAD_PAGE_MAX = 1000
+# Extra page reads a bounded listing may spend past malformed head rows.
+HEAD_PAGE_PASSES = 16
 
 
 def content_digest(value: Any) -> str:
@@ -1033,6 +1040,46 @@ class _History:
         ids.sort()
         return ids
 
+    def _newest_heads(
+        self, db: Any, partition: str, count: int, before: str | None = None
+    ) -> list[tuple[str, Head]]:
+        """Up to ``count`` valid heads, newest first, older than ``before``
+        when given, read backward a page at a time: rows that are not a
+        valid head are skipped and the read goes on, so a short answer is
+        the end of the history (or the pass cap, logged)."""
+        prefix = head_prefix(self._scope)
+        upper = upper_of(prefix)
+        start = head_name(self._scope, before) if before is not None else None
+        out: list[tuple[str, Head]] = []
+        passes = HEAD_PAGE_PASSES + -(-count // HEAD_PAGE_MAX)
+        for _ in range(passes):
+            want = min(HEAD_PAGE_MAX, count - len(out))
+            rows, _continuation = db.get_range_page(
+                partition,
+                prefix,
+                upper,
+                limit=want,
+                reverse=True,
+                exclusive_start=start,
+            )
+            for name, raw in rows:
+                vid = name[len(prefix) :]
+                if not GEN_RE.match(vid):
+                    continue
+                try:
+                    out.append((vid, parse_head(raw)))
+                except ValueError:
+                    logger.warning("Skipping a malformed version head %r", name)
+            if len(out) >= count or len(rows) < want:
+                return out[:count]
+            start = rows[-1][0]
+        logger.warning(
+            "A listing of %r stopped after %d passes over malformed heads",
+            self._names,
+            passes,
+        )
+        return out
+
     def _heads(self, db: Any, partition: str) -> list[tuple[str, Head]]:
         """Every head of the item, oldest first, with its inline content."""
         prefix = head_prefix(self._scope)
@@ -1086,10 +1133,10 @@ class _History:
         if isinstance(ref, int):
             if ref >= 0:
                 raise ValueError("A version index is negative: -1 is the newest")
-            ids = self._head_ids(db, partition)
-            if -ref > len(ids):
+            heads = self._newest_heads(db, partition, -ref)
+            if len(heads) < -ref:
                 raise self._not_found(ref)
-            return ids[ref]
+            return heads[-1][0]
         return _validate_id(ref)
 
     def _content(self, db: Any, partition: str, version_id: str, head: Head) -> Any:
@@ -1276,7 +1323,7 @@ class _History:
             if attempt:
                 _contention_pause()
             raw = db.get(actor_id=partition, name=marker)
-            ids = self._head_ids(db, partition)
+            ids = [vid for vid, _head in self._newest_heads(db, partition, 1)]
             if not ids:
                 if raw is None:
                     return
@@ -1373,11 +1420,48 @@ class _History:
 
     # -- reading --
 
-    def all(self) -> list[VersionInfo]:
-        """Every version, newest first, without content and without reading
-        a body row. Repairs a marker that lags the heads."""
+    def all(
+        self, limit: int | None = None, *, before: str | None = None
+    ) -> list[VersionInfo]:
+        """Versions newest first, without content and without reading a
+        body row.
+
+        Without ``limit``, every version. With ``limit`` (1 to 1,000), at
+        most that many, reading about that many head rows; with ``before``
+        (a version id, also one removed since), those older than it. Ids
+        follow take order, so ``before=page[-1].id`` pages back; a page
+        shorter than ``limit`` is the end. A listing without ``before``
+        repairs a marker that lags the heads; one with it never writes.
+
+        Raises:
+            ValueError: ``limit`` not an int from 1 to 1,000, ``before``
+                malformed, or ``before`` without ``limit``.
+        """
+        if limit is not None and (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= HEAD_PAGE_MAX
+        ):
+            raise ValueError(f"limit is an int from 1 to {HEAD_PAGE_MAX}")
+        if before is not None:
+            if limit is None:
+                raise ValueError("before= pages a limited listing: pass limit=")
+            before = _validate_id(before)
         _settings, db, partition = self._ready()
-        heads = self._heads(db, partition)
+        if limit is None:
+            heads = self._heads(db, partition)
+            self._repair_if_lagging(db, partition, heads[-1] if heads else None)
+            return [head.info(vid) for vid, head in reversed(heads)]
+        page = self._newest_heads(db, partition, limit, before)
+        if before is None:
+            self._repair_if_lagging(db, partition, page[0] if page else None)
+        return [head.info(vid) for vid, head in page]
+
+    def _repair_if_lagging(
+        self, db: Any, partition: str, newest: tuple[str, Head] | None
+    ) -> None:
+        """Repair the marker when it does not name ``newest`` (the newest
+        stored head, or None)."""
         raw = db.get(actor_id=partition, name=self._marker_name())
         marker = None
         if raw is not None:
@@ -1385,7 +1469,6 @@ class _History:
                 marker = parse_marker(raw)
             except ValueError:
                 marker = None
-        newest = heads[-1] if heads else None
         expected = _newest_of(newest[1], newest[0]) if newest else None
         lags = (marker is None and newest is not None) or (
             marker is not None
@@ -1394,7 +1477,6 @@ class _History:
         )
         if lags:
             self._upkeep(db, partition)
-        return [head.info(vid) for vid, head in reversed(heads)]
 
     def get(self, ref: str | int) -> Version:
         """A version with its content, by id or by ``-x`` (``-1`` is the
@@ -1416,7 +1498,8 @@ class _History:
 
     def __iter__(self) -> Iterator[Version]:
         """Every version with its content, newest first, one content in
-        memory at a time. A version removed meanwhile is skipped."""
+        memory at a time (a full listing: ``all()`` without a limit). A
+        version removed meanwhile is skipped."""
         for info in self.all():
             try:
                 yield self.get(info.id)

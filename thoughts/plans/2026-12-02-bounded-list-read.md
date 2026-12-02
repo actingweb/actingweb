@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: active
 approved: 2026-12-02 by Greger Wedel (owner)
 ---
 
@@ -283,8 +283,8 @@ before it merges. Release: 4.1.0, a minor, together with #194.
 | AC-3 | 2 | `tests/test_list_page.py::test_before_returns_the_preceding_items_without_overlap` | Not run |
 | AC-4 | 2 | `tests/test_list_page.py::test_has_older_at_the_start_and_at_n_and_n_plus_one`, `::test_has_newer_on_a_full_after_page`, `::test_uncomputed_flags_are_none` | Not run |
 | AC-5 | 2 | `tests/test_list_page.py::test_after_returns_the_following_items_oldest_first`, `::test_after_returns_an_append_at_a_reissued_rank` (asserts the rank is reissued), `::test_an_unchanged_marked_item_is_not_repeated` | Not run |
-| AC-6 | 1, 2 | `tests/integration/test_db_range_page.py::test_scanned_rows_are_bounded_on_dynamodb`, `::test_the_page_plans_are_bounded_index_scans_on_postgresql`; `tests/test_list_core.py::test_page_pins_on_the_core`; `tests/integration/test_list_page_backends.py::test_a_page_of_a_long_list_scans_n_plus_two_rows` | Not run |
-| AC-7 | 1, 2 | `tests/test_list_page.py` under `list_class`; `tests/integration/test_attribute_list_primitives.py::test_attr_range_page` (double and backend) | Not run |
+| AC-6 | 1, 2 | `tests/integration/test_db_range_page.py::test_scanned_rows_are_bounded_on_dynamodb`, `::test_the_page_plans_are_bounded_index_scans_on_postgresql`; `tests/test_list_core.py::test_page_pins_on_the_core`; `tests/integration/test_list_page_backends.py::test_a_page_of_a_long_list_scans_n_plus_two_rows` | Phase 1 part passing |
+| AC-7 | 1, 2 | `tests/test_list_page.py` under `list_class`; `tests/integration/test_attribute_list_primitives.py::test_attr_range_page` (double and backend) | Phase 1 part passing |
 | AC-8 | 2 | `tests/test_list_page.py::test_an_empty_or_missing_list_pages_empty_and_creates_nothing` | Not run |
 | AC-9 | 2 | `tests/test_list_page.py::test_paging_from_a_deleted_marked_item` | Not run |
 | AC-10 | 2 | `tests/test_list_page.py::test_a_marker_string_works_on_a_new_instance`, `::test_the_golden_marker` | Not run |
@@ -297,23 +297,23 @@ before it merges. Release: 4.1.0, a minor, together with #194.
 | AC-17 | 2 | `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` | Not run |
 | AC-18 | 2 | `tests/test_list_page.py::test_an_updated_marked_item_returns_on_after` | Not run |
 | AC-19 | 2 | `tests/test_list_page.py::test_compact_between_pages_is_not_detected` (precondition: ranks moved) | Not run |
-| AC-20 | Prerequisite (#194) | `tests/integration/test_versions_pg_index.py`: `::test_start_without_versioning_ignores_the_index` inverted to `::test_start_without_versioning_is_refused_without_the_index`; `::test_start_is_refused_without_the_index` and `::test_an_invalid_index_is_refused` with `PropertySchemaNotReady` (`:132` no longer asserts `VersioningNotReady`); `::test_an_index_with_another_definition_is_refused`; `::test_a_build_waiting_on_an_older_transaction_is_named` | Not run |
-| AC-21 | 1 | `tests/test_attribute_list_seams.py::test_a_backend_without_the_list_primitives_is_refused_by_name` (extended); `::test_a_property_backend_without_the_page_read_is_refused` | Not run |
+| AC-20 | Prerequisite (#194) | `tests/integration/test_versions_pg_index.py`: `::test_start_without_versioning_ignores_the_index` inverted to `::test_start_without_versioning_is_refused_without_the_index`; `::test_start_is_refused_without_the_index` and `::test_an_invalid_index_is_refused` with `PropertySchemaNotReady` (`:132` no longer asserts `VersioningNotReady`); `::test_an_index_with_another_definition_is_refused`; `::test_a_build_waiting_on_an_older_transaction_is_named` | Passing (#194) |
+| AC-21 | 1 | `tests/test_attribute_list_seams.py::test_a_backend_without_the_list_primitives_is_refused_by_name` (extended); `::test_a_property_backend_without_the_page_read_is_refused` | Passing |
 | AC-23 | 2 | `tests/test_list_page.py::test_an_identical_reappend_is_not_returned` | Not run |
 | AC-24 | 2 | `tests/test_list_page.py::test_an_empty_after_page_keeps_the_position` | Not run |
 | AC-25 | 2 | `tests/test_list_page.py::test_limit_and_both_markers_are_refused` (parametrised: 0, 1001, `True`, `2.0`) | Not run |
-| AC-26 | 1, 2 | `tests/test_db_fault_contract.py` (the two new reads); `tests/test_property_list_fault_reads.py::test_page_raises`, `::test_a_fault_on_a_later_pass_or_a_body_read` | Not run |
-| AC-27 | 1, 2 | `tests/integration/test_db_range_page.py::test_rows_of_another_bucket_never_fill_or_appear`; `tests/integration/test_list_page_backends.py::test_an_attribute_page_skips_a_colliding_bucket` | Not run |
+| AC-26 | 1, 2 | `tests/test_db_fault_contract.py` (the two new reads); `tests/test_property_list_fault_reads.py::test_page_raises`, `::test_a_fault_on_a_later_pass_or_a_body_read` | Phase 1 part passing |
+| AC-27 | 1, 2 | `tests/integration/test_db_range_page.py::test_rows_of_another_bucket_never_fill_or_appear`; `tests/integration/test_list_page_backends.py::test_an_attribute_page_skips_a_colliding_bucket` | Phase 1 part passing |
 | AC-28 | 2 | `tests/test_list_page.py::test_a_capped_page_is_marked_truncated`; `tests/integration/test_db_range_page.py::test_a_colliding_bucket_run_returns_a_continuation` | Not run |
-| AC-29 | Prerequisite (#194) | `tests/test_check_ready_command.py::test_the_properties_gate`; `tests/integration/test_versions_pg_index.py::test_check_ready_reports_the_index_gate` (`:170-174` inverted: the gate is reported with `--versioning` off) | Not run |
-| AC-30 | 1 | `tests/test_versions_store.py::test_a_limited_listing_is_the_newest_n`; `tests/test_versions_store.py::TestCost::test_a_limited_listing_reads_n_heads` (`count_dynamodb_operations`, `ScannedCount ≤ N` on a 200-version history) | Not run |
-| AC-31 | 1 | `tests/test_versions_store.py::test_before_pages_older_versions`, `::test_before_a_removed_version` | Not run |
-| AC-32 | 1 | #194's `tests/test_versions_store.py` listing tests, unchanged | Not run |
-| AC-33 | 1 | `tests/test_versions_store.py::test_get_minus_x_reads_x_heads` (patches the backend class: `get_range` gets no call with a head prefix, `get_range_page` gets `limit=x`; the pattern of `test_a_limited_take_reads_no_body_row`, `:1320-1332`) | Not run |
-| AC-34 | 1 | `tests/test_versions_store.py::test_a_limited_listing_repairs_a_lagging_marker` (asserts no unbounded head read, as AC-33), `::test_paging_past_the_end_keeps_the_marker` | Not run |
-| AC-35 | 1 | `tests/test_versions_store.py::test_bad_limit_or_before_is_refused` (parametrised) | Not run |
-| AC-36 | 1 | `tests/test_versions_store.py::test_a_malformed_newest_head_is_skipped` (`limit=1` and `get(-1)`) | Not run |
-| AC-37 | 1 | `tests/test_versions_races.py::TestDuringARename::test_a_limited_listing_matches_the_unlimited_one`; `tests/test_versions_store.py::test_pinned_versions_are_listed`, `::test_before_from_another_history` | Not run |
+| AC-29 | Prerequisite (#194) | `tests/test_check_ready_command.py::test_the_properties_gate`; `tests/integration/test_versions_pg_index.py::test_check_ready_reports_the_index_gate` (`:170-174` inverted: the gate is reported with `--versioning` off) | Passing (#194) |
+| AC-30 | 1 | `tests/test_versions_store.py::test_a_limited_listing_is_the_newest_n`; `tests/test_versions_store.py::TestCost::test_a_limited_listing_reads_n_heads` (`count_dynamodb_operations`, rows scanned ≤ N on a 60-version history (`counts.scanned`)) | Passing |
+| AC-31 | 1 | `tests/test_versions_store.py::test_before_pages_older_versions`, `::test_before_a_removed_version` | Passing |
+| AC-32 | 1 | #194's `tests/test_versions_store.py` listing tests, unchanged | Passing |
+| AC-33 | 1 | `tests/test_versions_store.py::test_get_minus_x_reads_x_heads` (patches the backend class: `get_range` gets no call with a head prefix, `get_range_page` gets `limit=x`; the pattern of `test_a_limited_take_reads_no_body_row`, `:1320-1332`) | Passing |
+| AC-34 | 1 | `tests/test_versions_store.py::test_a_limited_listing_repairs_a_lagging_marker` (asserts no unbounded head read, as AC-33), `::test_paging_past_the_end_keeps_the_marker` | Passing |
+| AC-35 | 1 | `tests/test_versions_store.py::test_bad_limit_or_before_is_refused` (parametrised) | Passing |
+| AC-36 | 1 | `tests/test_versions_store.py::test_a_malformed_newest_head_is_skipped` (`limit=1` and `get(-1)`) | Passing |
+| AC-37 | 1 | `tests/test_versions_races.py::TestDuringARename::test_a_limited_listing_matches_the_unlimited_one`; `tests/test_versions_store.py::test_pinned_versions_are_listed`, `::test_before_from_another_history` | Passing |
 
 ## Spec Delta
 
@@ -444,7 +444,13 @@ iterations log, before #194 merges. AC-20 and AC-29.
 - [ ] #194's `b8c9d0e1f2a3` on a populated local PostgreSQL with a role `statement_timeout`, then `downgrade -1` and `upgrade head` again
 - [ ] The full tier, then push to #194 (CI is its Full tier per the open-PR rule)
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+Landed on #194 as 204f658 and 642a93f (merged f5f8e09), recorded in its
+iterations log entries 17-19 and verified in
+`thoughts/verifications/2026-12-02-version-history-and-restore-4.md`. That
+verification's fixes went further than this section: the index is checked
+by its catalog shape, and each refusal names a fix that works at head.
 
 ---
 
@@ -572,7 +578,24 @@ iterations log, before #194 merges. AC-20 and AC-29.
 - [ ] The full tier (Phase 1's tests are integration tests the fast tier skips), on both backends
 - [ ] `poetry run python tests/integration/verify_groups.py`
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+**Notes (2026-12-02):**
+- `count_dynamodb_operations` returns an `OperationCounts` whose `scanned`
+  attribute sums the Queries' `ScannedCount`; kept out of the mapping so the
+  exact-dict cost asserts (`TestCost::test_take_cost_per_kind`) are unchanged.
+- Test doubles: only `MemoryDbAttribute` (`tests/mcp_token_double.py`) and
+  `PropertyBackedAttributeDb` needed the paged read (the start-up check and
+  the AC-7 contract test reach them). The other doubles the plan listed are
+  reached by no Phase 1 path; the fast tier is green without them, so they
+  gain the method in Phase 2 only where `page()` reaches them. Shared helper:
+  `tests/_range_page.py`.
+- `guide_section(title, release=...)`: 4.0 pointers keep their wording
+  byte-for-byte; 4.1 pointers say "the 4.1 migration guide". The guide test
+  checks each quoted title against its release's guide, and no module
+  spells a guide URL or path itself.
+- The bounded head reader skips malformed heads and keeps reading, at most
+  `HEAD_PAGE_PASSES` (16) extra page reads past the needed ones, then logs.
 
 ---
 

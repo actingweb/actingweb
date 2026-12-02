@@ -7,7 +7,9 @@ status: proposed
 **Date:** 2026-12-02
 **Feature:** thoughts/features/2026-12-02-bounded-list-read.md
 **Research:** thoughts/research/2026-12-02-bounded-list-read.md
-**Branch:** release/4.1.0-bounded-list-read
+**Branch:** release/4.1.0-bounded-list-read, rebased on
+`release/4.1.0-version-history` (PR #194), which is rebased on master
+(2026-12-02). PR #194 merges first; this branch then retargets master.
 
 ## Overview
 
@@ -17,11 +19,19 @@ N rows on both databases, for property lists and attribute lists alike. The
 consumer's comments on shared documents (application-private attribute
 lists) are the first user. Headline measure: a 20-item page of a
 10,000-item list scans about 20 rows on DynamoDB, and on PostgreSQL is an
-index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
+index scan with a `Limit` and no sort. The same read bounds version
+history's listing ("the newest ten versions"), and the byte-order index
+that #194 adds becomes a requirement for every PostgreSQL deployment.
+Release: 4.1.0, a minor, together with #194.
 
 ## Decisions Made
 
 - **Scope: lean, plus the PostgreSQL properties index** (owner, 2026-12-02).
+- **Combined with version history (#194)** (owner, 2026-12-02): #194 merges
+  essentially as it is; this plan builds on it. One byte-order index (#194's
+  revision `b8c9d0e1f2a3`, `ix_properties_name_c`), one readiness rule, one
+  gate in `actingweb-check-ready`, and one new storage read that both
+  features use.
 - **Marker: the rank plus a digest of the marked item's stored bytes,
   unsigned, bound to the list** (research Decision 1, option B; owner).
   - "Older" excludes the marked rank.
@@ -47,18 +57,42 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
   `items_with_handles` is, each with its own remedy: `migrate_to_v2()` for a
   v1 property list, `convert()` (or any write) for an old-layout attribute
   list. Deprecating v1 is not decided here.
-- **The PostgreSQL properties index is in this round, on every row**
-  (Decision 4; owner chose the whole table after evaluation). Scalar updates
-  touch only `value`, so they stay HOT-eligible; the index is about the size
-  of the primary key; and no query has to repeat a partial-index predicate.
-  Start-up refuses without the index (owner's choice A1).
+- **The PostgreSQL index is #194's `ix_properties_name_c`, on every row**
+  (Decision 4; the owner chose the whole table after evaluation, which is
+  #194's shape). Scalar updates touch only `value`, so they stay
+  HOT-eligible; the index is about the size of the primary key; and no
+  query has to repeat a partial-index predicate. This plan adds no
+  migration.
+- **The index is always required on PostgreSQL** (owner, 2026-12-02:
+  choice A, "always"). #194 required it only with versioning on; this plan
+  makes start-up refuse without it in every PostgreSQL deployment. List
+  pages are not opt-in, and an unmigrated database would otherwise make them
+  silently unbounded. `VersioningStoreNotReady` (unreleased, unused by the
+  consumer) becomes `PropertySchemaNotReady(StoreNotReady)`, and #194's
+  guide promise "upgrades with no step" becomes one step on PostgreSQL:
+  `alembic upgrade head`.
 - **A sibling storage read; `get_last_in_range` and `get_last_attr_in_range`
   are untouched** (owner, after evaluation, revising Decision 5). The append
   path and the fakes that inject a stale last rank stay as they are.
-- **Start-up refuses a custom backend that lacks the new read** (owner's
-  choice B2). `ATTRIBUTE_LIST_PRIMITIVES` gains it, and a new
-  `PROPERTY_LIST_PRIMITIVES` holds the property read. A list with only that
-  one read, so an existing backend is refused only for what 4.1 adds.
+- **Two new database backend methods, checked at start-up** (owner's
+  choice B2, confirmed 2026-12-02). `get_range_page` and
+  `get_attr_range_page` join the database backend protocol
+  (`db/protocols.py`): the Python contract a database backend implements,
+  not the ActingWeb HTTP protocol and not the application API. The built-in
+  DynamoDB and PostgreSQL backends get them here; a self-written backend
+  without them is refused at start-up with the method named.
+  `ATTRIBUTE_LIST_PRIMITIVES` gains the attribute read, and a new
+  `PROPERTY_LIST_PRIMITIVES` holds only the property read, so an existing
+  backend is refused only for what 4.1 adds. #194's "No new protocol method"
+  becomes "two new database backend methods".
+- **Version history's listing is bounded** (owner, 2026-12-02: choice C).
+  `all(limit=None, before=None)` keeps returning every version when called
+  as today. With `limit`, it reads at most `limit` heads, newest first,
+  through `get_range_page`. `before` is a version id: ids sort by time and
+  are never reissued (`versions.py` `next_id_above`), so the id is a stable
+  cursor with none of a list marker's limits. `get(-x)` reads at most `x`
+  heads. A caller knows it has reached the end when a page has fewer than
+  `limit` versions.
 - **Always strongly consistent** (Decision 6).
 - **Two phases, one PR, a commit per phase** (owner, 2026-12-02).
 
@@ -70,7 +104,9 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 - **Detecting `compact()`, `clear()` or a re-created list** (option C): that would need stored state, which a 4.0.0 process beside 4.1 does not maintain. Documented instead.
 - **Paging v1 lists or the old attribute layout**: refused with each layout's remedy.
 - **A per-item permission filter**: no per-item model exists; the documented check is per list.
-- **A partial properties index**: every generic property range query would have to repeat its predicate (owner chose the whole table).
+- **A partial properties index**: every generic property range query would have to repeat its predicate (owner chose the whole table, as #194 built it).
+- **Paging version history's item listings** (`properties(prefix)`, `list_elements(prefix)` and the like): they list items, not versions, and no consumer has asked; `get_range_page` makes them additive later.
+- **Reworking #194 beyond the readiness rule, its exception and its guide text**: its API takes `limit`/`before` as new keywords with defaults, so nothing else changes shape.
 - **Changing `get_last_in_range` / `get_last_attr_in_range`**: they are on every append (owner).
 - **A marker for an arbitrary item (`marker_for(handle)`)**: the page ends cover opening a thread, scrolling back and polling. It is additive later if a deep link needs it.
 - **A cheaper first `append_once`**: a separate, position-free scan (research, "What this does not deliver").
@@ -79,7 +115,9 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 ## What Already Exists
 
 - `db/{dynamodb,postgresql}/{property,attribute}.py`: `get_last_in_range` / `get_last_attr_in_range` are the call-shape models for the new read (backward, `COLLATE "C"`, a loop past rows of another bucket). The new read is a sibling, so they are **models, not reused**.
-- `migrations/versions/a7b8c9d0e1f2_attribute_list_rows.py`, `db/postgresql/attribute.py:28-71`, `interface/app.py` `_check_attribute_schema_ready`, `tests/integration/test_attribute_list_migration.py:218-247`: **copied** for the properties index, its refusal and its `EXPLAIN` test.
+- #194's `migrations/versions/b8c9d0e1f2a3_properties_name_c_index.py`, `db/postgresql/schema.py` (`ix_properties_name_c`), `db/postgresql/property.py` `name_index_problems()`, `interface/app.py` `_check_versioning_ready` and `VersioningStoreNotReady`, `maintenance/check_ready.py` (`gate("version history", …)`), `tests/integration/test_versions_pg_index.py`: **reused**. The index and migration are unchanged; the check runs always and gains "still being built"; the exception and the gate are renamed.
+- `tests/integration/test_attribute_list_migration.py:218-247`: the `EXPLAIN` test, **copied** for the page queries.
+- `actingweb/versions.py` `_History.all()`, `_heads()`, `_resolve()`, `_head_ids()`: **extended** with a bounded path through `get_range_page`; the unbounded path stays for `all()` without arguments and for the limit trimming in `take()`.
 - `list_core.py` `_v2_is_rank`, `_V2_RANK_MAX_LEN`, the rank sort, `_resolve_pairs`, `_handle_and_slot`, `_not_v2_error`: **reused unchanged**.
 - `property_list_span.value_digest`: the web UI's digest. **Reused** in the marker.
 - `interface/property_store.py:416-507`, `interface/authenticated_views.py:350-422`: read pass-throughs, **one line each**.
@@ -154,10 +192,11 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 - **AC-19** (added in plan: Decision 1) — After a `compact()` that moved
   ranks between pages, a marker is accepted and pages by the old rank's
   position. A test pins this documented limit.
-- **AC-20** (added in plan: owner's choice A1) — On PostgreSQL, start-up
-  refuses with `PropertySchemaNotReady` when the properties byte-order index
-  is missing, INVALID or still being built. The message names `alembic
-  upgrade head` and the 4.1 guide section.
+- **AC-20** (added in plan: owner's choice A; reworded on the rebase) — On
+  PostgreSQL, start-up refuses with `PropertySchemaNotReady` when
+  `ix_properties_name_c` is missing, INVALID or still being built, with
+  versioning on or off. The message names `alembic upgrade head`, the
+  revision and the 4.1 guide section.
 - **AC-21** (added in plan: owner's choice B2) — Start-up refuses a custom
   property or attribute backend that lacks the paged range read, naming the
   method.
@@ -181,9 +220,24 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 - **AC-28** (added in evaluation: outside voice) — When the pass cap or a
   backend read's scan cap stops a page early, `ListPage.truncated` is true;
   a page read to its limit or to the list's end has it false.
-- **AC-29** (added in evaluation: outside voice) — `actingweb-check-ready`
-  reports a "property lists" gate that fails, as `check_ready()` does, on a
-  missing, INVALID or building index and on a backend without the read.
+- **AC-29** (added in evaluation: outside voice; reworded on the rebase) —
+  `actingweb-check-ready` reports one "properties" gate, with or without
+  `--versioning`, that fails as `check_ready()` does on a missing, INVALID
+  or building index and on a backend without the read. It replaces #194's
+  "version history" gate.
+- **AC-30** (added on the rebase: owner's choice C) — `all(limit=N)` on a
+  version history returns the N newest versions, newest first, and reads at
+  most N heads in one range read.
+- **AC-31** (added on the rebase) — `all(limit=N, before=id)` returns the N
+  versions older than `id`, newest first, also when the version `id` has
+  since been removed.
+- **AC-32** (added on the rebase) — `all()` with no arguments returns every
+  version, as before. (#194's existing tests.)
+- **AC-33** (added on the rebase) — `get(-x)` reads at most `x` heads.
+- **AC-34** (added on the rebase) — A limited `all()` still repairs a marker
+  that lags the newest head, as the unlimited one does.
+- **AC-35** (added on the rebase) — A `limit` that is not an integer from 1 to
+  1,000, or a malformed `before`, raises `ValueError` before any read.
 
 ## Traceability
 
@@ -208,7 +262,7 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 | AC-17 | 2 | `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` | Not run |
 | AC-18 | 2 | `tests/test_list_page.py::test_an_updated_marked_item_returns_on_after` | Not run |
 | AC-19 | 2 | `tests/test_list_page.py::test_compact_between_pages_is_not_detected` (precondition: ranks moved) | Not run |
-| AC-20 | 1 | `tests/integration/test_property_index_migration.py::test_check_ready_refuses_without_the_index`, `::test_an_invalid_index_is_refused`, `::test_a_build_in_progress_is_named`, `::test_upgrade_builds_and_downgrade_drops` | Not run |
+| AC-20 | 1 | `tests/integration/test_versions_pg_index.py` (#194's, extended): `::test_check_ready_refuses_without_the_index_versioning_off`, the existing refusal and INVALID tests with `PropertySchemaNotReady`, `::test_a_build_in_progress_is_named` (second role) | Not run |
 | AC-21 | 1 | `tests/test_attribute_list_seams.py::test_a_backend_without_the_list_primitives_is_refused_by_name` (extended); `::test_a_property_backend_without_the_page_read_is_refused` | Not run |
 | AC-23 | 2 | `tests/test_list_page.py::test_an_identical_reappend_is_not_returned` | Not run |
 | AC-24 | 2 | `tests/test_list_page.py::test_an_empty_after_page_keeps_the_position` | Not run |
@@ -216,7 +270,13 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 | AC-26 | 1, 2 | `tests/test_db_fault_contract.py` (the two new reads); `tests/test_property_list_fault_reads.py::test_page_raises`, `::test_a_fault_on_a_later_pass_or_a_body_read` | Not run |
 | AC-27 | 1, 2 | `tests/integration/test_db_range_page.py::test_rows_of_another_bucket_never_fill_or_appear`; `tests/integration/test_list_page_backends.py::test_an_attribute_page_skips_a_colliding_bucket` | Not run |
 | AC-28 | 2 | `tests/test_list_page.py::test_a_capped_page_is_marked_truncated`; `tests/integration/test_db_range_page.py::test_a_colliding_bucket_run_returns_a_continuation` | Not run |
-| AC-29 | 1 | `tests/test_check_ready_command.py::test_the_property_lists_gate` | Not run |
+| AC-29 | 1 | `tests/test_check_ready_command.py::test_the_properties_gate`; `tests/integration/test_versions_pg_index.py` (its gate test, renamed) | Not run |
+| AC-30 | 1 | `tests/test_versions_store.py::test_a_limited_listing_is_the_newest_n`; `tests/integration/test_versions_backends.py::test_a_limited_listing_reads_n_heads` (`ScannedCount`, DynamoDB) | Not run |
+| AC-31 | 1 | `tests/test_versions_store.py::test_before_pages_older_versions`, `::test_before_a_removed_version` | Not run |
+| AC-32 | 1 | #194's `tests/test_versions_store.py` listing tests, unchanged | Not run |
+| AC-33 | 1 | `tests/test_versions_store.py::test_get_minus_x_reads_x_heads` (a recording db) | Not run |
+| AC-34 | 1 | `tests/test_versions_store.py::test_a_limited_listing_repairs_a_lagging_marker` | Not run |
+| AC-35 | 1 | `tests/test_versions_store.py::test_bad_limit_or_before_is_refused` (parametrised) | Not run |
 
 ## Spec Delta
 
@@ -256,15 +316,27 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 
 ### `thoughts/specs/startup-readiness.md`
 
-- **ADDED** — On PostgreSQL, `check_ready()` raises `PropertySchemaNotReady`
-  when the properties byte-order index is missing, INVALID or still being
-  built, naming `alembic upgrade head`. (AC-20)
+- **MODIFIED SRD-6** — "With versioning on, `check_ready()` refuses a
+  PostgreSQL store lacking the `properties` name index (missing or INVALID),
+  with `VersioningStoreNotReady` (a `VersioningNotReady`); with it off
+  nothing is read." → "On PostgreSQL, `check_ready()` refuses a store whose
+  `properties` name index is missing, INVALID or still being built, with
+  `PropertySchemaNotReady`, whether versioning is on or off." (AC-20)
 - **ADDED** — `check_ready()` refuses a property or attribute backend that
   lacks `get_range_page` / `get_attr_range_page`, naming the method. (AC-21)
-- **ADDED** — `actingweb-check-ready` reports a "property lists" gate with
-  the same checks. (AC-29)
+- **ADDED** — `actingweb-check-ready` reports one "properties" gate with
+  the same checks, with or without `--versioning`. (AC-29)
 
-## Phase 1: A paged range read on every store, and the properties index
+### `thoughts/specs/version-history.md`
+
+- **ADDED** — `all(limit=N, before=id)` returns at most N versions newest
+  first, older than `id` when given (also a removed one), reading at most N
+  heads; `all()` without arguments is unchanged. (AC-30 to AC-32)
+- **ADDED** — `get(-x)` reads at most `x` heads. (AC-33)
+- **ADDED** — A limited listing repairs a lagging marker as an unlimited one
+  does. (AC-34)
+
+## Phase 1: A paged range read on every store, the index required, and a bounded version listing
 
 ### Changes
 
@@ -298,36 +370,48 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
   AND name COLLATE "C" <= %s [AND name COLLATE "C" {>|<} %s] ORDER BY name
   COLLATE "C" {ASC|DESC} LIMIT %s`. The SQL lives in module constants that
   the `EXPLAIN` test imports.
-- `actingweb/db/postgresql/schema.py`: `Index("ix_properties_name_bytes",
-  "id", text('name COLLATE "C"'))`, identical to the revision.
-- `actingweb/db/postgresql/migrations/versions/<rev>_properties_name_bytes.py`,
-  after `a7b8c9d0e1f2`:
-  - Inside `autocommit_block()` it sets `statement_timeout = 0` and the
-    precedent's `lock_timeout` handling, and builds the index concurrently
-    on a populated table and plainly on an empty one.
-  - It drops and rebuilds an INVALID index.
-  - Downgrade: `DROP INDEX IF EXISTS`, as the precedent does.
-- `actingweb/db/postgresql/property.py`: `PROPERTY_INDEX`,
-  `PROPERTY_INDEX_REVISION` and `property_schema_problems()`, which report
-  "missing", or for an invalid index "INVALID or still being built": a build
-  in progress is found by its lock on the index (`pg_locks`), which every
-  role can see, unlike `pg_stat_progress_create_index`; when no lock is held
-  the message names the rebuild. Tested with the build in a second role.
+- #194's index, unchanged: no new migration and no schema change. Only
+  comments change: the docstring of `b8c9d0e1f2a3` and the comment in
+  `schema.py` stop saying "required only with versioning on".
+- `actingweb/db/postgresql/property.py` `name_index_problems()`: an invalid
+  index is reported as "INVALID or still being built". A build in progress
+  is found by its lock on the index (`pg_locks`), which every role can see,
+  unlike `pg_stat_progress_create_index`; when no lock is held the message
+  names the rebuild. Tested with the build in a second role.
 - `actingweb/interface/app.py`:
-  - `PropertySchemaNotReady(StoreNotReady)`, exported and listed in the
-    `StoreNotReady` docstring.
-  - `_check_property_list_ready` joins the `check_ready()` tuple and its
-    docstring. It checks `PROPERTY_LIST_PRIMITIVES`, and on PostgreSQL
-    `property_schema_problems()`.
-  - The message follows `app.py:2196-2202`: the revision, "run it again if
-    it times out on its lock", and the guide section.
-- `actingweb/maintenance/check_ready.py`: a "property lists" gate beside
-  `gate("attribute lists", …)`, with the same checks (AC-29).
+  - `_check_versioning_ready` becomes `_check_property_store_ready`. It runs
+    whether versioning is on or off, checks `PROPERTY_LIST_PRIMITIVES` on
+    every database, and on PostgreSQL `name_index_problems()`.
+  - `VersioningStoreNotReady` becomes `PropertySchemaNotReady(StoreNotReady)`,
+    exported and listed in the `StoreNotReady` docstring. It is unreleased
+    and the consumer does not use it.
+  - The message names the revision, "run it again if it times out on its
+    lock", and the 4.1 guide section.
+- `actingweb/maintenance/check_ready.py`: #194's "version history" gate
+  becomes a "properties" gate that is always reported (AC-29). `--versioning`
+  stays for the printed assumptions only.
+- `actingweb/versions.py`:
+  - `_History.all(limit=None, before=None)`. With `limit`, it reads the
+    heads backward through `get_range_page` (`exclusive_start` = the head
+    name of `before`) and returns them newest first. The marker-lag repair
+    compares with the newest head when the page starts at the newest.
+  - `_resolve(-x)` reads `x` heads backward, not every id.
+  - The protocol docstring (`versions.py:25`) adds `get_range_page`.
+- Docs, from #194, reworded for the always-required index and the two
+  backend methods:
+  - `docs/migration/v4.1.rst`: "Start here" says PostgreSQL deployments run
+    `alembic upgrade head` before deploying 4.1; "Turning versioning on"
+    drops its own index step; "Custom database backends" names the two new
+    database backend methods.
+  - `docs/reference/database-backends.rst:530-536`.
+  - `docs/guides/version-history.rst`: the index sentences, and `all(limit=,
+    before=)` with a paging example.
+  - `docs/guides/postgresql-migration.rst`.
 - `actingweb/migration_guide.py`: `guide_section(title, release="4.0")`
   names a section of `docs/migration/v4.1.rst` when `release="4.1"`.
   `tests/test_migration_guide.py` checks both guides.
-- `docs/migration/v4.1.rst` (a skeleton with the sections the refusals name)
-  and its `docs/migration/index.rst` row, so the Phase 1 guide test passes.
+- #194's `docs/migration/v4.1.rst` and its `docs/migration/index.rst` row
+  exist; the refusals name its sections.
 - Test doubles gain the new read and record it:
   - `MemoryListStorage` (`tests/test_list_core.py:41`, tallied in `calls`)
   - `FakePropertyDb` (`tests/test_property_list_integrity.py:34`)
@@ -355,7 +439,8 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
     `Sort`.
   - `::test_rows_of_another_bucket_never_fill_or_appear` — AC-27.
 - `tests/integration/test_attribute_list_primitives.py::test_attr_range_page` — the double against the backend.
-- `tests/integration/test_property_index_migration.py` (`xdist_group`) — AC-20, four tests.
+- `tests/integration/test_versions_pg_index.py` (#194's) — AC-20, extended: the refusal with versioning off, `PropertySchemaNotReady`, a build in progress in a second role; the gate test renamed (AC-29).
+- `tests/test_versions_store.py` — AC-30 to AC-35 (listed in Traceability); `tests/integration/test_versions_backends.py::test_a_limited_listing_reads_n_heads`.
 - `tests/test_attribute_list_seams.py` — AC-21, the existing refusal test extended, plus the property one.
 - `tests/test_db_protocols.py` — signature entries for both reads, and the reverse check (every `*_LIST_PRIMITIVES` entry is listed).
 - `tests/test_db_fault_contract.py` — both reads raise `DbError` on a fault (AC-26).
@@ -366,7 +451,9 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 - **DynamoDB page read**: the iterator crosses pages and issues extra Queries. Handled by `limit=` with `page_size=`; covered by the `ScannedCount` test.
 - **DynamoDB attribute read**: a colliding bucket fills the page. Handled by the filter before counting; covered by AC-27.
 - **PostgreSQL generic plan**: it picks the primary key and a sort. Covered by the generic-plan `EXPLAIN` test on realistic data.
-- **Migration on a large table**: a lock timeout or a role's `statement_timeout` leaves an INVALID index. Handled by `statement_timeout = 0`, the rebuild of an INVALID index, and AC-20 naming it.
+- **Migration on a large table**: #194's migration builds without a lock timeout and rebuilds an INVALID index; AC-20 names an INVALID index, and one still being built, for every PostgreSQL deployment now, not only with versioning on.
+- **An unmigrated PostgreSQL deployment that never turned versioning on**: before, 4.1 started; now it is refused. The 4.1 guide's "Start here" says so first, and the message names the step (AC-20).
+- **A listing paged while a take or a removal runs**: a removed version's id still pages from its position (AC-31); a new version appears only on a newest page.
 - **Rolling deploy during the build**: start-up is refused while the index is "still being built". Named in the message; the guide says to migrate first.
 - **A custom backend**: it lacks the read. A start-up refusal names the method (AC-21).
 
@@ -477,22 +564,23 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
     `docs/sdk/attributes-buckets.rst` (with a pointer to the recipe), the
     primitive count at `attributes-buckets.rst:318`, and
     `docs/contributing/architecture.rst:461-475`.
-  - `docs/migration/v4.1.rst`, filled in:
-    - it affects every PostgreSQL deployment, with no code change needed;
+  - `docs/migration/v4.1.rst` (#194's, with the Phase 1 rewording), adding:
     - run `alembic upgrade head` to completion, then deploy (the index is
-      harmless to 4.0.0);
-    - the build scans the whole `properties` table twice and waits for older
-      transactions;
-    - re-run on a lock timeout; rebuild an INVALID index;
-    - a custom backend implements `get_range_page` /
-      `get_attr_range_page` (signature and semantics);
-    - the new method.
+      harmless to 4.0.0); the build scans the whole `properties` table twice
+      and waits for older transactions; re-run on a lock timeout;
+    - the signature and semantics of `get_range_page` /
+      `get_attr_range_page` for a custom backend;
+    - `page()` on lists.
   - `CHANGELOG.rst` `Unreleased`:
     - `ADDED`: page reads.
+    - `ADDED`: `all(limit=, before=)` on version histories (#194's entry
+      extended).
     - `CHANGED`, **Behavior change:** start-up refuses an unmigrated
-      PostgreSQL schema and a backend without the new read. An application
-      that calls neither `integrate_*` nor `check_ready()` gets no refusal,
-      only slow property reads, until it migrates.
+      PostgreSQL schema with versioning on or off, and a database backend
+      without the two new backend methods. An application that calls neither
+      `integrate_*` nor `check_ready()` gets no refusal, only slow property
+      reads, until it migrates. #194's entry saying the index is needed only
+      with versioning on is reworded.
 - `tests/performance/test_backend_performance.py`: a 10,000-item fixture,
   and `page(20)` beside `to_list()`.
 
@@ -593,6 +681,12 @@ index scan with a `Limit` and no sort. Release: 4.1.0, a minor.
 | 47 | Outside voice (codex) | `list_core.py:1580-1583` "except _ItemGone: continue" — markers from dropped heads | Folded: markers after resolution, short page documented |
 | 48 | Outside voice (codex) | `app.py:2165-2175` — B2 refuses backends that never page | Rejected: owner's choice B2 stands |
 | 49 | Outside voice (codex) | ship attribute paging only, defer the properties index and `after=` | Rejected: the owner chose the index for this round; live updates stay in unless expensive, and research found them the same cost |
+
+| 50 | Rebase onto #194 | `b8c9d0e1f2a3_properties_name_c_index.py` "ix_properties_name_c on (id, name COLLATE "C")" — the same index this plan was going to add | Folded: reuse; this plan's migration, schema change and problem check removed |
+| 51 | Rebase onto #194 | `app.py` `_check_versioning_ready` "run only with versioning on" vs choice A | User decided: always required; renamed check and exception; SRD-6 modified |
+| 52 | Rebase onto #194 | `docs/migration/v4.1.rst` "No new protocol method" vs B2 | User decided: two new database backend methods; guide reworded |
+| 53 | Rebase onto #194 | `maintenance/check_ready.py` `gate("version history", versioning)` beside a planned "property lists" gate | Folded: one "properties" gate |
+| 54 | Rebase onto #194 | `versions.py` `_heads()` reads every head; `_resolve(-x)` reads every id | User decided: bounded listing included (AC-30 to AC-35) |
 
 **Unverified notes:**
 - Rank length and gaps in a marker hint at a list's edit history (Security): mentioned in the guide.

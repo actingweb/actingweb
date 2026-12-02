@@ -927,3 +927,13 @@ benchmark alone on both backends.
 - An empty page still needs a marker whenever rows were read, or a client
   cannot continue.
 
+
+## Autonomous Decisions
+
+- **AD-1 — `VersionHeadsUnreadable` is not a `LookupError`.** The version
+  may exist but could not be reached, so it is not a miss; callers that
+  catch `LookupError` for `get(-x)` see it. Where: `actingweb/versions.py`
+  (`get()` docstring), iterations entry 6.
+- **AD-2 — The third verification ran no outside voice.** Its delta was an
+  export, a docstring, doc wording and two test assertions, with no
+  behaviour change. Where: `thoughts/verifications/2026-12-02-bounded-list-read-3.md`.

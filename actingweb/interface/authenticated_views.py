@@ -29,7 +29,7 @@ from ..permission_evaluator import (
     withheld,
 )
 from ..property import rows_for
-from ..property_list import AppendOnceResult, ListItemHandle
+from ..property_list import AppendOnceResult, ListItemHandle, ListPage
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -402,6 +402,16 @@ class _PermissionEnforcingListView:
         self, identity_key: str, value: Any, consistent: bool = True
     ) -> list[Any]:
         return self._list_prop.find_all(identity_key, value, consistent=consistent)
+
+    def page(
+        self,
+        limit: int,
+        *,
+        before: str | None = None,
+        after: str | None = None,
+        resolve: bool = True,
+    ) -> ListPage:
+        return self._list_prop.page(limit, before=before, after=after, resolve=resolve)
 
     def items_with_handles(
         self, *, resolve: bool = True

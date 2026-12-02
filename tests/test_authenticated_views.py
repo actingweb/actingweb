@@ -564,6 +564,7 @@ _PROXY_READS = {
     "find_all",
     "items_with_handles",
     "items_with_handles_from_rows",
+    "page",
     "item_at",
     "sizes_from_rows",
     "check_item_size",
@@ -645,3 +646,32 @@ class TestPermissionProxyEnforcement:
             invoke(view)
 
         assert getattr(mock_list_prop, method).call_count == 1
+
+    def test_page_needs_read_and_reads_nothing_when_denied(self):
+        """Bounded read plan, AC-16: without read the list is refused before
+        any storage read; with it, the caller gets the owner's page."""
+        with patch(
+            "actingweb.interface.authenticated_views.get_permission_evaluator"
+        ) as mock_get_evaluator:
+            mock_list_prop = MagicMock()
+            mock_store = Mock()
+            mock_store.notes = mock_list_prop
+            _list_store_evaluator(mock_get_evaluator, {})  # read denied
+            auth_store = AuthenticatedPropertyListStore(
+                mock_store, AuthContext(peer_id="peer123"), "actor123", Mock()
+            )
+            with pytest.raises(PermissionError):
+                auth_store.notes.page(5)
+        mock_list_prop.page.assert_not_called()
+
+        with patch(
+            "actingweb.interface.authenticated_views.get_permission_evaluator"
+        ) as mock_get_evaluator:
+            view, mock_list_prop = self._make_view(
+                mock_get_evaluator, {"read": PermissionResult.ALLOWED}
+            )
+            got = view.page(5, before="m1.x", resolve=False)
+        assert got is mock_list_prop.page.return_value
+        mock_list_prop.page.assert_called_once_with(
+            5, before="m1.x", after=None, resolve=False
+        )

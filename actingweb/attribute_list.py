@@ -124,6 +124,10 @@ class AttributeListStorage:
     def key_scope(self) -> str:
         return self._actor_id
 
+    @property
+    def marker_scope(self) -> str:
+        return json.dumps(["attribute", self._actor_id, self.bucket])
+
     def _db(self) -> Any:
         from .db import get_attribute
 
@@ -248,6 +252,26 @@ class AttributeListStorage:
             keys_only=keys_only,
             consistent_read=consistent_read,
         )
+
+    def get_range_page(
+        self,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        rows, continuation = self._db().get_attr_range_page(
+            self._actor_id,
+            self.bucket,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
+        return [(n, _as_core_value(v)) for n, v in rows], continuation
 
     def get_last_in_range(
         self, lower: str, upper: str, *, side: bool = False
@@ -427,6 +451,17 @@ class ListAttribute(ListCore):
             )
         self._layout = "old" if old_meta is not None else "v2"
         return self._layout
+
+    def _not_v2_error(self, operation: str, *, hint: bool = True) -> Exception:
+        """On the old layout, the remedy is converting it: ``convert()``,
+        or any write, which converts first."""
+        if self._layout == "old":
+            return ValueError(
+                f"{operation}() needs the 4.0 layout -- attribute list "
+                f"'{self.name}' ({self._storage.location}) is still in the "
+                f"old layout. Call convert() (any write converts it too)."
+            )
+        return super()._not_v2_error(operation, hint=hint)
 
     def _load_metadata(self) -> dict[str, Any]:
         if self._meta_cache is not None or not self._db:

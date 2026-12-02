@@ -93,6 +93,32 @@ def name_index_problems() -> list[str]:
     return []
 
 
+def _range_page_sql(table_clause: str, select: str) -> dict[tuple[bool, bool], str]:
+    """The four page statements, keyed ``(reverse, started)``: one per
+    direction, with and without an exclusive start. Constants, so the
+    ``EXPLAIN`` test prepares exactly what runs."""
+    out: dict[tuple[bool, bool], str] = {}
+    for reverse in (False, True):
+        for started in (False, True):
+            past = (
+                ('AND name COLLATE "C" ' + ("<" if reverse else ">") + " %s ")
+                if started
+                else ""
+            )
+            out[(reverse, started)] = (
+                f"SELECT {select} WHERE {table_clause} "
+                'AND name COLLATE "C" >= %s AND name COLLATE "C" <= %s '
+                f"{past}"
+                'ORDER BY name COLLATE "C" '
+                + ("DESC" if reverse else "ASC")
+                + " LIMIT %s"
+            )
+    return out
+
+
+RANGE_PAGE_SQL = _range_page_sql("id = %s", "name, value FROM properties")
+
+
 def _backoff(attempt: int) -> None:
     """A short, jittered wait before retrying a transaction that lost a
     deadlock or serialization check (both writers retrying at once would
@@ -861,6 +887,38 @@ class DbProperty:
         except Exception as e:
             logger.error(f"Error reading last-in-range for actor {actor_id}: {e}")
             raise DbError("property last-in-range read", actor_id) from e
+
+    def get_range_page(
+        self,
+        actor_id: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """A page in byte order — see ``DbPropertyProtocol.get_range_page``.
+        An index scan of ``ix_properties_name_c`` with a LIMIT."""
+        if not actor_id or limit < 1 or lower > upper:
+            return [], None
+        if exclusive_start is not None and not lower <= exclusive_start <= upper:
+            return [], None
+        params: list[Any] = [actor_id, lower, upper]
+        if exclusive_start is not None:
+            params.append(exclusive_start)
+        params.append(limit)
+        try:
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        RANGE_PAGE_SQL[(reverse, exclusive_start is not None)],
+                        params,
+                    )
+                    rows = cur.fetchall()
+        except Exception as e:
+            raise DbError("property range page read", actor_id) from e
+        return [(r[0], r[1] if r[1] is not None else "") for r in rows], None
 
     def batch_delete(
         self, actor_id: str | None = None, names: list[str] | None = None

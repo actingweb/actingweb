@@ -182,8 +182,8 @@ inspect (``__delitem__``), many items at once (``remove_where()``), or
 the whole list (``clear()``, ``delete()``).
 
 Every method ``actor.property_lists.<name>`` exposes -- ``to_list()``,
-``append()``, ``pop()``, ``slice()``, ``compact()``, ``migrate_to_v2()``, and
-so on -- is reachable through the authenticated view with the matching
+``page()``, ``append()``, ``pop()``, ``slice()``, ``compact()``,
+``migrate_to_v2()``, and so on -- is reachable through the authenticated view with the matching
 permission check applied per call, not once when the list was obtained.
 
 A peer that may read a list gets the same handles as the owner, head fields

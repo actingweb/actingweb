@@ -241,6 +241,16 @@ class TestOldLayoutReads:
         assert _rows(store) == before
         assert not any(counts.get(w) for w in _WRITES), counts
 
+    def test_an_old_layout_list_refuses_a_page_naming_convert(self, env):
+        """Bounded read plan, AC-17: page() is not served from the old
+        layout; the error names convert(), and nothing is written."""
+        config, store = env
+        _plant_old(store, "notes", _OLD_ITEMS)
+        before = copy.deepcopy(_rows(store))
+        with pytest.raises(ValueError, match=r"convert\(\)"):
+            _lst(config).page(2)
+        assert _rows(store) == before
+
     def test_the_old_layout_reads_as_its_items(self, env):
         config, store = env
         _plant_old(store, "notes", _OLD_ITEMS)

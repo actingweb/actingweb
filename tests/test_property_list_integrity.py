@@ -82,6 +82,33 @@ class FakePropertyDb:
                 result[name] = "" if keys_only else value
         return result
 
+    def get_range_page(
+        self,
+        actor_id,
+        lower,
+        upper,
+        *,
+        limit,
+        reverse=False,
+        exclusive_start=None,
+    ):
+        """The paged range read (4.1); ``page_limits`` records each
+        call's ``limit`` when the instance has the list."""
+        from tests._range_page import range_page
+
+        limits = getattr(self, "page_limits", None)
+        if limits is not None:
+            limits.append(limit)
+        rows = {n: v for (aid, n), v in self.store.items() if aid == actor_id}
+        return range_page(
+            rows,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
+
     def get_prefix(
         self,
         actor_id=None,

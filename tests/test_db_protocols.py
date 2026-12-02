@@ -188,6 +188,7 @@ class TestPhase4ProtocolCompliance:
         "method",
         [
             "get_attr_range",
+            "get_attr_range_page",
             "get_attr_prefix",
             "get_last_attr_in_range",
             "create_attr_if_not_exists",
@@ -214,6 +215,30 @@ class TestPhase4ProtocolCompliance:
             (n, p.kind) for n, p in wanted.items()
         ]
         assert method in ATTRIBUTE_LIST_PRIMITIVES
+
+    def test_the_property_page_read_has_the_protocol_signature(
+        self, backend: str
+    ) -> None:
+        """Both backends implement ``get_range_page`` with the protocol's
+        parameters, and every entry of each primitives tuple has a
+        signature test (the reverse check)."""
+        import inspect
+
+        from actingweb.db.protocols import (
+            ATTRIBUTE_LIST_PRIMITIVES,
+            PROPERTY_LIST_PRIMITIVES,
+            DbPropertyProtocol,
+        )
+
+        mod = importlib.import_module(f"actingweb.db.{backend}.property")
+        for method in PROPERTY_LIST_PRIMITIVES:
+            wanted = inspect.signature(getattr(DbPropertyProtocol, method)).parameters
+            got = inspect.signature(getattr(mod.DbProperty, method)).parameters
+            assert [(n, p.kind) for n, p in got.items()] == [
+                (n, p.kind) for n, p in wanted.items()
+            ]
+        assert PROPERTY_LIST_PRIMITIVES == ("get_range_page",)
+        assert "get_attr_range_page" in ATTRIBUTE_LIST_PRIMITIVES
 
     def test_attribute_bucket_list_protocol_compliance(self, backend: str) -> None:
         """Verify DbAttributeBucketList implements DbAttributeBucketListProtocol."""

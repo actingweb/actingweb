@@ -24,7 +24,7 @@ Version History
 ---------------
 
 .. automodule:: actingweb.versions
-   :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, VersioningNotReady, NothingToVersion, NotVersionable, VersionNotFound, VersionTooLarge, VersionKeyExists, VersionRenamePending
+   :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, VersioningNotReady, NothingToVersion, NotVersionable, VersionNotFound, VersionHeadsUnreadable, VersionTooLarge, VersionKeyExists, VersionRenamePending
    :show-inheritance:
 
 Property Lists

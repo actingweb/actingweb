@@ -59,6 +59,27 @@ class FaultingReadDb(FakePropertyDb):
             consistent_read=consistent_read,
         )
 
+    def get_range_page(
+        self,
+        actor_id: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        if "get_range_page" in self.faults:
+            raise DbError("property get_range_page (simulated)", actor_id)
+        return super().get_range_page(
+            actor_id,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
+
     def get_prefix(
         self,
         actor_id: str | None = None,
@@ -199,3 +220,54 @@ class TestPrefixReadFaultOnASpannedItem:
         lst = _v2_list(config, [PLAIN[0], SPANNED])
         faults.add("get_prefix")
         assert lst[0] == PLAIN[0]
+
+
+class TestPageFault:
+    """Bounded read plan, AC-26: a fault during a page raises ``DbError``
+    and returns no partial page."""
+
+    def test_page_raises(
+        self, store: dict[Any, Any], faults: set[str], config: Config
+    ) -> None:
+        lst = _v2_list(config, PLAIN)
+        faults.add("get_range_page")
+        with pytest.raises(DbError):
+            lst.page(5)
+        with pytest.raises(DbError):
+            ListProperty(ACTOR, NAME, config).page(1, after=None)
+
+    @pytest.mark.property_only("a v1 sibling forces a second pass")
+    def test_a_fault_on_a_later_pass_or_a_body_read(
+        self,
+        store: dict[Any, Any],
+        faults: set[str],
+        config: Config,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.test_property_list_integrity import _seed_list
+
+        _v2_list(config, PLAIN)
+        _seed_list(store, ACTOR, f"{NAME}-#zz", ["v1"])  # above every rank
+        real = FaultingReadDb.get_range_page
+        calls: list[int] = []
+
+        def second_pass_faults(self: Any, *a: Any, **k: Any) -> Any:
+            calls.append(1)
+            if len(calls) > 1:
+                raise DbError("property get_range_page (simulated)", ACTOR)
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(FaultingReadDb, "get_range_page", second_pass_faults)
+        with pytest.raises(DbError):
+            ListProperty(ACTOR, NAME, config).page(5)
+        assert len(calls) == 2
+        monkeypatch.setattr(FaultingReadDb, "get_range_page", real)
+
+        ListProperty(ACTOR, NAME, config).append(SPANNED)
+        faults.add("get_prefix")  # the span's body rows
+        with pytest.raises(DbError):
+            ListProperty(ACTOR, NAME, config).page(5)
+        assert (
+            ListProperty(ACTOR, NAME, config).page(5, resolve=False).items[-1]
+            is not None
+        )

@@ -1336,6 +1336,211 @@ class TestCost:
         assert [v.content for v in item] == ["y"]
 
 
+def _record_head_reads(config: Any) -> tuple[Any, list[str], list[int]]:
+    """Patch the backend class: the ``lower`` of every full range read, and
+    the ``limit`` of every page read."""
+    cls = type(get_property(config))
+    real_range = cls.get_range
+    real_page = cls.get_range_page
+    lowers: list[str] = []
+    limits: list[int] = []
+
+    def rng(self: Any, *a: Any, **k: Any) -> Any:
+        lowers.append(str(k.get("lower")))
+        return real_range(self, *a, **k)
+
+    def page(self: Any, *a: Any, **k: Any) -> Any:
+        limits.append(int(k["limit"]))
+        return real_page(self, *a, **k)
+
+    patcher = patch.multiple(cls, get_range=rng, get_range_page=page)
+    return patcher, lowers, limits
+
+
+def _plant_head(config: Any, actor: Any, version_id: str, raw: str) -> None:
+    """A head row the store did not write (a malformed one)."""
+    get_property(config).set(
+        actor_id=versions_module.ver_partition(aid(actor)),
+        name=versions_module.head_name("p/p", version_id),
+        value=raw,
+    )
+
+
+class TestBoundedListing:
+    """The bounded read plan, AC-30 to AC-37."""
+
+    def _five(self, actor: Any) -> tuple[Any, list[str]]:
+        item = _v(actor).property("p")
+        ids = [item.take(str(i)).id for i in range(5)]
+        return item, ids
+
+    def test_a_limited_listing_is_the_newest_n(self, actor: Any) -> None:
+        """AC-30"""
+        item, ids = self._five(actor)
+        assert [v.id for v in item.all(limit=2)] == [ids[4], ids[3]]
+        assert [v.id for v in item.all(limit=10)] == list(reversed(ids))
+
+    def test_before_pages_older_versions(self, actor: Any) -> None:
+        """AC-31; a short page is the end."""
+        item, ids = self._five(actor)
+        page = item.all(limit=2, before=ids[3])
+        assert [v.id for v in page] == [ids[2], ids[1]]
+        last = item.all(limit=2, before=ids[1])
+        assert [v.id for v in last] == [ids[0]]
+        assert item.all(limit=2, before=ids[0]) == []
+
+    def test_before_a_removed_version(self, actor: Any) -> None:
+        """AC-31"""
+        item, ids = self._five(actor)
+        item.remove(ids[2])
+        assert [v.id for v in item.all(limit=2, before=ids[2])] == [ids[1], ids[0]]
+
+    def test_all_without_arguments_is_unchanged(self, actor: Any) -> None:
+        """AC-32"""
+        item, ids = self._five(actor)
+        assert [v.id for v in item.all()] == list(reversed(ids))
+
+    def test_get_minus_x_reads_x_heads(self, config: Any, actor: Any) -> None:
+        """AC-33: no full read of the heads; one page of x."""
+        item, ids = self._five(actor)
+        patcher, lowers, limits = _record_head_reads(config)
+        with patcher:
+            assert item.get(-2).id == ids[3]
+            assert item.all(limit=3)[0].id == ids[4]
+        assert not any("/h/" in low for low in lowers), lowers
+        assert limits[:1] == [2]
+        assert 3 in limits
+
+    def test_a_limited_listing_repairs_a_lagging_marker(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-34: repaired without reading every head."""
+        item, ids = self._five(actor)
+        cls = type(get_property(config))
+        with patch.object(cls, "set_if_value_equals", lambda *_a, **_k: False):
+            item.remove(ids[4])
+        assert _v(actor).properties()[0].newest.id == ids[4]  # lags
+        patcher, lowers, _limits = _record_head_reads(config)
+        with patcher:
+            assert [v.id for v in item.all(limit=1)] == [ids[3]]
+        assert not any("/h/" in low for low in lowers), lowers
+        assert _v(actor).properties()[0].newest.id == ids[3]  # repaired
+
+    def test_paging_past_the_end_keeps_the_marker(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-34: a listing with ``before`` never touches the marker."""
+        item, ids = self._five(actor)
+        cls = type(get_property(config))
+        writes: list[str] = []
+        for name in ("set_if_value_equals", "delete_if_value_equals", "set"):
+            real = getattr(cls, name)
+
+            def rec(self: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+                writes.append(str(k.get("name")))
+                return _real(self, *a, **k)
+
+            patch.object(cls, name, rec).start()
+        try:
+            assert item.all(limit=3, before=ids[0]) == []
+        finally:
+            patch.stopall()
+        assert writes == []
+        assert _v(actor).properties()[0].newest.id == ids[4]
+
+    @pytest.mark.parametrize(
+        "limit,before",
+        [(0, None), (1001, None), (True, None), (2.0, None), (5, "nope"), (None, "x")],
+    )
+    def test_bad_limit_or_before_is_refused(
+        self, config: Any, actor: Any, limit: Any, before: Any
+    ) -> None:
+        """AC-35: before any read."""
+        item, _ids = self._five(actor)
+        patcher, lowers, limits = _record_head_reads(config)
+        with patcher, pytest.raises(ValueError):
+            item.all(limit=limit, before=before)
+        assert lowers == [] and limits == []
+
+    def test_a_malformed_newest_head_is_skipped(self, config: Any, actor: Any) -> None:
+        """AC-36"""
+        item, ids = self._five(actor)
+        _plant_head(config, actor, "9999999999999-ffffffffffffffff", "garbage")
+        assert [v.id for v in item.all(limit=1)] == [ids[4]]
+        assert item.get(-1).id == ids[4]
+        assert item.get(-2).id == ids[3]
+
+    def test_a_run_of_malformed_heads_past_the_cap_hides_nothing(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Outside voice on Phase 1: a run of malformed newest heads longer
+        than the pass cap neither shortens a listing nor lets the marker
+        sync delete the marker."""
+        item, ids = self._five(actor)
+        for n in range(versions_module.HEAD_PAGE_PASSES + 5):
+            _plant_head(config, actor, f"99999999{n:05d}-ffffffffffffffff", "bad")
+        assert item.get(-1).id == ids[4]  # the pages grow past a bad run
+        assert [v.id for v in item.all(limit=2)] == [ids[4], ids[3]]
+        item._upkeep(*item._ready()[1:])  # pyright: ignore[reportPrivateUsage]
+        assert _v(actor).properties()[0].newest.id == ids[4]
+
+    def test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker(
+        self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-38 (iteration 1): past the pass cap a bounded read raises
+        VersionHeadsUnreadable instead of answering short, reads no
+        further, and the marker sync deletes nothing."""
+        item, ids = self._five(actor)
+        monkeypatch.setattr(versions_module, "HEAD_PAGE_PASSES", 1)
+        monkeypatch.setattr(versions_module, "HEAD_PAGE_GROW", 1)
+        for n in range(5):
+            _plant_head(config, actor, f"99999999{n:05d}-ffffffffffffffff", "bad")
+        patcher, lowers, _limits = _record_head_reads(config)
+        with patcher:
+            with pytest.raises(versions_module.VersionHeadsUnreadable):
+                item.all(limit=1)
+            with pytest.raises(versions_module.VersionHeadsUnreadable):
+                item.get(-1)
+            item._upkeep(*item._ready()[1:])  # pyright: ignore[reportPrivateUsage]
+        assert not any("/h/" in low for low in lowers)
+        assert _v(actor).properties()[0].newest.id == ids[4]
+
+    def test_minus_x_past_the_history_is_still_not_found(self, actor: Any) -> None:
+        """AC-38: under the cap a -x past the history is VersionNotFound,
+        not VersionHeadsUnreadable."""
+        item, _ids = self._five(actor)
+        with pytest.raises(versions_module.VersionNotFound):
+            item.get(-6)
+
+    def test_pinned_versions_are_listed(self, actor: Any) -> None:
+        """AC-37"""
+        item, ids = self._five(actor)
+        item.pin(ids[3])
+        assert [(v.id, v.pinned) for v in item.all(limit=2)] == [
+            (ids[4], False),
+            (ids[3], True),
+        ]
+
+    def test_before_from_another_history(self, actor: Any) -> None:
+        """AC-37: an id is a position in take order."""
+        item, ids = self._five(actor)
+        other = _v(actor).property("q").take("z").id
+        assert other > ids[4]
+        assert [v.id for v in item.all(limit=2, before=other)] == [ids[4], ids[3]]
+
+    @dynamodb_only
+    def test_a_limited_listing_reads_n_heads(
+        self, actor: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-30: rows scanned are about N, not the history."""
+        item = _v(actor).property("p")
+        for i in range(60):
+            item.take(str(i))
+        counts = count_dynamodb_operations(monkeypatch)
+        assert len(item.all(limit=5)) == 5
+        assert counts.scanned <= 5
+
+
 class TestOff:
     def test_version_calls_raise_when_off(self) -> None:
         config = versions_config(versioning=False)

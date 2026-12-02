@@ -295,11 +295,27 @@ _QUERIES = {
     "prefix": "SELECT name, value FROM properties WHERE id = $1 "
     'AND name COLLATE "C" >= $2 AND name COLLATE "C" <= $3',
 }
+
+
+def _numbered(sql: str) -> str:
+    n = 0
+    while "%s" in sql:
+        n += 1
+        sql = sql.replace("%s", f"${n}", 1)
+    return sql
+
+
+# The bounded listing's read (bounded read plan, Phase 1): the constant the
+# backend runs, backward from a version id.
+from actingweb.db.postgresql.property import RANGE_PAGE_SQL  # noqa: E402
+
+_QUERIES["head page"] = _numbered(RANGE_PAGE_SQL[(True, True)])
 _PARAMS = {
     "item range": "('pgidx$ver', 'v/p/a/h/', 'v/p/a/h0')",
     "marker range": "('pgidx$ver', 'vn/p/', 'vn/p0')",
     "newest id": "('pgidx$ver', 'v/p/a/h/', 'v/p/a/h0')",
     "prefix": "('pgidx$ver', 'vn/p/no', 'vn/p/np')",
+    "head page": "('pgidx$ver', 'v/p/a/h/', 'v/p/a/h0', 'v/p/a/h/0000000001500', 20)",
 }
 
 

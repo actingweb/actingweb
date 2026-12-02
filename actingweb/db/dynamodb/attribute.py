@@ -715,6 +715,56 @@ class DbAttribute:
         return None
 
     @staticmethod
+    def get_attr_range_page(
+        actor_id: str,
+        bucket: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        """A page of ``bucket``'s rows in byte order — see
+        ``DbAttributeProtocol.get_attr_range_page``. Rows another bucket
+        owns under a colliding key are skipped before they count; after
+        ``10 * limit`` rows scanned the read stops with a continuation."""
+        from actingweb.db.dynamodb.property import _page_bounds
+
+        lo, hi = _page_bounds(lower, upper, reverse, exclusive_start)
+        if not actor_id or not bucket or limit < 1 or lo is None or hi is None:
+            return [], None
+        prefix = bucket + ":"
+        cap = 10 * limit
+        out: list[tuple[str, Any]] = []
+        scanned = 0
+        last: str | None = None
+        try:
+            for item in Attribute.query(
+                actor_id,
+                range_key_condition=Attribute.bucket_name.between(
+                    prefix + lo, prefix + hi
+                ),
+                consistent_read=True,
+                scan_index_forward=not reverse,
+                page_size=limit + 1,
+            ):
+                key = str(item.bucket_name)[len(prefix) :]
+                if key == exclusive_start:
+                    continue
+                scanned += 1
+                last = key
+                if item.bucket == bucket:
+                    out.append((str(item.name), item.data))
+                    if len(out) == limit:
+                        return out, None
+                if scanned >= cap:
+                    return out, last
+        except Exception as e:
+            raise DbError("attribute range page read", actor_id) from e
+        return out, None
+
+    @staticmethod
     def _owner(actor_id: str, bucket: str, name: str) -> str | None:
         """The bucket that owns the row at this key, or None when absent."""
         try:

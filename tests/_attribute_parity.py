@@ -74,6 +74,26 @@ class PropertyBackedAttributeDb:
             consistent_read=consistent_read,
         )
 
+    def get_attr_range_page(
+        self,
+        actor_id: str,
+        bucket: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        return _prop(self._config).get_range_page(
+            self._partition(actor_id, bucket),
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
+
     def get_attr_prefix(
         self,
         actor_id: str,

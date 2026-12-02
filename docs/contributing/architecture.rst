@@ -461,7 +461,8 @@ Property lists, attribute lists and replica lists share one format, held in
 
 - ``ListCore`` implements the list (rank-keyed item rows, handles, spanned
   items, ``append_once()``, ``verify()``, ``compact()``) over a
-  ``ListStorage`` protocol: point, range and prefix reads, conditional
+  ``ListStorage`` protocol: point, range, paged range (``page()``) and
+  prefix reads, conditional
   creates, compare-and-set and batch deletes, each on a main and a side
   (``$aux``) location.
 - ``ListProperty`` (``property_list.py``) is ``ListCore`` over
@@ -472,7 +473,7 @@ Property lists, attribute lists and replica lists share one format, held in
   ``{bucket}$aux``, reading the pre-4.0 attribute layout in place and
   converting it on the first change. ``AttributeListStore``
   (``attribute_list_store.py``) is the per-bucket accessor behind
-  ``actor.attribute_lists(bucket)``. The backend supplies the nine
+  ``actor.attribute_lists(bucket)``. The backend supplies the ten
   ``ATTRIBUTE_LIST_PRIMITIVES``; every attribute write is conditioned on its
   bucket (``AttributeKeyCollision``).
 

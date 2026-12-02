@@ -56,6 +56,8 @@ __all__ = [
     "ListItemTooLargeError",
     "ListItemSpanError",
     "ListItemNewerFormatError",
+    "ListMarkerError",
+    "ListPage",
     "UNRESOLVED",
     "AppendOnceResult",
     "VersionStore",
@@ -66,6 +68,7 @@ __all__ = [
     "NothingToVersion",
     "NotVersionable",
     "VersionNotFound",
+    "VersionHeadsUnreadable",
     "VersionTooLarge",
     "VersionKeyExists",
     "VersionRenamePending",
@@ -89,13 +92,17 @@ from . import interface
 # - UNRESOLVED: the slot value items_with_handles(resolve=False) leaves for a
 #   spanned item whose bodies it did not read.
 # - AppendOnceResult: what ListProperty.append_once() returns.
+# - ListPage, ListMarkerError: what page() returns, and its refusal of a
+#   malformed or foreign marker (a ValueError; answer it 400).
 from .property_list import (
     UNRESOLVED,
     AppendOnceResult,
     ListItemNewerFormatError,
     ListItemSpanError,
     ListItemTooLargeError,
+    ListMarkerError,
     ListMetadataContentionError,
+    ListPage,
 )
 
 # Version history (4.1, actor.versions): the store, the digest a version
@@ -103,6 +110,7 @@ from .property_list import (
 from .versions import (
     NothingToVersion,
     NotVersionable,
+    VersionHeadsUnreadable,
     VersioningError,
     VersioningNotConfigured,
     VersioningNotReady,

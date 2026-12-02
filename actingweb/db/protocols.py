@@ -673,6 +673,36 @@ class DbPropertyProtocol(Protocol):
         """
         ...
 
+    def get_range_page(
+        self,
+        actor_id: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """
+        A page of the rows named in ``[lower, upper]`` (inclusive), in byte
+        order (descending with ``reverse``), at most ``limit`` of them, as
+        ``(name, value)`` pairs, and a continuation (always ``None`` here;
+        the attribute read's twin can stop early). Added in 4.1.
+
+        ``exclusive_start`` resumes past that name in the read direction;
+        it need not be a stored row (one removed meanwhile pages from its
+        position). One outside ``[lower, upper]``, ``lower > upper`` or
+        ``limit < 1`` gives ``([], None)``.
+
+        The rows read are about ``limit``, whatever the range holds: the
+        reason this method exists (a v2 list page, a version listing).
+        **Always strongly consistent.** No lookup-table maintenance.
+
+        Raises:
+            DbError: On a backend fault.
+        """
+        ...
+
     def batch_delete(
         self, actor_id: str | None = None, names: list[str] | None = None
     ) -> None:
@@ -1663,6 +1693,26 @@ class DbAttributeProtocol(Protocol):
         ...
 
     @staticmethod
+    def get_attr_range_page(
+        actor_id: str,
+        bucket: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        """``DbPropertyProtocol.get_range_page`` for the rows of ``bucket``,
+        as ``(name, data)``. Rows of another bucket under a colliding key
+        never appear and do not count toward ``limit``. A backend whose
+        keys can collide may stop after scanning ``10 * limit`` rows; it
+        then returns what it has and the last name it scanned as the
+        continuation (pass it as ``exclusive_start`` to go on). ``None``
+        means the page reached ``limit`` or the range's end. Added in 4.1."""
+        ...
+
+    @staticmethod
     def create_attr_if_not_exists(
         actor_id: str, bucket: str, name: str, data: Any
     ) -> bool:
@@ -1725,6 +1775,7 @@ class DbAttributeProtocol(Protocol):
 # AttributeError the callback processor logs and passes).
 ATTRIBUTE_LIST_PRIMITIVES: tuple[str, ...] = (
     "get_attr_range",
+    "get_attr_range_page",
     "get_attr_prefix",
     "get_last_attr_in_range",
     "create_attr_if_not_exists",
@@ -1734,6 +1785,10 @@ ATTRIBUTE_LIST_PRIMITIVES: tuple[str, ...] = (
     "delete_attrs",
     "put_attr",
 )
+
+# The property reads 4.1 added: check_ready() refuses a custom property
+# backend without them (list pages and version listings read through them).
+PROPERTY_LIST_PRIMITIVES: tuple[str, ...] = ("get_range_page",)
 
 
 @runtime_checkable

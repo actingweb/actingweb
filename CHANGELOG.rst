@@ -8,6 +8,15 @@ Unreleased
 CHANGED
 ~~~~~~~
 
+- **A custom database backend needs two new read methods.** Bounded
+  version listings read a page of a name range through
+  ``DbPropertyProtocol.get_range_page`` and
+  ``DbAttributeProtocol.get_attr_range_page``. **Behavior change:** start-up
+  (``integrate_*``, ``actingweb-check-ready``) refuses a property or
+  attribute backend without them, naming the method; the built-in DynamoDB
+  and PostgreSQL backends have both. Check: a custom backend implements
+  them as the 4.1 migration guide, "Custom database backends", describes.
+
 - **Breaking: three property names now read as methods.**
   ``actor.properties.replace_if_equal``, ``.set_if_absent`` and
   ``.delete_if_equal`` are the new conditional writes (ADDED below), so
@@ -42,6 +51,28 @@ CHANGED
 
 ADDED
 ~~~~~
+
+- **A list can be read a page at a time.** Showing the latest messages of
+  a long list read every item. ``page(limit)`` on a v2 property list or an
+  attribute list now returns the newest ``limit`` items (1 to 1,000),
+  reading at most ``limit + 2`` item heads whatever the list's length;
+  ``page(limit, before=page.older)`` pages back and ``page(limit,
+  after=page.newer)`` returns what was appended since, with ``has_older``
+  and ``has_newer``. A marker is a string to send to a client and back,
+  bound to its list; a malformed or foreign one raises
+  ``ListMarkerError`` (a ``ValueError``) before any read. The read is
+  available through ``actor.property_lists`` and the authenticated view
+  (``read`` permission). See the property-lists guide, "Reading a page",
+  for what a marker does not notice.
+
+- **A version listing can be bounded and paged.** ``all(limit=n)``
+  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
+  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
+  those older than ``id``, so ``before=page[-1].id`` pages back and a short
+  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
+  ``all()`` without arguments is unchanged. A bounded read that meets a
+  run of malformed head rows longer than it covers (at least about 1,000) raises
+  ``VersionHeadsUnreadable`` rather than answer short.
 
 - **Version history: an application can keep explicit snapshots of a
   property, an attribute or a list element and write one back.**

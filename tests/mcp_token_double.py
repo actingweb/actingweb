@@ -269,6 +269,31 @@ class MemoryDbAttribute:
             if lower <= name <= upper
         }
 
+    def get_attr_range_page(
+        self,
+        actor_id: str,
+        bucket: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], str | None]:
+        from tests._range_page import range_page
+
+        if bucket in self.store.raising_buckets:
+            raise DbError(f"throttled reading {bucket}")
+        rows = {n: r["data"] for n, r in self._rows(actor_id, bucket).items()}
+        return range_page(
+            rows,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
+
     def get_attr_prefix(
         self,
         actor_id: str,

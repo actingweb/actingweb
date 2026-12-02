@@ -66,6 +66,39 @@ B = "lists"
 
 
 class TestPrimitiveContract:
+    def test_attr_range_page(self, db, actor):
+        """The paged read (bounded read plan, AC-7): the double and the
+        backend agree on order, limit, direction and the exclusive start."""
+        for i in range(6):
+            db.put_attr(actor, B, f"list:x-#{i}", {"i": i})
+        db.put_attr(actor, B, "list:x-meta", {"m": 1})
+        rows, cont = db.get_attr_range_page(actor, B, "list:x-#", "list:x-$", limit=4)
+        assert [n for n, _ in rows] == [f"list:x-#{i}" for i in range(4)]
+        assert rows[0][1] == {"i": 0}
+        assert cont is None
+        rows, _ = db.get_attr_range_page(
+            actor,
+            B,
+            "list:x-#",
+            "list:x-$",
+            limit=2,
+            reverse=True,
+            exclusive_start="list:x-#3",
+        )
+        assert [n for n, _ in rows] == ["list:x-#2", "list:x-#1"]
+        rows, _ = db.get_attr_range_page(
+            actor, B, "list:x-#", "list:x-$", limit=9, exclusive_start="list:x-#4"
+        )
+        assert [n for n, _ in rows] == ["list:x-#5"]
+        assert db.get_attr_range_page(actor, B, "list:x-$", "list:x-#", limit=3) == (
+            [],
+            None,
+        )
+        assert db.get_attr_range_page(actor, B, "list:x-#", "list:x-$", limit=0) == (
+            [],
+            None,
+        )
+
     def test_create_answers_true_once(self, db, actor):
         assert db.create_attr_if_not_exists(actor, B, "list:x-#a", "v1") is True
         assert db.create_attr_if_not_exists(actor, B, "list:x-#a", "v1") is False

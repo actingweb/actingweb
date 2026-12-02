@@ -35,19 +35,35 @@ def backend_of(config: Any) -> str:
     return type(get_actor(config)).__module__.split(".")[2]
 
 
+class OperationCounts(collections.Counter[str]):
+    """Operation name to calls, plus ``scanned``: the rows the Queries
+    scanned (kept out of the mapping, so exact-dict asserts are unchanged)."""
+
+    scanned: int = 0
+
+
 def count_dynamodb_operations(
     monkeypatch: pytest.MonkeyPatch,
-) -> collections.Counter[str]:
-    """Count DynamoDB API calls by operation name until the test ends."""
+) -> OperationCounts:
+    """Count DynamoDB API calls by operation name until the test ends, and
+    the rows the Queries scanned (``counts.scanned``)."""
     import botocore.client
 
-    counts: collections.Counter[str] = collections.Counter()
+    counts = OperationCounts()
     original = botocore.client.BaseClient._make_api_call
 
     def _counting(self: Any, operation_name: str, api_params: Any) -> Any:
-        if self.meta.service_model.service_name == "dynamodb":
-            counts[operation_name] += 1
-        return original(self, operation_name, api_params)
+        if self.meta.service_model.service_name != "dynamodb":
+            return original(self, operation_name, api_params)
+        counts[operation_name] += 1
+        result = original(self, operation_name, api_params)
+        scanned = (
+            int(result.get("ScannedCount", 0))
+            if operation_name == "Query" and isinstance(result, dict)
+            else 0
+        )
+        counts.scanned += scanned
+        return result
 
     monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", _counting)
     return counts

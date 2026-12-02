@@ -290,6 +290,10 @@ one.
    queue.append({"job": "reindex"})
    first = queue.pop(0)
 
+A long list is read a page at a time with ``page(limit, before=, after=)``;
+:doc:`../guides/property-lists` ("Reading a page") has a recipe for a message
+thread kept as an attribute list.
+
 **Layout.** A list is ``list:<name>-meta`` plus one ``list:<name>-#<rank>`` row per
 item in its bucket, the property list format (``actingweb.list_core.ListCore`` over a
 ``ListStorage``). A side bucket, ``<bucket>$aux`` under the same actor, holds the body
@@ -315,9 +319,10 @@ lands in the old layout beside the new one: the list then raises
 convert, and check with ``actingweb-verify-property-lists --attributes --bucket
 <bucket>`` (:doc:`../guides/property-lists`).
 
-**Custom backends.** Attribute lists need nine more ``DbAttribute`` methods
+**Custom backends.** Attribute lists need ten more ``DbAttribute`` methods
 (``ATTRIBUTE_LIST_PRIMITIVES`` in ``actingweb.db.protocols``); see
-:doc:`../migration/v4.0`, "Custom database backends". On PostgreSQL they need
+:doc:`../migration/v4.0`, "Custom database backends", and for
+``get_attr_range_page`` (4.1) :doc:`../migration/v4.1`. On PostgreSQL they need
 revision ``a7b8c9d0e1f2`` (``check_ready()`` raises ``AttributeSchemaNotReady``
 until it is applied).
 

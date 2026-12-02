@@ -2205,11 +2205,27 @@ class ActingWebApp:
         self._store_layout_checked = True
 
     def _check_property_store_ready(self) -> None:
-        """The properties-table gate: on PostgreSQL, the byte-order name
-        index, whether versioning is on or off. Reads nothing on DynamoDB."""
+        """The properties gate: a custom property backend has the 4.1 reads
+        (any database); on PostgreSQL, the byte-order name index, whether
+        versioning is on or off. Reads nothing on DynamoDB."""
         if getattr(self, "_property_store_checked", False):
             return
         config = self.get_config()
+        from ..db.protocols import PROPERTY_LIST_PRIMITIVES
+
+        backend = getattr(getattr(config, "DbProperty", None), "DbProperty", None)
+        missing = [
+            m
+            for m in PROPERTY_LIST_PRIMITIVES
+            if not callable(getattr(backend, m, None))
+        ]
+        if missing:  # an unresolvable backend lacks them all
+            raise PropertySchemaNotReady(
+                f"The property backend lacks {', '.join(missing)}, which list "
+                "pages and version listings read through (4.1). Implement it "
+                "(DbPropertyProtocol; "
+                f"{guide_section('Custom database backends', release='4.1')})."
+            )
         if getattr(config, "database", None) == "postgresql":
             from ..db.postgresql.property import (
                 NAME_INDEX_REVISION,
@@ -2230,9 +2246,8 @@ class ActingWebApp:
                     f"The properties table is not ready: {'; '.join(problems)}. "
                     f"The index (revision {NAME_INDEX_REVISION}) must be built "
                     "to completion before starting 4.1; every PostgreSQL "
-                    "deployment needs it, with versioning on or off (the 4.1 "
-                    "migration guide, https://actingweb.readthedocs.io/en/latest/"
-                    "docs/migration/v4.1.html)."
+                    "deployment needs it, with versioning on or off "
+                    f"({guide_section('Start here', release='4.1')})."
                 )
         self._property_store_checked = True
 
@@ -2252,7 +2267,7 @@ class ActingWebApp:
             raise AttributeSchemaNotReady(
                 "The attribute backend lacks the list primitives "
                 f"{', '.join(missing)}, which attribute lists (and every "
-                "replica of a peer's list) are stored through. Implement them "
+                "replica of a peer's list) are stored and read through. Implement them "
                 f"(DbAttributeProtocol, {guide_section('Custom database backends')})."
             )
         if getattr(config, "database", None) == "postgresql":

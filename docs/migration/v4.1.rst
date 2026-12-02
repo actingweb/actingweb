@@ -84,14 +84,31 @@ What applies without opting in
 - **Bucket names:** the OAuth2 server's and SPA session's buckets are named
   in ``actingweb.constants`` (``LIBRARY_BUCKETS``); version history refuses
   every ``_`` bucket and every ``mcp_``, ``spa_`` and ``remote:`` bucket.
+- **Lists read a page at a time.** ``page(limit, before=, after=)`` on a
+  v2 property list or an attribute list reads at most ``limit + 2`` item
+  heads, whatever the list's length, and returns markers to page older or
+  poll newer (:doc:`/guides/property-lists`, "Reading a page"). New names:
+  ``ListPage`` and ``ListMarkerError`` (exported from ``actingweb``).
+  Nothing changes for a caller that does not use it.
 
 Custom database backends
 ========================
 
-No new protocol method. Version history uses ``get``, ``set``,
-``get_range``, ``get_last_in_range``, ``batch_delete`` and the three
-conditional property calls, which every backend has; ``get_range`` and
-``get_last_in_range`` must compare names in byte order, as
+**Behavior change: two new methods, checked at start-up.** A custom
+backend implements ``DbPropertyProtocol.get_range_page`` and
+``DbAttributeProtocol.get_attr_range_page``: a page of at most ``limit``
+rows of a name range, forward or (``reverse=True``) backward, starting
+after ``exclusive_start`` when given, as ``(rows, continuation)``. Rows are
+``(name, value)`` pairs (``(name, data)`` for attributes) in byte order;
+``continuation`` is ``None`` unless the read stopped early, and then names
+the last row scanned. A fault raises ``DbError``. ``integrate_*`` and
+``actingweb-check-ready`` refuse a backend that lacks either, naming it
+(``PropertySchemaNotReady``, ``AttributeSchemaNotReady``); the built-in
+backends have both.
+
+Version history otherwise uses ``get``, ``set``, ``get_range``,
+``get_last_in_range``, ``batch_delete`` and the three conditional property
+calls; every range read must compare names in byte order, as
 ``DbPropertyProtocol`` states.
 
 Rolling back

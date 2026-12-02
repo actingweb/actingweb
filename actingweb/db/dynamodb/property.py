@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 """
 
 
+def _page_bounds(
+    lower: str, upper: str, reverse: bool, exclusive_start: str | None
+) -> tuple[str | None, str | None]:
+    """The inclusive key bounds of a page: ``[lower, upper]`` narrowed to
+    the start's side (the start included, dropped by the caller), or
+    ``(None, None)`` when the page is empty by contract."""
+    if lower > upper:
+        return None, None
+    if exclusive_start is None:
+        return lower, upper
+    if not lower <= exclusive_start <= upper:
+        return None, None
+    return (lower, exclusive_start) if reverse else (exclusive_start, upper)
+
+
 class Property(Model):
     """
     DynamoDB data model for a property.
@@ -782,6 +797,48 @@ class DbProperty:
             return None
         except Exception as e:
             raise DbError("property last-in-range read", actor_id) from e
+
+    def get_range_page(
+        self,
+        actor_id: str,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """A page in byte order — see ``DbPropertyProtocol.get_range_page``.
+
+        The start is folded into the key condition (``between`` is
+        inclusive, so one row more is read and the start itself dropped):
+        no raw ``ExclusiveStartKey``, and a start that is no row works.
+        ``page_size`` is DynamoDB's Limit, so the Query scans about
+        ``limit`` rows; PynamoDB pages on past 1 MB until ``limit``.
+        """
+        lo, hi = _page_bounds(lower, upper, reverse, exclusive_start)
+        if not actor_id or limit < 1 or lo is None or hi is None:
+            return [], None
+        want = limit + (1 if exclusive_start is not None else 0)
+        out: list[tuple[str, str]] = []
+        try:
+            for item in Property.query(
+                actor_id,
+                range_key_condition=Property.name.between(lo, hi),
+                consistent_read=True,
+                scan_index_forward=not reverse,
+                limit=want,
+                page_size=want,
+            ):
+                name = str(item.name)
+                if name == exclusive_start:
+                    continue
+                out.append((name, str(item.value or "")))
+                if len(out) == limit:
+                    break
+        except Exception as e:
+            raise DbError("property range page read", actor_id) from e
+        return out, None
 
     def batch_delete(
         self, actor_id: str | None = None, names: list[str] | None = None

@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-02 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entry 17)
+**Last changed:** 2026-12-02 by thoughts/plans/2026-12-02-bounded-list-read.md
 **ID prefix:** SRD
 
 ## Summary
@@ -48,6 +48,18 @@ faults.
   that works when the revision is already recorded. With `PropertySchemaNotReady` (a
   `StoreNotReady`, not a `VersioningNotReady`), naming `alembic upgrade
   head`; on DynamoDB nothing is read. (iterations 17) [plan+test] `tests/integration/test_versions_pg_index.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-66)
+
+## Custom backends
+
+- **SRD-7** — `check_ready()` refuses a property or attribute backend that
+  lacks `get_range_page` / `get_attr_range_page` (or that cannot be
+  resolved), naming the method. [plan+test]
+  `tests/test_attribute_list_seams.py::test_a_property_backend_without_the_page_read_is_refused`,
+  `::test_a_backend_without_the_list_primitives_is_refused_by_name` (plans/2026-12-02-bounded-list-read.md, AC-21)
+- **SRD-8** — `actingweb-check-ready` reports one "properties" gate for the
+  index, with or without `--versioning`. [plan+test]
+  `tests/test_check_ready_command.py::test_the_properties_gate` (plans/2026-12-02-bounded-list-read.md, AC-29;
+  landed on #194)
 
 ## Faults
 

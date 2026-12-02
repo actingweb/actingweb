@@ -7,6 +7,7 @@ was checked against its file, and the todos `spec-1-5` touched against the
 code, on 2026-11-16 after #178 merged. The plans that made up the release
 after 3.15.1 (4.0.0) and their order were listed here until the last of
 them, `3-16-release-validation`, merged; that history is in the plans.
+Every file was re-read for what the `v4.0.0` tag (2026-12-01) made stale.
 
 **This directory holds only what is *not* done.** When work lands, its file is
 deleted — the plan and the verification are the record, and they are where the
@@ -33,17 +34,14 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ## 1. High leverage
 
-Bigger, designed, and each buys more than it costs. Each has an
-owner-chosen approach and a proposed plan (2026-11-06).
-
-| Item | Impact of doing it | What it needs first |
-| --- | --- | --- |
+Bigger, designed, and each buys more than it costs. Nothing is here at
+present.
 
 ## 2. Real, not urgent
 
 | Item | Impact of doing it | Why now |
 | --- | --- | --- |
-| [A bounded read of a v2 list](bounded-list-read.md) | A tail or page of a long list costs its own rows, not the whole list's range | First after 4.0.0rc1 (owner, 2026-11-19); a consumer's comments feature needs it. Open: a PostgreSQL index revision, the cursor contract across requests, four wrapper layers |
+| [A bounded read of a v2 list](bounded-list-read.md) | A tail or page of a long list costs its own rows, not the whole list's range | First after 4.0.0 (owner's order); a consumer's comments feature needs it. Open: a PostgreSQL index revision, the cursor contract across requests, four wrapper layers |
 | [List items: an append that creates nothing, a TTL, retained generations](list-items-conditional-create-ttl-and-retained-bodies.md) | Comments and versioning on lists without application workarounds | Additive; each needs a design (creation path, body-row expiry, a locating field) |
 | [Vouching and adoption follow-ups](marking-and-adoption-followups.md) | Unmarked actors with no sign-in left alone, peers told of a clean, the bridge's vouch bound to its address | Left by the 2026-11-19 plan; each needs a definition or a protocol answer first |
 | [Deleting a client leaves other local actors' connections](client-deletion-leaves-other-actors-connections.md) | Ends the up-to-an-hour of access other actors keep after an SDK client's owner deletes it, and the inert rows it leaves | Found by the 2026-11-04 client-deletion audit (D2); server-local only. Needs a choice between a client check at token validation and a client-to-actors index |
@@ -51,7 +49,7 @@ owner-chosen approach and a proposed plan (2026-11-06).
 | [MCP OAuth connector conformance follow-ups](mcp-oauth-connector-conformance-followups.md) | Audit items with no live failure behind them: loopback redirect URIs, RFC 8707 audience, CIMD, a redirect (not 400) for a PKCE refusal, the strict `resources/list` split, a post-auth hook for app middleware (`openid-configuration`, `resources/templates/list`, the name flips and PKCE for every client closed by `2026-11-19-emm-4-0-adoption-findings`) | Same audit, verified 2026-09-25. Each is small; none is blocking a client today. Pick the ones a connector-directory submission requires when that is next attempted. CIMD moved up: claude.ai's connector dialog now recommends it (DCR fallback works, seen on rc1 2026-09-28) |
 | [A conditional write retried by the SDK can report False for a write that landed](conditional-write-ambiguous-after-sdk-retry.md) | Closes the last documented way an unkeyed v2 list operation can silently duplicate (`append`, `extend`, `insert`) or double-remove (`pop`) under sustained backend trouble alone, no concurrent writer needed; keyed `append_once` and spanned heads already read their own write back | Traced, not reproduced, during the 2026-09-14 touch-fault triage; a strict `xfail` test pins the `append` duplicate. Needs a way to recognise an unkeyed plain write (its bytes are not unique to the call), plus whether PostgreSQL has an equivalent |
 | [`set_description()`/`set_explanation()` still create the meta row unconditionally](meta-row-create-unconditional-for-description-writers.md) | Makes every v2 meta-row creation conditional, one creation path — closes the narrower last-writer-wins race the 2026-09-14 first-mutation fix left on `count_hint` (never on the description itself, and self-repaired by the next rank-counting mutation) | Found while implementing that fix; explicitly out of scope for the 3.14.7 patch. Needs a decision on whether the shared `_save_metadata()` creation branch (also used by v1's `create_if_absent=False` writers and `clear()`'s replace) routes through `_v2_create_meta_row()` or grows its own conditional create |
-| [Old-layout attribute lists: remove the reader](attribute-list-old-layout-removal.md) | One list layout to read and test, not two | Filed 2026-11-13 by `attribute-list-v2-port`: 4.0 reads the pre-4.0 attribute list layout in place and converts on the first change; the reader and converter go once a release has been live long enough that no deployment holds old-layout lists (`actingweb-verify-property-lists --attributes` reports them) |
+| [Old-layout attribute lists: remove the reader](attribute-list-old-layout-removal.md) | One list layout to read and test, not two | Filed 2026-11-13 by `attribute-list-v2-port`: 4.0 reads the pre-4.0 attribute list layout in place and converts on the first change; the reader and converter go once 4.0.0 (tagged 2026-12-01) has been live long enough that no deployment holds old-layout lists (`actingweb-verify-property-lists --attributes` reports them) |
 | [Subscribers after specification 1.5: the previous value is read apart from the write](subscriber-hooks-and-resource-diffs-after-1-5.md) | A resource subscriber is told its key went even when another writer changed the parent between the read and the write | Filed 2026-11-15 by the codex review of `spec-1-5` Phase 3; the same race exists for ordinary diffs. The file's other two items (hooks on polled rebuilds, the SDK's resource notification) closed with `3-16-pre-validation-fixes` Phase 2 |
 | [Outbound callbacks: back-off, a per-peer breaker, payload limits](outbound-callback-backpressure.md) | A publisher stops spending the timeouts on a subscriber that keeps failing, backs off on 429 and 503, and bounds sends per process | Filed 2026-11-15 by `spec-1-5` Phase 4 (concurrent delivery, `FanOutManager` removed); optional in specification 1.5 |
 | [Subscription subscriber: recover cleanly from a store fault](subscription-subscriber-fault-hardening.md) | A subscriber that faulted mid-callback re-applies only what it has not applied, records the callbacks that finished, and a quiet subscription recovers without waiting for its next change | Filed 2026-10-29 when 4.0 made the publisher side spec-conformant (plan entry 32). Beyond the spec's minimum; a re-applied `append` can use 4.0's `ListProperty.append_once()` once each diff carries a stable key |
@@ -78,11 +76,11 @@ neglected work.
 | Item | Waiting on |
 | --- | --- |
 | [A start that serves 503 while its check repeats](startup-check-served-503-mode.md) | **A consumer's report** of what a failed function initialisation does on its platform; 4.0 retries the check three times and then refuses |
-| [A public fault-injection helper for consumers' tests](consumer-test-fault-injection.md) | **Its own API design**; nothing a consumer patches moves between 4.0.0rc1 and final |
+| [A public fault-injection helper for consumers' tests](consumer-test-fault-injection.md) | **Its own API design**; additive, so a minor |
 | [A `prop#`/`list#` key-prefix scheme](prop-list-key-prefix-scheme.md) | **A measured trigger, not a version** (owner, 2026-11-29, restated: a hot path that must read the whole partition, after the application narrows its own reads, measured as a latency or cost problem; partition size fired at 15.4 MB in production with no cost behind it, so format 3 and the delimiter re-key are not planned). Takes list items out of the actor's partition so that dumps stop paying for them (the 1 MB limit is per Query; the consumer's largest list measured at 964 KB in one page), and is the only place the remaining out-of-band payload problem and the attribute composite-key collision can be fixed. **Designed 2026-11-29** against the lookup-table-only shape (list format 3, items in `{actor_id}$aux`); the 4.0.0 stored-format rules were checked against it and none has to change, so it fits a minor; 4.0.0 carries only the store-layout start-up guard. Not built; waiting on the restated trigger |
 | [Dual-era MCP support](mcp-2026-07-28-dual-era-support.md) | A client we serve going **modern-only**. A dual-era client needs nothing from us, so "supports 2026-07-28" is not the signal — a *sustained* stream of 400/`-32600` from one origin is, and the library now fires that criterion itself. Also blocked-adjacent: `actingweb_mcp`'s `require_mcp_auth_for_init` middleware silently becomes a no-op under the modern revision |
 | [Drop Python 3.11 after its end of life](drop-python-3-11-after-eol.md) | **October 2027**, CPython 3.11's end of life (owner's policy, 2026-11-04: support what upstream maintains). Then the first minor raises the minimum to 3.12, renaming the required CI contexts in the same change |
-| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | **The stable 4.0.0 tag and its docs on Read the Docs**: only the Context7 submission is left (the MCP client and the Agent Skill checks were done by `3-16-release-validation`, 2026-11-18) |
+| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | **Read the Docs serving 4.0.0 as `stable`**: the `v4.0.0` tag is pushed (2026-12-01), but `stable` still built 3.15.1 then. Only the Context7 submission is left (the MCP client and the Agent Skill checks were done by `3-16-release-validation`, 2026-11-18) |
 
 ## 4. Registers — deferred items, not schedulable work
 

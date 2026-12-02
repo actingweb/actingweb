@@ -2,8 +2,8 @@
 
 **Filed:** 2026-11-22, from a consumer's production report on 4.0.0rc2
 (`thoughts/research/2026-11-22-emm-4-0-rc2-production-observations.md`,
-items 7 and 10). Checked against `master` at `bee0eb5`. Additive; after
-4.0.0.
+items 7 and 10). Checked against `master` at `bee0eb5`. Additive: a
+minor.
 
 ## The two hooks share nothing durable
 

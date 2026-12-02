@@ -9,5 +9,5 @@ helper either (`tests/_adoption_helpers.py` has `seam_fault` and
 `actingweb.testing` would be new API: which seams it promises (actor,
 attribute, property, trust reads and writes), how a fault is shaped
 (`DbError` with a transient or permanent cause), and how it stays valid
-across backend changes. Nothing the consumer patches is planned to move
-between 4.0.0rc1 and 4.0.0 final, so this waits for its own design.
+across backend changes. It waits for that design; it is additive, so a
+minor.

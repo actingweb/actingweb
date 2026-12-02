@@ -41,7 +41,6 @@ present.
 
 | Item | Impact of doing it | Why now |
 | --- | --- | --- |
-| [A bounded read of a v2 list](bounded-list-read.md) | A tail or page of a long list costs its own rows, not the whole list's range | First after 4.0.0 (owner's order); a consumer's comments feature needs it. Open: a PostgreSQL index revision, the cursor contract across requests, four wrapper layers |
 | [A write together with a version of what it replaces, in one transaction](write-with-a-version-in-one-transaction.md) | "Edit with history" and "restore" stop being two store calls: no duplicate version after a lost swap, and no property or attribute value overwritten unversioned | Filed 2026-11-27 with the removal of the restore phase from the version-history plan; the removed design is the start. Build it when the two-call form is shown to hurt |
 | [A batch take for version history](versions-batch-take.md) | A bulk delete that keeps its elements recoverable shares its reads instead of paying four to five store calls per element | Filed 2026-11-27 from a consumer's review; measure a real bulk delete first |
 | [Export and import of an actor's versions](versions-export-import.md) | A per-actor backup carries history without the consumer writing version rows by name | Filed 2026-11-27 from a consumer's review; the 4.1 guide covers the manual way |

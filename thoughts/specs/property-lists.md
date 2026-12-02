@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**Last changed:** 2026-12-02 by thoughts/plans/2026-12-02-bounded-list-read.md
 **ID prefix:** PLS
 
 ## Summary
@@ -136,6 +136,45 @@ list routes and a spanned item's head fields.
   byte. [plan+test]
   `tests/test_property_list_span_codec.py::test_an_rc5_head_with_fields_parses_as_written`, `::test_an_rc5_cut_head_parses_as_written`, `::test_wrap_with_head_fields_is_the_rc5_literal`, `::test_an_rc5_span_with_head_fields_reads_updates_and_deletes`, `tests/test_list_head_fields.py::test_a_declared_list_stores_the_rc5_head` (plans/2026-11-30-span-format-cross-version-guarantee.md, AC-1 to AC-5, AC-25)
 
+## Reads
+
+- **PLS-30** — `page(limit)` on a v2 list returns at most `limit` items
+  ending with the newest, in list order, with an `older` marker when
+  non-empty, a `newer` marker always, and `has_older`. [plan+test]
+  `tests/test_list_page.py::test_newest_page_is_the_last_n_in_order`,
+  `::test_a_page_carries_older_and_newer_markers` (plans/2026-12-02-bounded-list-read.md, AC-1, AC-2, AC-4)
+- **PLS-31** — `page(limit, before=m)` returns the items preceding the
+  marked item; `page(limit, after=m)` those following it, oldest first,
+  including an item at a reissued rank whose bytes differ and the marked
+  item again when it was updated in place. An empty newer page returns
+  the marker it was given. [plan+test] `tests/test_list_page.py::test_before_returns_the_preceding_items_without_overlap`,
+  `::test_after_returns_an_append_at_a_reissued_rank`,
+  `::test_an_updated_marked_item_returns_on_after`,
+  `::test_an_empty_after_page_keeps_the_position` (plans/2026-12-02-bounded-list-read.md, AC-3, AC-5, AC-18, AC-24)
+- **PLS-32** — A page is paged range reads asking for at most `limit + 2`
+  own rows (plus one pass per foreign sibling block), the meta read and the
+  body reads of spanned items; always strongly consistent, on both
+  backends and both list kinds. [plan+test] `tests/test_list_core.py::test_page_pins_on_the_core`,
+  `tests/integration/test_list_page_backends.py` (plans/2026-12-02-bounded-list-read.md, AC-6, AC-7)
+- **PLS-33** — A foreign or malformed marker raises `ListMarkerError` with
+  a fixed message, and a `limit` outside 1 to 1,000 or both markers raise
+  `ValueError`, before any read. [plan+test] `tests/test_list_page.py::test_a_malformed_marker_is_refused_before_any_read`,
+  `::test_a_marker_for_another_list_actor_or_bucket_is_refused`,
+  `::test_limit_and_both_markers_are_refused` (plans/2026-12-02-bounded-list-read.md, AC-11, AC-25)
+- **PLS-34** — A page on a v1 list raises the v2-only error naming
+  `migrate_to_v2()`; on an old-layout attribute list, one naming
+  `convert()`. [plan+test] `tests/test_list_page.py::test_a_v1_list_is_refused_naming_migrate`,
+  `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` (plans/2026-12-02-bounded-list-read.md, AC-15, AC-17)
+- **PLS-35** — With `resolve=False`, spanned items are `UNRESOLVED` with
+  head fields, and no body is read. [plan+test] `tests/test_list_page.py::test_a_body_free_page_reads_no_body_row` (plans/2026-12-02-bounded-list-read.md, AC-14)
+- **PLS-36** — A store fault during a page raises `DbError` with no partial
+  page. [plan+test] `tests/test_property_list_fault_reads.py::TestPageFault` (plans/2026-12-02-bounded-list-read.md, AC-26)
+- **PLS-37** — A page stopped early by a pass or scan cap has `truncated`
+  true. Its markers come from the entries returned, or from the chosen
+  positions when every chosen spanned item vanished during the read.
+  [plan] (plans/2026-12-02-bounded-list-read.md, AC-28; the page-level test is missing: verification
+  2026-12-02, Issue 2)
+
 ## Limits
 
 - **PLS-5** — When no ceiling is configured on a backend with a row cap, the
@@ -206,9 +245,19 @@ list routes and a spanned item's head fields.
   written to an envelope, and the key is the application's (PLS-D2 is not
   engaged). (plans/2026-11-26-version-history-and-restore.md)
 
+- **PLS-D14** — A marker is a position, not an item identity. It is
+  unsigned, carries an unkeyed digest of the marked item (as confidential
+  as the item), and is not invalidated by `compact()`, `clear()` or a
+  re-created list. Ranks and handles stay "never persist or transmit";
+  only markers cross requests. ({P})
+- **PLS-D15** — The authenticated view checks `read` per list for a page,
+  as for every other list read. [plan+test]
+  `tests/test_authenticated_views.py::test_page_needs_read_and_reads_nothing_when_denied` ({P}, AC-16)
+
 ## Untested
 
 - PLS-5: no item over 2 MiB is refused under the default ceiling in a test;
   only the value is pinned.
 - A property list with an unparsable meta row is still refused by
   `delete()` (as before 4.0).
+- PLS-37: `truncated` true on a page (verification 2026-12-02, Issue 2).

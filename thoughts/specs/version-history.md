@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour added by plans/2026-11-26-version-history-and-restore.md)
 **Reviewed:** 2026-12-01 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**Last changed:** 2026-12-02 by thoughts/plans/2026-12-02-bounded-list-read.md
 **ID prefix:** VHS
 
 ## Summary
@@ -51,6 +51,22 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
 - **VHS-7** — `all()` is newest first without content; `get` takes an id or
   `-x`; iteration yields content; names and keys are listed with their
   newest version, a pending rename included. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-17 to AC-22, AC-45, AC-69, AC-74)
+
+- **VHS-15** — `all(limit=N, before=id)` returns at most N versions
+  newest first (N from 1 to 1,000), older than `id` when given (also a
+  removed one), reading about N heads; `all()` without arguments is
+  unchanged. [plan+test] `tests/test_versions_store.py::TestBoundedListing` (plans/2026-12-02-bounded-list-read.md, AC-30 to AC-32, AC-35)
+- **VHS-16** — `get(-x)` reads at most about `x` heads. [plan+test]
+  `tests/test_versions_store.py::TestBoundedListing::test_get_minus_x_reads_x_heads` (plans/2026-12-02-bounded-list-read.md, AC-33)
+- **VHS-17** — A limited listing from the newest repairs a lagging marker
+  as an unlimited one does; one with `before` never writes. A capped read
+  never deletes the marker. [plan+test]
+  `::test_a_limited_listing_repairs_a_lagging_marker`,
+  `::test_paging_past_the_end_keeps_the_marker`,
+  `::test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker` (plans/2026-12-02-bounded-list-read.md, AC-34)
+- **VHS-18** — Malformed head rows are skipped by a limited listing and by
+  `get(-x)`, which count valid heads. [plan+test]
+  `::test_a_malformed_newest_head_is_skipped` (plans/2026-12-02-bounded-list-read.md, AC-36)
 
 ## Writing back
 
@@ -117,3 +133,6 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   grace mints ids that look old enough to sweep (second verification, note).
 - Two takes that draw equal 64-bit random parts and mint one id (accepted,
   iteration 16).
+- VHS-15/16: past the pass cap (about 1,000 malformed newest heads) a
+  bounded read answers short as if at the end (verification 2026-12-02,
+  Issue 1).

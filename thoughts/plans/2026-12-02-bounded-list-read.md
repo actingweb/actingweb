@@ -1,5 +1,7 @@
 ---
 status: done
+verified: thoughts/verifications/2026-12-02-bounded-list-read.md
+spec_merged: 2026-12-02
 approved: 2026-12-02 by Greger Wedel (owner)
 ---
 

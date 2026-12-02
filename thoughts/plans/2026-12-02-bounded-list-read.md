@@ -1,5 +1,6 @@
 ---
 status: proposed
+approved: 2026-12-02 by Greger Wedel (owner)
 ---
 
 # Implementation Plan: A bounded read of a list

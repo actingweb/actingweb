@@ -83,8 +83,9 @@ class EmailAsCreatorNotReady(StoreNotReady):
 
 
 class PropertySchemaNotReady(StoreNotReady):
-    """The properties table lacks what 4.1 reads through (see
-    :meth:`ActingWebApp.check_ready`): on PostgreSQL the byte-order name
+    """The property store lacks what 4.1 reads through (see
+    :meth:`ActingWebApp.check_ready`): a custom property backend has no
+    ``get_range_page`` (any database), or on PostgreSQL the byte-order name
     index ``ix_properties_name_c`` is missing, INVALID (a build that failed
     or is still running) or defined otherwise. Raised with versioning on or
     off."""
@@ -869,8 +870,9 @@ class ActingWebApp:
         application. Nothing is versioned automatically, and nothing is
         stored until a take.
 
-        On PostgreSQL ``check_ready()`` then requires the index of revision
-        ``b8c9d0e1f2a3`` (``alembic upgrade head``). Turn it on only when
+        On PostgreSQL it reads through the index of revision
+        ``b8c9d0e1f2a3``, which ``check_ready()`` requires of every 4.1
+        deployment, with versioning on or off. Turn it on only when
         every process of the deployment runs 4.1: a 4.0.x process leaves
         versions behind when it deletes an actor.
 
@@ -1930,11 +1932,12 @@ class ActingWebApp:
           --apply`` completed (one point read; an empty store marks itself
           ready). With the flag off nothing is read.
         - **Properties table (4.1).** Raises :class:`PropertySchemaNotReady`
-          on PostgreSQL when the byte-order name index
+          when a custom property backend lacks ``get_range_page`` (any
+          database), and on PostgreSQL when the byte-order name index
           ``ix_properties_name_c`` is missing, INVALID or defined otherwise:
           run ``alembic upgrade head`` (revision ``b8c9d0e1f2a3``). It
           applies to every PostgreSQL deployment, with versioning on or
-          off. On DynamoDB nothing is read.
+          off. Nothing is read on DynamoDB.
 
         When more than one refuses, a single :class:`StoreNotReady` carries
         every message. Catch :class:`StoreNotReady` to handle any.
@@ -2264,11 +2267,15 @@ class ActingWebApp:
             if not callable(getattr(backend, m, None))
         ]
         if missing:
+            # A backend complete for 4.0 lacks only the 4.1 page read, which
+            # the 4.1 guide describes; the others are in the 4.0 guide.
+            release = "4.1" if missing == ["get_attr_range_page"] else "4.0"
+            guide = guide_section("Custom database backends", release=release)
             raise AttributeSchemaNotReady(
                 "The attribute backend lacks the list primitives "
                 f"{', '.join(missing)}, which attribute lists (and every "
                 "replica of a peer's list) are stored and read through. Implement them "
-                f"(DbAttributeProtocol, {guide_section('Custom database backends')})."
+                f"(DbAttributeProtocol, {guide})."
             )
         if getattr(config, "database", None) == "postgresql":
             from ..db.postgresql.attribute import (

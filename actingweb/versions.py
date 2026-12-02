@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .constants import LIBRARY_BUCKET_PREFIXES
 from .db.exceptions import DbContention, DbError
 from .property_list_span import (
     GEN_RE,
@@ -68,6 +69,7 @@ __all__ = [
     "VersionInfo",
     "VersionHeadsUnreadable",
     "VersionKeyExists",
+    "NewestVersion",
     "VersionNotFound",
     "VersionRenamePending",
     "VersionStore",
@@ -75,7 +77,6 @@ __all__ = [
     "VersionedItem",
     "VersioningError",
     "VersioningNotConfigured",
-    "VersioningNotReady",
     "content_digest",
     "ver_partition",
 ]
@@ -127,7 +128,11 @@ CURRENT: Any = _Current()
 
 class VersioningError(Exception):
     """Base of every version-history error. ``item`` names the item (a
-    tuple of its names) and ``ref`` the version reference, when known."""
+    tuple of its names) and ``ref`` the version reference, when known.
+
+    A store fault is not one of these: version calls raise ``DbError`` on a
+    fault, and ``take``, ``pin``/``unpin`` and ``rename`` raise
+    ``DbContention`` (a ``DbError``) when a conditional write keeps losing."""
 
     def __init__(
         self, message: str, *, item: tuple[str, ...] | None = None, ref: Any = None
@@ -179,10 +184,6 @@ class VersionRenamePending(VersioningError):
     ) -> None:
         super().__init__(message, item=item)
         self.pending_key = pending_key
-
-
-class VersioningNotReady(VersioningError):
-    """The store lacks what versioning needs (the PostgreSQL name index)."""
 
 
 # --- Values -------------------------------------------------------------------
@@ -591,12 +592,7 @@ def _contention_pause() -> None:
     time.sleep(random.uniform(0.005, CONTENTION_PAUSE_MAX))
 
 
-_LIBRARY_BUCKET_PREFIXES = (
-    "_",
-    "mcp_",
-    "spa_",
-    "remote:",
-)  # with constants.LIBRARY_BUCKET_PREFIXES
+_LIBRARY_BUCKET_PREFIXES = (*LIBRARY_BUCKET_PREFIXES, "remote:")
 
 
 def _bucket_versionable(bucket: str) -> bool:
@@ -915,7 +911,7 @@ class VersionStore:
             else None
         )
         if not markers and not rows_base_probe:
-            return 0  # the common case: one read, nothing to do
+            return 0  # the common case: two range reads, nothing to do
         from .db import get_actor
 
         if get_actor(self._config).get(actor_id=partition) is not None:

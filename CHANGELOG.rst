@@ -8,15 +8,16 @@ Unreleased
 CHANGED
 ~~~~~~~
 
-- **A custom database backend needs two new read methods.** Bounded
-  version listings read a page of a name range through
+- **Breaking (custom backends): a custom database backend needs two new
+  read methods.** List pages read a page of a name range through
   ``DbPropertyProtocol.get_range_page`` and
-  ``DbAttributeProtocol.get_attr_range_page``. **Behavior change:** start-up
-  (``integrate_*``, ``actingweb-check-ready``) refuses a property or
-  attribute backend without them, naming the method; the built-in DynamoDB
-  and PostgreSQL backends have both. Check: a custom backend implements
-  them as the 4.1 migration guide, "Custom database backends", describes.
-
+  ``DbAttributeProtocol.get_attr_range_page``, and bounded version
+  listings through the first. **Behavior change:** ``check_ready()``
+  (called by ``integrate_*``) refuses a property or attribute backend
+  without them, naming the method; the built-in DynamoDB and PostgreSQL
+  backends have both. ``actingweb-check-ready`` loads the built-in backend
+  and does not see a custom one. Check: a custom backend implements them
+  as the 4.1 migration guide, "Custom database backends", describes.
 - **Breaking: three property names now read as methods.**
   ``actor.properties.replace_if_equal``, ``.set_if_absent`` and
   ``.delete_if_equal`` are the new conditional writes (ADDED below), so
@@ -37,7 +38,7 @@ CHANGED
 - **Behavior change (PostgreSQL): start-up requires the byte-order name
   index on** ``properties``. Revision ``b8c9d0e1f2a3`` adds
   ``ix_properties_name_c`` on ``(id, name COLLATE "C")``, which version
-  history reads through, and ``check_ready()`` (called by ``integrate_*``)
+  history and list pages read through, and ``check_ready()`` (called by ``integrate_*``)
   now refuses every PostgreSQL deployment without it, with versioning on or
   off, and when it is INVALID or defined otherwise
   (``PropertySchemaNotReady``, a ``StoreNotReady``), naming ``alembic
@@ -64,15 +65,6 @@ ADDED
   available through ``actor.property_lists`` and the authenticated view
   (``read`` permission). See the property-lists guide, "Reading a page",
   for what a marker does not notice.
-
-- **A version listing can be bounded and paged.** ``all(limit=n)``
-  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
-  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
-  those older than ``id``, so ``before=page[-1].id`` pages back and a short
-  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
-  ``all()`` without arguments is unchanged. A bounded read that meets a
-  run of malformed head rows longer than it covers (at least about 1,000) raises
-  ``VersionHeadsUnreadable`` rather than answer short.
 
 - **Version history: an application can keep explicit snapshots of a
   property, an attribute or a list element and write one back.**
@@ -103,6 +95,14 @@ ADDED
   PostgreSQL deployment (CHANGED above). Turn versioning on only when
   every process runs 4.1: a 4.0.x process deletes an actor without its
   versions. See ``docs/migration/v4.1.rst``.
+- **A version listing can be bounded and paged.** ``all(limit=n)``
+  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
+  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
+  those older than ``id``, so ``before=page[-1].id`` pages back and a short
+  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
+  ``all()`` without arguments is unchanged. A bounded read that meets a
+  run of malformed head rows longer than it covers (at least about 1,000) raises
+  ``VersionHeadsUnreadable`` rather than answer short.
 - **Conditional property writes.** ``actor.properties.replace_if_equal(name,
   expected, value)``, ``set_if_absent(name, value)`` and
   ``delete_if_equal(name, expected)`` write only when the property holds
@@ -120,7 +120,8 @@ ADDED
   (items, versions, bytes and orphan bodies per actor) and ``purge
   (--actor ID | --ids-file F) [--live] [--apply]`` (a dry run unless
   ``--apply``; a live actor only with ``--live``).
-  ``actingweb-check-ready --versioning`` reports the version-history gate;
+  ``actingweb-check-ready`` takes ``--versioning`` (it selects no gate:
+  the "properties" gate is reported either way);
   ``actingweb-verify-orphans`` treats ``{actor_id}$ver`` as its actor's
   partition; ``actingweb-deletions resume`` purges an unfinished
   deletion's versions before marking it finished.

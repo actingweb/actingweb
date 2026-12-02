@@ -61,8 +61,6 @@ Taking, listing, reading
 
    page = item.all(limit=20)            # the newest 20, reading about 20 rows
    older = item.all(limit=20, before=page[-1].id)  # the next 20; short = end
-   # VersionHeadsUnreadable: a run of malformed head rows longer than a
-   # bounded read covers (at least about 1,000); all() without a limit still lists
 
    latest = item.get(-1)                # by -x: -1 is the newest, reads one row
    same = item.get(latest.id)           # or by id
@@ -81,6 +79,23 @@ item's write would store as a delete: ``None`` and ``""`` for a property,
 any falsy value for an attribute (``ValueError``). Content more than the
 item's own row can hold on the backend (about 400 KB on DynamoDB) raises
 ``VersionTooLarge`` at the take, as does content over ``max_bytes``.
+
+``all(limit=n)`` returns the newest ``n`` versions (1 to 1,000), newest
+first, and ``before=`` takes the id of the last version of the previous
+page; a page shorter than ``limit`` is the end. A bounded read
+(``all(limit=)``, ``get(-x)``) that meets a run of malformed head rows
+longer than it covers (at least about 1,000) raises
+``VersionHeadsUnreadable`` rather than answer short; ``all()`` without a
+limit still lists the history. It is not a ``LookupError``: the version
+may exist. A list's ``page()`` pages differently: oldest first within a
+page, with opaque markers and ``has_older``/``has_newer`` flags
+(:doc:`property-lists`, "Reading a page").
+
+The errors and ``VersionStore`` are exported from ``actingweb``; the
+value types (``VersionInfo``, ``Version``, ``NewestVersion``,
+``VersionedItem``) and ``CURRENT`` are imported from
+``actingweb.versions``. A store fault raises ``DbError``, which is not a
+``VersioningError``.
 
 Each version has an id that sorts above every stored one (a version just
 taken is always ``-1``), a timestamp, the metadata passed (a JSON object of

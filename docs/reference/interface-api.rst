@@ -24,7 +24,7 @@ Version History
 ---------------
 
 .. automodule:: actingweb.versions
-   :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, VersioningNotReady, NothingToVersion, NotVersionable, VersionNotFound, VersionHeadsUnreadable, VersionTooLarge, VersionKeyExists, VersionRenamePending
+   :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, NothingToVersion, NotVersionable, VersionNotFound, VersionHeadsUnreadable, VersionTooLarge, VersionKeyExists, VersionRenamePending
    :show-inheritance:
 
 Property Lists
@@ -34,6 +34,18 @@ Property Lists
    :members:
    :undoc-members:
    :show-inheritance:
+
+List pages (4.1)
+~~~~~~~~~~~~~~~~
+
+What ``page()`` returns and the error it raises for a malformed or foreign
+marker (:doc:`../guides/property-lists`, "Reading a page"). Both are
+exported from ``actingweb``.
+
+.. automodule:: actingweb.list_core
+   :members: ListPage, ListMarkerError
+   :show-inheritance:
+   :noindex:
 
 Hooks Registry
 --------------

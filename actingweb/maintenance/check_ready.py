@@ -343,7 +343,7 @@ def run(args: argparse.Namespace) -> int:
         problems = _property_schema_problems(database)
         if not problems:
             return READY, ""
-        return "REFUSED", f"{'; '.join(problems)}. Run 'alembic upgrade head'"
+        return "REFUSED", "; ".join(problems)  # each names its fix
 
     def layout() -> tuple[str, str]:
         refusal = layout_refusal(_layout_marker(config))

@@ -42,8 +42,10 @@ faults.
 
 - **SRD-6** — On PostgreSQL, with versioning on or off, `check_ready()`
   refuses a store whose `properties` name index `ix_properties_name_c` is
-  missing, INVALID (a build that failed or is still running) or defined
-  other than `(id, name COLLATE "C")`, with `PropertySchemaNotReady` (a
+  missing, INVALID (a build that failed or is still running), or not a
+  b-tree on `properties` keyed `(id, name COLLATE "C")` without a predicate
+  (storage options and INCLUDE columns accepted); the message names a fix
+  that works when the revision is already recorded. With `PropertySchemaNotReady` (a
   `StoreNotReady`, not a `VersioningNotReady`), naming `alembic upgrade
   head`; on DynamoDB nothing is read. (iterations 17) [plan+test] `tests/integration/test_versions_pg_index.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-66)
 

@@ -56,6 +56,10 @@ def upgrade() -> None:
         op.execute("SET lock_timeout = 0")
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME}")
         op.execute(f"CREATE INDEX CONCURRENTLY {INDEX_NAME} {INDEX_DEFINITION}")
+        # Back to the session's defaults for whatever runs next on it (a
+        # later revision, or the operator's psql session for --sql).
+        op.execute("RESET statement_timeout")
+        op.execute("RESET lock_timeout")
 
 
 def downgrade() -> None:

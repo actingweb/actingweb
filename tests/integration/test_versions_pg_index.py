@@ -176,6 +176,52 @@ def test_an_index_with_another_definition_is_refused() -> None:
     assert "alembic upgrade head" in str(exc.value)
 
 
+def test_a_tuned_index_is_accepted() -> None:
+    """Storage options (a DBA's fillfactor, a pg_repack rebuild) and INCLUDE
+    columns leave the index usable; only its keys, collation, method,
+    predicate and table count."""
+    with _without_index():
+        _sql(
+            f'CREATE INDEX {INDEX} ON properties (id, name COLLATE "C") '
+            "INCLUDE (value) WITH (fillfactor = 80)"
+        )
+        _app(versioning=False)._check_property_store_ready()
+
+
+def test_an_index_on_another_table_is_refused() -> None:
+    with _without_index():
+        _sql(f'CREATE INDEX {INDEX} ON attributes (id, name COLLATE "C")')
+        with pytest.raises(PropertySchemaNotReady) as exc:
+            _app(versioning=False)._check_property_store_ready()
+    assert "attributes" in str(exc.value)
+
+
+def test_a_partial_or_default_collation_index_is_refused() -> None:
+    for definition in (
+        "ON properties (id, name COLLATE \"C\") WHERE id <> 'x'",
+        "ON properties (id, name)",
+        "ON properties USING hash (name)",
+    ):
+        with _without_index():
+            _sql(f"CREATE INDEX {INDEX} {definition}")
+            with pytest.raises(PropertySchemaNotReady):
+                _app(versioning=False)._check_property_store_ready()
+
+
+def test_the_fix_line_works_when_the_revision_is_recorded() -> None:
+    """At head, ``alembic upgrade head`` is a no-op: the refusal names a
+    statement that rebuilds the index, and running it makes the start
+    ready."""
+    with _without_index():
+        with pytest.raises(PropertySchemaNotReady) as exc:
+            _app(versioning=False)._check_property_store_ready()
+        message = str(exc.value)
+        statement = f"CREATE INDEX CONCURRENTLY {INDEX} {DEFINITION}"
+        assert statement in message
+        _sql(statement, autocommit=True)
+        _app(versioning=False)._check_property_store_ready()
+
+
 def test_the_build_outlasts_a_role_lock_timeout() -> None:
     """A concurrent build waits for older transactions; a role or database
     ``lock_timeout`` (common on managed PostgreSQL) must not cancel that
@@ -195,7 +241,11 @@ def test_the_build_outlasts_a_role_lock_timeout() -> None:
             released = threading.Timer(2.0, blocker.rollback)
             released.start()
             started = time.monotonic()
-            code = _alembic("upgrade", REVISION, pgoptions="-c lock_timeout=200")
+            code = _alembic(
+                "upgrade",
+                REVISION,
+                pgoptions="-c lock_timeout=200 -c statement_timeout=1000",
+            )
             waited = time.monotonic() - started
             released.join()
     finally:

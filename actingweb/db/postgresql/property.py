@@ -16,27 +16,64 @@ NAME_INDEX_REVISION = "b8c9d0e1f2a3"
 NAME_INDEX_COLUMNS = '(id, name COLLATE "C")'
 
 
+NAME_INDEX_CREATE = (
+    f"CREATE INDEX CONCURRENTLY {NAME_INDEX} ON properties {NAME_INDEX_COLUMNS}"
+)
+
+
+def _rebuild_hint(*, drop: bool) -> str:
+    """A fix that works whether or not the revision is recorded (at head,
+    ``alembic upgrade head`` is a no-op)."""
+    first = f"'DROP INDEX CONCURRENTLY {NAME_INDEX}', then " if drop else ""
+    return (
+        f"run 'alembic upgrade head'; if revision {NAME_INDEX_REVISION} is "
+        f"already applied, run {first}'{NAME_INDEX_CREATE}'"
+    )
+
+
 def name_index_problems() -> list[str]:
     """What keeps the byte-order name reads from being bounded on this
-    schema: the index missing, INVALID, or with that name but another
-    definition. ``[]`` when ready. Raises on a fault (``check_ready()``
-    refuses then too)."""
+    schema: the index missing, INVALID, or with that name but not a b-tree
+    on ``properties`` keyed ``(id, name COLLATE "C")`` without a predicate.
+    Storage options and INCLUDE columns do not matter. ``[]`` when ready.
+    Raises on a fault (``check_ready()`` refuses then too)."""
     from actingweb.db.postgresql.connection import get_schema_name
 
     schema = get_schema_name()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i "
+                "SELECT i.indisvalid, t.relname, am.amname, i.indpred IS NULL, "
+                "(SELECT array_agg(a.attname ORDER BY k.n) "
+                " FROM unnest(i.indkey::smallint[]) WITH ORDINALITY k(attnum, n) "
+                " JOIN pg_attribute a ON a.attrelid = i.indrelid "
+                " AND a.attnum = k.attnum WHERE k.n <= i.indnkeyatts), "
+                "(SELECT array_agg(coalesce(co.collname, '') ORDER BY k.n) "
+                " FROM unnest(i.indcollation::oid[]) WITH ORDINALITY k(coll, n) "
+                " LEFT JOIN pg_collation co ON co.oid = k.coll), "
+                "i.indnkeyatts "
+                "FROM pg_index i "
                 "JOIN pg_class c ON c.oid = i.indexrelid "
+                "JOIN pg_class t ON t.oid = i.indrelid "
+                "JOIN pg_am am ON am.oid = c.relam "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE c.relname = %s AND n.nspname = %s",
                 (NAME_INDEX, schema),
             )
             index = cur.fetchone()
     if index is None:
-        return [f"the index {NAME_INDEX} is missing"]
-    if not index[0]:
+        return [f"the index {NAME_INDEX} is missing: {_rebuild_hint(drop=False)}"]
+    valid, table, method, no_predicate, keys, collations, key_count = index
+    shaped = (
+        table == "properties"
+        and method == "btree"
+        and no_predicate
+        and key_count == 2
+        and list(keys or []) == ["id", "name"]
+        and len(collations or []) >= 2
+        and collations[1] in ("C", "POSIX")
+    )
+    if not valid:
         # A CREATE INDEX CONCURRENTLY that waits for older transactions
         # holds no lock on the index, so a running build and a failed one
         # look the same from here.
@@ -47,12 +84,11 @@ def name_index_problems() -> list[str]:
             f"drops and rebuilds the index, or 'REINDEX INDEX CONCURRENTLY "
             f"{NAME_INDEX}'"
         ]
-    definition = str(index[1])
-    if not definition.endswith(f"USING btree {NAME_INDEX_COLUMNS}"):
+    if not shaped:
         return [
-            f"the index {NAME_INDEX} is defined as {definition!r}, not on "
-            f"properties {NAME_INDEX_COLUMNS}: drop it, then run 'alembic "
-            "upgrade head' again"
+            f"the index {NAME_INDEX} is not a b-tree on properties "
+            f"{NAME_INDEX_COLUMNS} without a predicate (found: {method} on "
+            f"{table} ({', '.join(keys or [])})): {_rebuild_hint(drop=True)}"
         ]
     return []
 

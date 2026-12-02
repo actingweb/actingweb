@@ -2228,7 +2228,7 @@ class ActingWebApp:
             if problems:
                 raise PropertySchemaNotReady(
                     f"The properties table is not ready: {'; '.join(problems)}. "
-                    f"Run 'alembic upgrade head' (revision {NAME_INDEX_REVISION}) "
+                    f"The index (revision {NAME_INDEX_REVISION}) must be built "
                     "to completion before starting 4.1; every PostgreSQL "
                     "deployment needs it, with versioning on or off (the 4.1 "
                     "migration guide, https://actingweb.readthedocs.io/en/latest/"

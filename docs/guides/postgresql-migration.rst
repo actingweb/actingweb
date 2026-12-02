@@ -134,7 +134,12 @@ outside the migration's transaction and with ``statement_timeout`` and
 ``lock_timeout`` off for that session: the build waits for every older
 transaction in the database to finish. A failed build leaves an INVALID
 index, which ``check_ready()`` refuses; run ``alembic upgrade head`` again
-to rebuild it.
+to rebuild it. An index that is missing or misshapen after the revision was
+recorded is not rebuilt by ``alembic upgrade head`` (a no-op at head): the
+refusal names the ``CREATE INDEX CONCURRENTLY`` statement to run instead.
+Run the migration from one process at a time, and an offline (``--sql``)
+script outside a transaction block (not ``psql -1``): a concurrent build
+cannot run inside one.
 
 **Verify tables created**:
 

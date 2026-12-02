@@ -1,7 +1,7 @@
 # A bounded read of a v2 list (tail, `start=`/`limit=`)
 
 **Filed:** 2026-11-19, by `thoughts/plans/2026-11-19-emm-4-0-adoption-findings.md` (cut from it on the evaluation; the
-consumer's V1). First after 4.0.0rc1.
+consumer's V1). First after 4.0.0 (owner's order).
 
 A consumer's comments feature reads the newest N items of a long list. Today
 `slice()` (`list_core.py`) reads the rank keys of the whole list first, so a

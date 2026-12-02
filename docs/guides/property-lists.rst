@@ -585,7 +585,8 @@ markers and two flags:
   ``after=page.newer`` returns the items after its last one, oldest first:
   appends since the page was read.
 - ``has_older`` is set on a newest or older page and ``has_newer`` on a
-  newer page. A flag the read did not compute is ``None``. A page can hold
+  newer page. A flag the read did not compute is ``None``, meaning
+  unknown, not ``False``: test ``is False`` to stop paging. A page can hold
   fewer than ``limit`` items while more remain (an item deleted during the
   read is left out), so test the flags, not the count.
 - An empty newer page returns the marker you passed as its ``newer``, so

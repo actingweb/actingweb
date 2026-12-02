@@ -15,3 +15,7 @@ Plan: `thoughts/plans/2026-12-02-bounded-list-read.md`
 6. **[Verification fix] The new error's public surface** — `VersionHeadsUnreadable` added to `versions.__all__` and the API reference's members; the `get()` docstring names it and says why it is not a `LookupError` (`actingweb/versions.py`, `docs/reference/interface-api.rst`). Source: verification -2, Issue A. AC: none. Spec: none.
 7. **[Correction] "At least about 1,000"** — the cap grows with `limit` (`actingweb/versions.py`, version-history guide, changelog). Source: verification -2, Issue B. AC: none. Spec: none.
 8. **[Verification fix] Tighter tests** — the truncated test gets a control (the same v1 blocks under the real cap give a full page); `test_minus_x_past_the_history_is_still_not_found` (`tests/test_list_page.py`, `tests/test_versions_store.py`). Source: verification -2, Issues C, D. AC: AC-28, AC-38 tests tightened. Spec: none.
+
+## 2026-12-02, following the PR #197 Claude review
+
+9. **[Correction] Two doc notes** — the property-lists guide says a `None` flag means unknown, not `False`; the `get()` docstring says `-x` reads about `x` heads, so a caller caps an outside `x` (`docs/guides/property-lists.rst`, `actingweb/versions.py`). Source: PR #197 review, points 2 and 4. AC: none. Spec: none. Point 3 was already in the protocol docstring; point 1 (private helpers shared across backend modules) accepted as-is: a refactor outside the plan, no behaviour.

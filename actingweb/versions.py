@@ -1521,7 +1521,8 @@ class _History:
 
     def get(self, ref: str | int) -> Version:
         """A version with its content, by id or by ``-x`` (``-1`` is the
-        newest).
+        newest). ``-x`` reads about ``x`` heads, so a large ``x`` from
+        outside should be capped by the caller.
 
         Raises:
             ValueError: ``0``, a positive number, a bool or a malformed id.

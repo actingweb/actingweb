@@ -9,3 +9,9 @@ Plan: `thoughts/plans/2026-12-02-bounded-list-read.md`
 3. **[Correction] The truncated-page remedy** — the `page()` docstring now names migrating or deleting the other `{name}-#…` v1 lists, which this list's `compact()` never touches (`actingweb/list_core.py`). Why: the old text named `compact()`/`verify()`, which cannot help. Source: thoughts/verifications/2026-12-02-bounded-list-read.md, Issue 3. AC: none. Spec: none.
 4. **[Correction] Stale plan text** — the AC-20 traceability cell and the Phase 1 cap note (`thoughts/plans/2026-12-02-bounded-list-read.md`). Source: thoughts/verifications/2026-12-02-bounded-list-read.md, Issue 4. AC: none. Spec: none.
 5. **[Verification fix] The benchmark counts rows** — on DynamoDB `test_page_of_a_long_list` prints and asserts the rows `page(20)` scans on 10,000 items (21, ≤ 22) (`tests/performance/test_backend_performance.py`). Source: thoughts/verifications/2026-12-02-bounded-list-read.md, Issue 5. AC: none. Spec: none.
+
+## 2026-12-02, following verification `thoughts/verifications/2026-12-02-bounded-list-read-2.md`
+
+6. **[Verification fix] The new error's public surface** — `VersionHeadsUnreadable` added to `versions.__all__` and the API reference's members; the `get()` docstring names it and says why it is not a `LookupError` (`actingweb/versions.py`, `docs/reference/interface-api.rst`). Source: verification -2, Issue A. AC: none. Spec: none.
+7. **[Correction] "At least about 1,000"** — the cap grows with `limit` (`actingweb/versions.py`, version-history guide, changelog). Source: verification -2, Issue B. AC: none. Spec: none.
+8. **[Verification fix] Tighter tests** — the truncated test gets a control (the same v1 blocks under the real cap give a full page); `test_minus_x_past_the_history_is_still_not_found` (`tests/test_list_page.py`, `tests/test_versions_store.py`). Source: verification -2, Issues C, D. AC: AC-28, AC-38 tests tightened. Spec: none.

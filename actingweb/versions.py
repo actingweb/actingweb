@@ -66,6 +66,7 @@ __all__ = [
     "NothingToVersion",
     "Version",
     "VersionInfo",
+    "VersionHeadsUnreadable",
     "VersionKeyExists",
     "VersionNotFound",
     "VersionRenamePending",
@@ -1475,7 +1476,7 @@ class _History:
             ValueError: ``limit`` not an int from 1 to 1,000, ``before``
                 malformed, or ``before`` without ``limit``.
             VersionHeadsUnreadable: a run of malformed head rows longer
-                than a bounded read covers (about 1,000) stopped it.
+                than a bounded read covers (at least about 1,000) stopped it.
         """
         if limit is not None and (
             isinstance(limit, bool)
@@ -1525,6 +1526,9 @@ class _History:
         Raises:
             ValueError: ``0``, a positive number, a bool or a malformed id.
             VersionNotFound: no such version.
+            VersionHeadsUnreadable: ``-x`` met a run of malformed head rows
+                longer than a bounded read covers. Not a ``LookupError``
+                on purpose: the version may exist but could not be reached.
         """
         _settings, db, partition = self._ready()
         version_id = self._resolve(db, partition, ref)

@@ -1505,6 +1505,13 @@ class TestBoundedListing:
         assert not any("/h/" in low for low in lowers)
         assert _v(actor).properties()[0].newest.id == ids[4]
 
+    def test_minus_x_past_the_history_is_still_not_found(self, actor: Any) -> None:
+        """AC-38: under the cap a -x past the history is VersionNotFound,
+        not VersionHeadsUnreadable."""
+        item, _ids = self._five(actor)
+        with pytest.raises(versions_module.VersionNotFound):
+            item.get(-6)
+
     def test_pinned_versions_are_listed(self, actor: Any) -> None:
         """AC-37"""
         item, ids = self._five(actor)

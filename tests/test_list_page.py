@@ -544,6 +544,8 @@ def test_a_capped_page_is_marked_truncated(
     assert _list(config).page(50).truncated is False  # to the end
     for base in ("b", "c", "d"):  # three v1 blocks above every rank
         _seed_list(store, ACTOR, f"{NAME}-#{base}", ["v1"])
+    control = _list(config).page(3)  # the real cap passes the blocks
+    assert control.truncated is False and len(control.items) == 3
     monkeypatch.setattr(list_core, "_PAGE_MAX_PASSES", 2)
     page = _list(config).page(3)
     assert page.truncated is True and page.items == []

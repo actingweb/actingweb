@@ -62,7 +62,7 @@ Taking, listing, reading
    page = item.all(limit=20)            # the newest 20, reading about 20 rows
    older = item.all(limit=20, before=page[-1].id)  # the next 20; short = end
    # VersionHeadsUnreadable: a run of malformed head rows longer than a
-   # bounded read covers (about 1,000); all() without a limit still lists
+   # bounded read covers (at least about 1,000); all() without a limit still lists
 
    latest = item.get(-1)                # by -x: -1 is the newest, reads one row
    same = item.get(latest.id)           # or by id

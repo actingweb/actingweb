@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
+import json
 import pathlib
 from collections import Counter
 from typing import Any
@@ -56,6 +57,7 @@ class MemoryListStorage:
         self.side_rows: dict[str, str] = {}
         self.scalars: dict[str, str] = {}
         self.calls: Counter[tuple[str, bool]] = Counter()
+        self.page_limits: list[int] = []
         self._span_threshold = span_threshold
         self._side = side
         self.fail_put = fail_put
@@ -75,6 +77,10 @@ class MemoryListStorage:
     @property
     def key_scope(self) -> str:
         return ACTOR
+
+    @property
+    def marker_scope(self) -> str:
+        return json.dumps(["memory", ACTOR])
 
     def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
         del list_name
@@ -132,6 +138,28 @@ class MemoryListStorage:
             for k, v in self._part(side).items()
             if lower <= k <= upper
         }
+
+    def get_range_page(
+        self,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        from tests._range_page import range_page
+
+        self.calls["get_range_page", False] += 1
+        self.page_limits.append(limit)
+        return range_page(
+            self.rows,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
+        )
 
     def get_prefix(
         self,
@@ -235,6 +263,10 @@ class TalliedPropertyDb(FakePropertyDb):
             keys_only=keys_only,
             consistent_read=consistent_read,
         )
+
+    def get_range_page(self, actor_id, lower, upper, **kwargs):
+        self._t("get_range_page", actor_id)
+        return super().get_range_page(actor_id, lower, upper, **kwargs)
 
     def get_prefix(
         self, actor_id=None, prefix=None, keys_only=False, consistent_read=True
@@ -343,6 +375,7 @@ _FROZEN_SURFACE = {
     "item_at": "(self, handle: ListItemHandle) -> tuple[ListItemHandle, Any]",
     "items_with_handles": "(self, *, resolve: bool = True) -> list[tuple[ListItemHandle, Any]]",
     "migrate_to_v2": "(self, allow_damaged: bool = False) -> dict[str, Any]",
+    "page": "(self, limit: int, *, before: str | None = None, after: str | None = None, resolve: bool = True) -> ListPage",
     "pop": "(self, index: int = -1) -> Any",
     "prime_from_rows": "(self, rows: dict[str, Any]) -> None",
     "remove": "(self, value: Any) -> None",
@@ -374,6 +407,8 @@ _MOVED = (
     "ListMetadataContentionError",
     "ListRankExhaustedError",
     "ListLayoutConflictError",
+    "ListMarkerError",
+    "ListPage",
     "_ItemGone",
     "_METADATA_CAS_MAX_ATTEMPTS",
     "_METADATA_CAS_ADVISORY_MAX_ATTEMPTS",
@@ -440,6 +475,8 @@ class TestSurface:
             "ListItemSpanError",
             "ListItemTooLargeError",
             "ListMetadataContentionError",
+            "ListMarkerError",
+            "ListPage",
         ):
             assert getattr(package, name) is getattr(list_core, name)
 
@@ -612,6 +649,7 @@ _OPS = {
     "count": lambda lst: lst.count("c"),
     "find": lambda lst: lst.find("id", 1),
     "items_with_handles": lambda lst: lst.items_with_handles(),
+    "page": lambda lst: lst.page(3),
     "get_metadata": lambda lst: lst.get_metadata(),
     "set_description": lambda lst: lst.set_description("d"),
     "append_once": lambda lst: lst.append_once("k", key="key"),
@@ -660,6 +698,24 @@ class TestCallParityWithTheProperty:
         # which has no other format, does not make.
         expected["get_range", False] -= _PROPERTY_FOREIGN_RANGE_READS.get(op, 0)
         assert _without_reads(storage.calls) == +expected
+
+    def test_page_pins_on_the_core(self):
+        """AC-6: a page is paged reads only, asking for at most limit + 2
+        rows when no foreign row is in the range."""
+        storage = MemoryListStorage()
+        _core(storage).extend([str(i) for i in range(40)])
+        older = _core(storage).page(5).older
+        middle = _core(storage).page(30).older
+        kwargs: dict[str, Any]
+        for kwargs in ({}, {"before": older}, {"after": middle}):
+            lst = _core(storage)
+            storage.calls.clear()
+            storage.page_limits.clear()
+            assert len(lst.page(5, **kwargs).items) == 5
+            assert storage.calls["get_range", False] == 0
+            assert storage.calls["get_prefix", False] == 0
+            assert storage.calls["get_range_page", False] >= 1
+            assert sum(storage.page_limits) <= 5 + 2, kwargs
 
     def test_absolute_pins_on_the_core(self):
         storage = MemoryListStorage()

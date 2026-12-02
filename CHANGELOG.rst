@@ -52,6 +52,19 @@ CHANGED
 ADDED
 ~~~~~
 
+- **A list can be read a page at a time.** Showing the latest messages of
+  a long list read every item. ``page(limit)`` on a v2 property list or an
+  attribute list now returns the newest ``limit`` items (1 to 1,000),
+  reading at most ``limit + 2`` item heads whatever the list's length;
+  ``page(limit, before=page.older)`` pages back and ``page(limit,
+  after=page.newer)`` returns what was appended since, with ``has_older``
+  and ``has_newer``. A marker is a string to send to a client and back,
+  bound to its list; a malformed or foreign one raises
+  ``ListMarkerError`` (a ``ValueError``) before any read. The read is
+  available through ``actor.property_lists`` and the authenticated view
+  (``read`` permission). See the property-lists guide, "Reading a page",
+  for what a marker does not notice.
+
 - **A version listing can be bounded and paged.** ``all(limit=n)``
   returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
   rows, whatever the history's length; ``all(limit=n, before=id)`` returns

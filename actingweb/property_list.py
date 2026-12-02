@@ -54,7 +54,9 @@ from actingweb.list_core import (
     ListItemSpanError,
     ListItemTooLargeError,
     ListLayoutConflictError,
+    ListMarkerError,
     ListMetadataContentionError,
+    ListPage,
     ListRankExhaustedError,
 )
 from actingweb.list_core import (
@@ -99,7 +101,9 @@ __all__ = [
     "ListItemNewerFormatError",
     "ListItemTooLargeError",
     "ListLayoutConflictError",
+    "ListMarkerError",
     "ListMetadataContentionError",
+    "ListPage",
     "ListProperty",
     "ListPropertyIterator",
     "ListRankExhaustedError",
@@ -384,6 +388,10 @@ class PropertyListStorage:
     def key_scope(self) -> str:
         return self._actor_id
 
+    @property
+    def marker_scope(self) -> str:
+        return json.dumps(["property", self._actor_id])
+
     def head_field_names(self, list_name: str) -> tuple[str, ...] | None:
         """The head fields the application declares for property list
         ``list_name`` (``with_list_head_fields(property_lists=...)``), or
@@ -463,6 +471,24 @@ class PropertyListStorage:
             prefix=prefix,
             keys_only=keys_only,
             consistent_read=consistent_read,
+        )
+
+    def get_range_page(
+        self,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        return get_property(self.config).get_range_page(
+            self._actor_id,
+            lower,
+            upper,
+            limit=limit,
+            reverse=reverse,
+            exclusive_start=exclusive_start,
         )
 
     def get_last_in_range(

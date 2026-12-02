@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 approved: 2026-12-02 by Greger Wedel (owner)
 ---
 
@@ -278,33 +278,33 @@ before it merges. Release: 4.1.0, a minor, together with #194.
 
 | AC | Phase | Test | Status |
 | --- | --- | --- | --- |
-| AC-1 | 2 | `tests/test_list_page.py::test_newest_page_is_the_last_n_in_order` | Not run |
-| AC-2 | 2 | `tests/test_list_page.py::test_a_page_carries_older_and_newer_markers` | Not run |
-| AC-3 | 2 | `tests/test_list_page.py::test_before_returns_the_preceding_items_without_overlap` | Not run |
-| AC-4 | 2 | `tests/test_list_page.py::test_has_older_at_the_start_and_at_n_and_n_plus_one`, `::test_has_newer_on_a_full_after_page`, `::test_uncomputed_flags_are_none` | Not run |
-| AC-5 | 2 | `tests/test_list_page.py::test_after_returns_the_following_items_oldest_first`, `::test_after_returns_an_append_at_a_reissued_rank` (asserts the rank is reissued), `::test_an_unchanged_marked_item_is_not_repeated` | Not run |
-| AC-6 | 1, 2 | `tests/integration/test_db_range_page.py::test_scanned_rows_are_bounded_on_dynamodb`, `::test_the_page_plans_are_bounded_index_scans_on_postgresql`; `tests/test_list_core.py::test_page_pins_on_the_core`; `tests/integration/test_list_page_backends.py::test_a_page_of_a_long_list_scans_n_plus_two_rows` | Phase 1 part passing |
-| AC-7 | 1, 2 | `tests/test_list_page.py` under `list_class`; `tests/integration/test_attribute_list_primitives.py::test_attr_range_page` (double and backend) | Phase 1 part passing |
-| AC-8 | 2 | `tests/test_list_page.py::test_an_empty_or_missing_list_pages_empty_and_creates_nothing` | Not run |
-| AC-9 | 2 | `tests/test_list_page.py::test_paging_from_a_deleted_marked_item` | Not run |
-| AC-10 | 2 | `tests/test_list_page.py::test_a_marker_string_works_on_a_new_instance`, `::test_the_golden_marker` | Not run |
-| AC-11 | 2 | `tests/test_list_page.py::test_a_marker_for_another_list_actor_or_bucket_is_refused`, `::test_a_marker_for_the_other_list_kind_is_refused` (`property_only`, explicit classes), `::test_a_malformed_marker_is_refused_before_any_read` (parametrised), `::test_the_refusal_holds_no_marker_text` | Not run |
-| AC-12 | 2 | `tests/test_list_page.py::test_an_insert_into_a_read_range_is_not_returned` (both directions) | Not run |
-| AC-13 | 2 | `tests/test_list_page.py::test_a_spanned_item_is_returned_whole` | Not run |
-| AC-14 | 2 | `tests/test_list_page.py::test_a_body_free_page_reads_no_body_row` (`RecordingDb`) | Not run |
-| AC-15 | 2 | `tests/test_list_page.py::test_a_v1_list_is_refused_naming_migrate` (`property_only`) | Not run |
-| AC-16 | 2 | `tests/test_authenticated_views.py::test_page_needs_read_and_reads_nothing_when_denied`; surface and `_PROXY_READS` tests | Not run |
-| AC-17 | 2 | `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` | Not run |
-| AC-18 | 2 | `tests/test_list_page.py::test_an_updated_marked_item_returns_on_after` | Not run |
-| AC-19 | 2 | `tests/test_list_page.py::test_compact_between_pages_is_not_detected` (precondition: ranks moved) | Not run |
+| AC-1 | 2 | `tests/test_list_page.py::test_newest_page_is_the_last_n_in_order` | Passing |
+| AC-2 | 2 | `tests/test_list_page.py::test_a_page_carries_older_and_newer_markers` | Passing |
+| AC-3 | 2 | `tests/test_list_page.py::test_before_returns_the_preceding_items_without_overlap` | Passing |
+| AC-4 | 2 | `tests/test_list_page.py::test_has_older_at_the_start_and_at_n_and_n_plus_one`, `::test_has_newer_on_a_full_after_page`, `::test_uncomputed_flags_are_none` | Passing |
+| AC-5 | 2 | `tests/test_list_page.py::test_after_returns_the_following_items_oldest_first`, `::test_after_returns_an_append_at_a_reissued_rank` (asserts the rank is reissued), `::test_an_unchanged_marked_item_is_not_repeated` | Passing |
+| AC-6 | 1, 2 | `tests/integration/test_db_range_page.py::test_scanned_rows_are_bounded_on_dynamodb`, `::test_the_page_plans_are_bounded_index_scans_on_postgresql`; `tests/test_list_core.py::test_page_pins_on_the_core`; `tests/integration/test_list_page_backends.py::test_a_page_of_a_long_list_scans_n_plus_two_rows` | Passing |
+| AC-7 | 1, 2 | `tests/test_list_page.py` under `list_class`; `tests/integration/test_attribute_list_primitives.py::test_attr_range_page` (double and backend) | Passing |
+| AC-8 | 2 | `tests/test_list_page.py::test_an_empty_or_missing_list_pages_empty_and_creates_nothing` | Passing |
+| AC-9 | 2 | `tests/test_list_page.py::test_paging_from_a_deleted_marked_item` | Passing |
+| AC-10 | 2 | `tests/test_list_page.py::test_a_marker_string_works_on_a_new_instance`, `::test_the_golden_marker` | Passing |
+| AC-11 | 2 | `tests/test_list_page.py::test_a_marker_for_another_list_actor_or_bucket_is_refused`, `::test_a_marker_for_the_other_list_kind_is_refused` (`property_only`, explicit classes), `::test_a_malformed_marker_is_refused_before_any_read` (parametrised), `::test_the_refusal_holds_no_marker_text` | Passing |
+| AC-12 | 2 | `tests/test_list_page.py::test_an_insert_into_a_read_range_is_not_returned` (both directions) | Passing |
+| AC-13 | 2 | `tests/test_list_page.py::test_a_spanned_item_is_returned_whole` | Passing |
+| AC-14 | 2 | `tests/test_list_page.py::test_a_body_free_page_reads_no_body_row` (`RecordingDb`) | Passing |
+| AC-15 | 2 | `tests/test_list_page.py::test_a_v1_list_is_refused_naming_migrate` (`property_only`) | Passing |
+| AC-16 | 2 | `tests/test_authenticated_views.py::test_page_needs_read_and_reads_nothing_when_denied`; surface and `_PROXY_READS` tests | Passing |
+| AC-17 | 2 | `tests/test_attribute_list.py::test_an_old_layout_list_refuses_a_page_naming_convert` | Passing |
+| AC-18 | 2 | `tests/test_list_page.py::test_an_updated_marked_item_returns_on_after` | Passing |
+| AC-19 | 2 | `tests/test_list_page.py::test_compact_between_pages_is_not_detected` (precondition: ranks moved) | Passing |
 | AC-20 | Prerequisite (#194) | `tests/integration/test_versions_pg_index.py`: `::test_start_without_versioning_ignores_the_index` inverted to `::test_start_without_versioning_is_refused_without_the_index`; `::test_start_is_refused_without_the_index` and `::test_an_invalid_index_is_refused` with `PropertySchemaNotReady` (`:132` no longer asserts `VersioningNotReady`); `::test_an_index_with_another_definition_is_refused`; `::test_a_build_waiting_on_an_older_transaction_is_named` | Passing (#194) |
 | AC-21 | 1 | `tests/test_attribute_list_seams.py::test_a_backend_without_the_list_primitives_is_refused_by_name` (extended); `::test_a_property_backend_without_the_page_read_is_refused` | Passing |
-| AC-23 | 2 | `tests/test_list_page.py::test_an_identical_reappend_is_not_returned` | Not run |
-| AC-24 | 2 | `tests/test_list_page.py::test_an_empty_after_page_keeps_the_position` | Not run |
-| AC-25 | 2 | `tests/test_list_page.py::test_limit_and_both_markers_are_refused` (parametrised: 0, 1001, `True`, `2.0`) | Not run |
-| AC-26 | 1, 2 | `tests/test_db_fault_contract.py` (the two new reads); `tests/test_property_list_fault_reads.py::test_page_raises`, `::test_a_fault_on_a_later_pass_or_a_body_read` | Phase 1 part passing |
-| AC-27 | 1, 2 | `tests/integration/test_db_range_page.py::test_rows_of_another_bucket_never_fill_or_appear`; `tests/integration/test_list_page_backends.py::test_an_attribute_page_skips_a_colliding_bucket` | Phase 1 part passing |
-| AC-28 | 2 | `tests/test_list_page.py::test_a_capped_page_is_marked_truncated`; `tests/integration/test_db_range_page.py::test_a_colliding_bucket_run_returns_a_continuation` | Not run |
+| AC-23 | 2 | `tests/test_list_page.py::test_an_identical_reappend_is_not_returned` | Passing |
+| AC-24 | 2 | `tests/test_list_page.py::test_an_empty_after_page_keeps_the_position` | Passing |
+| AC-25 | 2 | `tests/test_list_page.py::test_limit_and_both_markers_are_refused` (parametrised: 0, 1001, `True`, `2.0`) | Passing |
+| AC-26 | 1, 2 | `tests/test_db_fault_contract.py` (the two new reads); `tests/test_property_list_fault_reads.py::test_page_raises`, `::test_a_fault_on_a_later_pass_or_a_body_read` | Passing |
+| AC-27 | 1, 2 | `tests/integration/test_db_range_page.py::test_rows_of_another_bucket_never_fill_or_appear`; `tests/integration/test_list_page_backends.py::test_an_attribute_page_skips_a_colliding_bucket` | Passing |
+| AC-28 | 2 | `tests/test_list_page.py::test_a_capped_page_is_marked_truncated`; `tests/integration/test_db_range_page.py::test_a_colliding_bucket_run_returns_a_continuation` | Passing |
 | AC-29 | Prerequisite (#194) | `tests/test_check_ready_command.py::test_the_properties_gate`; `tests/integration/test_versions_pg_index.py::test_check_ready_reports_the_index_gate` (`:170-174` inverted: the gate is reported with `--versioning` off) | Passing (#194) |
 | AC-30 | 1 | `tests/test_versions_store.py::test_a_limited_listing_is_the_newest_n`; `tests/test_versions_store.py::TestCost::test_a_limited_listing_reads_n_heads` (`count_dynamodb_operations`, rows scanned ≤ N on a 60-version history (`counts.scanned`)) | Passing |
 | AC-31 | 1 | `tests/test_versions_store.py::test_before_pages_older_versions`, `::test_before_a_removed_version` | Passing |
@@ -596,6 +596,24 @@ by its catalog shape, and each refusal names a fix that works at head.
   spells a guide URL or path itself.
 - The bounded head reader skips malformed heads and keeps reading, at most
   `HEAD_PAGE_PASSES` (16) extra page reads past the needed ones, then logs.
+- Outside voice on the Phase 1 commit (codex and a fresh-context reviewer),
+  dispositions, fixed in the Phase 2 commit:
+  - Medium: past the pass cap `_newest_heads` answered short, so `get(-1)`
+    could miss and `_sync_marker` could delete a marker that still had
+    heads. Fixed: past the cap it reads every head (`_heads`) instead;
+    regression test `TestBoundedListing::test_a_run_of_malformed_heads_past_the_cap_hides_nothing`
+    (fails without the fallback).
+  - Medium: the start-up check passed when the property backend could not
+    be resolved. Fixed: an unresolvable backend lacks every method and is
+    refused (`test_a_property_backend_without_the_page_read_is_refused`).
+  - Unverified, fixed: the PostgreSQL non-list attribute page edited the
+    SQL text; it is now its own constant (`RANGE_PAGE_SQL_ANY`), covered by
+    `test_db_range_page.py::test_attr_page_of_non_list_names`.
+  - Low, accepted: malformed newest heads are skipped by the bounded reads
+    (AC-36) while `_trim`/`rename` count matching ids; a DynamoDB attribute
+    page capped exactly on the range's last row returns a continuation
+    that reads empty (the contract allows it); `before=` takes an id from
+    another history (AC-37, documented).
 
 ---
 
@@ -741,7 +759,51 @@ by its catalog shape, and each refusal names a fix that works at head.
 - [ ] The fast tier, verbatim, then the full tier before the PR (both backends, `verify_groups.py`, docs build)
 - [ ] The benchmark alone, `-m benchmark`, on both backends: a page of 20 on 10,000 items within about 1.5× of a page on 20 items
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+**Notes (2026-12-02):**
+- `page()` asks for `limit + 1` rows on a newest or older page and
+  `limit + 2` on a newer page (the marked row may be dropped); the pin test
+  asserts the sum is at most `limit + 2`.
+- A foreign (v1 sibling) row is skipped with one recomputed bound: backward
+  below `{prefix}{base}-`, forward past `{prefix}{base}-\U0010ffff`.
+- An empty older page returns the marker passed in as its `newer`; a newest
+  or older page leaves `has_newer` `None`, a newer page `has_older` `None`.
+- The fault tests (AC-26) and the AC-16/AC-17 tests were written after
+  `page()`; they were seen passing, not red (the fault path and the
+  wrappers' delegation exist by construction). `test_list_page.py` was red
+  on a stub first (101 failures on `NotImplementedError`).
+- Test doubles gaining the paged read: `FakePropertyDb` (recording
+  `page_limits`), `FaultingReadDb`, `TalliedPropertyDb`,
+  `MemoryListStorage`. The other doubles the plan listed are reached by no
+  path; the unit suite is green without them.
+- New xdist group `list_page` (documented).
+- Benchmark (`-m benchmark`, alone): `page(20)` on 10,000 items vs on 20
+  items: DynamoDB 1.23 ms vs 1.16 ms, PostgreSQL 0.50 ms vs 0.59 ms;
+  `to_list()` on 10,000 items 150 ms and 22 ms.
+- Outside voice on the Phase 2 diff (codex and a fresh-context reviewer),
+  dispositions:
+  - High (codex), fixed: the Phase 1 follow-up fell back to reading every
+    head past the pass cap, an unbounded read again. Now pages after the
+    first read at least `HEAD_PAGE_GROW` (64) rows, so the cap covers about
+    1,000 bad rows; past it the listing answers short (logged) and
+    `_sync_marker` never deletes on a capped answer.
+    `test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker`.
+  - Medium, fixed: a page whose chosen spanned items were all deleted
+    between head and body read came back with `has_older` true and no
+    marker. Its markers now name the chosen positions.
+    `test_an_empty_page_of_deleted_spanned_items_keeps_its_markers`.
+  - Medium, fixed: a non-rank row with no `-` made the backward jump land
+    above the row itself, stalling to the pass cap. It is now stepped past
+    alone. `test_a_stray_row_without_a_dash_does_not_stall_a_page`.
+  - Medium, documented: more than 16 foreign name blocks in one page's way
+    return `truncated` with no entries; the `page()` docstring names
+    `compact()`/`verify()` (pre-4.0 `{name}-#…` lists only).
+  - Medium, fixed: the docstring promised that any item deleted during the
+    read is left out; only a spanned item deleted between head and body
+    read is.
+  - Low, fixed: the marker decoder now refuses characters outside the
+    base64url alphabet (`"m1.AAAA*AAAA"` in the malformed set).
 
 ---
 
@@ -831,3 +893,28 @@ by its catalog shape, and each refusal names a fix that works at head.
 - A deployment whose default collation is already C would duplicate the primary key with the new index (Scalability): not handled.
 - Consumers' own fake backends may be refused at start-up by the B2 check (outside voice, unchecked); the v4.1 guide's custom-backend section covers it.
 - Expired attribute rows read differently by backend (codex): no list writer sets a TTL (`dynamodb/attribute.py:625-626`).
+
+## Implementation Summary
+
+**Completed:** 2026-12-02
+**All phases:** Complete (Prerequisite on #194, Phases 1 and 2 here)
+**Test status:** All passing: Full tier on both backends (DynamoDB 9,577
+passed, PostgreSQL 9,294 passed), docs build, `verify_groups.py`; the page
+benchmark alone on both backends.
+
+### Deviations from Plan
+- Only the test doubles a path reaches gained the paged reads (Phase 1 and
+  Phase 2 notes).
+- AC-30's cost test uses a 60-version history, not 200.
+- `count_dynamodb_operations` reports scanned rows as `counts.scanned`.
+- The bounded version reader grows its pages after the first and answers
+  short past the pass cap (outside voice, Phase 2).
+- `page()` markers on an empty page of deleted spanned items name the
+  chosen positions; a stray non-rank row is stepped past alone.
+
+### Learnings
+- A cap that falls back to a full read is not a bound; a capped answer
+  must be flagged so no repair writes on it.
+- An empty page still needs a marker whenever rows were read, or a client
+  cannot continue.
+

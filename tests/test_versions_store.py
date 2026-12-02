@@ -1470,6 +1470,37 @@ class TestBoundedListing:
         assert item.get(-1).id == ids[4]
         assert item.get(-2).id == ids[3]
 
+    def test_a_run_of_malformed_heads_past_the_cap_hides_nothing(
+        self, config: Any, actor: Any
+    ) -> None:
+        """Outside voice on Phase 1: a run of malformed newest heads longer
+        than the pass cap neither shortens a listing nor lets the marker
+        sync delete the marker."""
+        item, ids = self._five(actor)
+        for n in range(versions_module.HEAD_PAGE_PASSES + 5):
+            _plant_head(config, actor, f"99999999{n:05d}-ffffffffffffffff", "bad")
+        assert item.get(-1).id == ids[4]  # the pages grow past a bad run
+        assert [v.id for v in item.all(limit=2)] == [ids[4], ids[3]]
+        item._upkeep(*item._ready()[1:])  # pyright: ignore[reportPrivateUsage]
+        assert _v(actor).properties()[0].newest.id == ids[4]
+
+    def test_past_the_cap_the_read_stays_bounded_and_keeps_the_marker(
+        self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Outside voice on Phase 2 (High): past the pass cap the listing
+        reads no further and the marker sync deletes nothing."""
+        item, ids = self._five(actor)
+        monkeypatch.setattr(versions_module, "HEAD_PAGE_PASSES", 1)
+        monkeypatch.setattr(versions_module, "HEAD_PAGE_GROW", 1)
+        for n in range(5):
+            _plant_head(config, actor, f"99999999{n:05d}-ffffffffffffffff", "bad")
+        patcher, lowers, _limits = _record_head_reads(config)
+        with patcher:
+            assert item.all(limit=1) == []  # short, bounded
+            item._upkeep(*item._ready()[1:])  # pyright: ignore[reportPrivateUsage]
+        assert not any("/h/" in low for low in lowers)
+        assert _v(actor).properties()[0].newest.id == ids[4]
+
     def test_pinned_versions_are_listed(self, actor: Any) -> None:
         """AC-37"""
         item, ids = self._five(actor)

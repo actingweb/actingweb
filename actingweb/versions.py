@@ -229,6 +229,9 @@ class VersionedItem:
 HEAD_PAGE_MAX = 1000
 # Extra page reads a bounded listing may spend past malformed head rows.
 HEAD_PAGE_PASSES = 16
+# After the first page, a bounded listing reads at least this many rows per
+# page, so the pass cap covers HEAD_PAGE_PASSES * HEAD_PAGE_GROW bad rows.
+HEAD_PAGE_GROW = 64
 
 
 def content_digest(value: Any) -> str:
@@ -1044,16 +1047,28 @@ class _History:
         self, db: Any, partition: str, count: int, before: str | None = None
     ) -> list[tuple[str, Head]]:
         """Up to ``count`` valid heads, newest first, older than ``before``
-        when given, read backward a page at a time: rows that are not a
-        valid head are skipped and the read goes on, so a short answer is
-        the end of the history (or the pass cap, logged)."""
+        when given (see ``_newest_heads_bounded``)."""
+        return self._newest_heads_bounded(db, partition, count, before)[0]
+
+    def _newest_heads_bounded(
+        self, db: Any, partition: str, count: int, before: str | None = None
+    ) -> tuple[list[tuple[str, Head]], bool]:
+        """``(heads, capped)``: up to ``count`` valid heads, newest first,
+        read backward a page at a time. Rows that are not a valid head are
+        skipped and the read goes on, with pages of at least
+        ``HEAD_PAGE_GROW`` rows after the first. A short answer with
+        ``capped`` false is the end of the history; ``capped`` true means
+        the pass cap stopped the read (logged), so the answer may be short
+        with more heads stored: the read stays bounded either way."""
         prefix = head_prefix(self._scope)
         upper = upper_of(prefix)
         start = head_name(self._scope, before) if before is not None else None
         out: list[tuple[str, Head]] = []
         passes = HEAD_PAGE_PASSES + -(-count // HEAD_PAGE_MAX)
-        for _ in range(passes):
+        for n in range(passes):
             want = min(HEAD_PAGE_MAX, count - len(out))
+            if n:
+                want = min(HEAD_PAGE_MAX, max(want, HEAD_PAGE_GROW))
             rows, _continuation = db.get_range_page(
                 partition,
                 prefix,
@@ -1071,14 +1086,15 @@ class _History:
                 except ValueError:
                     logger.warning("Skipping a malformed version head %r", name)
             if len(out) >= count or len(rows) < want:
-                return out[:count]
+                return out[:count], False
             start = rows[-1][0]
         logger.warning(
-            "A listing of %r stopped after %d passes over malformed heads",
+            "A listing of %r stopped after %d pages of malformed heads; it may "
+            "be short",
             self._names,
             passes,
         )
-        return out
+        return out, True
 
     def _heads(self, db: Any, partition: str) -> list[tuple[str, Head]]:
         """Every head of the item, oldest first, with its inline content."""
@@ -1323,7 +1339,10 @@ class _History:
             if attempt:
                 _contention_pause()
             raw = db.get(actor_id=partition, name=marker)
-            ids = [vid for vid, _head in self._newest_heads(db, partition, 1)]
+            newest, capped = self._newest_heads_bounded(db, partition, 1)
+            ids = [vid for vid, _head in newest]
+            if not ids and capped:
+                return  # heads may exist past the cap: never delete on it
             if not ids:
                 if raw is None:
                     return

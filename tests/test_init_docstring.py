@@ -34,6 +34,8 @@ def test_init_all_unchanged():
         "ListItemTooLargeError",
         "ListItemSpanError",
         "ListItemNewerFormatError",
+        "ListMarkerError",
+        "ListPage",
         "UNRESOLVED",
         "AppendOnceResult",
         "VersionStore",

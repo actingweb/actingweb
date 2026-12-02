@@ -84,6 +84,12 @@ What applies without opting in
 - **Bucket names:** the OAuth2 server's and SPA session's buckets are named
   in ``actingweb.constants`` (``LIBRARY_BUCKETS``); version history refuses
   every ``_`` bucket and every ``mcp_``, ``spa_`` and ``remote:`` bucket.
+- **Lists read a page at a time.** ``page(limit, before=, after=)`` on a
+  v2 property list or an attribute list reads at most ``limit + 2`` item
+  heads, whatever the list's length, and returns markers to page older or
+  poll newer (:doc:`/guides/property-lists`, "Reading a page"). New names:
+  ``ListPage`` and ``ListMarkerError`` (exported from ``actingweb``).
+  Nothing changes for a caller that does not use it.
 
 Custom database backends
 ========================

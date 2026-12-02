@@ -182,6 +182,11 @@ class TestCheckReady:
         with pytest.raises(PropertySchemaNotReady) as caught:
             app._check_property_store_ready()  # pyright: ignore[reportPrivateUsage]
         assert "get_range_page" in str(caught.value)
+        module = config.DbProperty
+        monkeypatch.setattr(config, "DbProperty", object())  # unresolvable
+        with pytest.raises(PropertySchemaNotReady):
+            app._check_property_store_ready()  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(config, "DbProperty", module)
         monkeypatch.setattr(config.DbProperty, "DbProperty", base)
         app._property_store_checked = False  # pyright: ignore[reportPrivateUsage]
         app._check_property_store_ready()  # pyright: ignore[reportPrivateUsage]

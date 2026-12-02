@@ -2219,7 +2219,7 @@ class ActingWebApp:
             for m in PROPERTY_LIST_PRIMITIVES
             if not callable(getattr(backend, m, None))
         ]
-        if backend is not None and missing:
+        if missing:  # an unresolvable backend lacks them all
             raise PropertySchemaNotReady(
                 f"The property backend lacks {', '.join(missing)}, which list "
                 "pages and version listings read through (4.1). Implement it "

@@ -179,6 +179,19 @@ def test_attr_page_reads_its_bucket(attr_db: Any) -> None:
         attr_db.delete_attrs(actor, B + "x", [_name(5)])
 
 
+def test_attr_page_of_non_list_names(attr_db: Any) -> None:
+    """A page whose bounds are not list rows reads them too (PostgreSQL
+    runs the statement without the list-row predicate)."""
+    actor = f"rpn-{uuid.uuid4().hex}"
+    names = [f"plain{i}" for i in range(4)]
+    _attr_put(attr_db, actor, B, names)
+    try:
+        rows, cont = attr_db.get_attr_range_page(actor, B, "plain", "plain~", limit=3)
+        assert [n for n, _ in rows] == names[:3] and cont is None
+    finally:
+        attr_db.delete_attrs(actor, B, names)
+
+
 @pytest.mark.skipif(BACKEND != "dynamodb", reason="DynamoDB composite keys")
 def test_rows_of_another_bucket_never_fill_or_appear(attr_db: Any) -> None:
     """AC-27: bucket ``a`` with row ``b:list:…`` and bucket ``a:b`` with row

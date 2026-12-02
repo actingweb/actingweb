@@ -232,6 +232,10 @@ RANGE_PAGE_SQL = _range_page_sql(
     "id = %s AND bucket = %s AND starts_with(name, 'list:')",
     "name, data FROM attributes",
 )
+# Pages of other names (no list-row index predicate to match).
+RANGE_PAGE_SQL_ANY = _range_page_sql(
+    "id = %s AND bucket = %s", "name, data FROM attributes"
+)
 
 
 class DbAttribute:
@@ -921,12 +925,12 @@ class DbAttribute:
         if exclusive_start is not None and not lower <= exclusive_start <= upper:
             return [], None
         started = exclusive_start is not None
-        if DbAttribute._list_clause(lower, upper):
-            sql = RANGE_PAGE_SQL[(reverse, started)]
-        else:
-            sql = RANGE_PAGE_SQL[(reverse, started)].replace(
-                " AND starts_with(name, 'list:')", ""
-            )
+        table = (
+            RANGE_PAGE_SQL
+            if DbAttribute._list_clause(lower, upper)
+            else RANGE_PAGE_SQL_ANY
+        )
+        sql = table[(reverse, started)]
         params: list[Any] = [actor_id, bucket, lower, upper]
         if started:
             params.append(exclusive_start)

@@ -630,6 +630,60 @@ class TestListPropertyPerformance:
 
 
 @pytest.fixture(scope="module")
+def paged_lists() -> Iterator[tuple[Any, Any]]:
+    """A 10,000-item and a 20-item v2 list (bounded read plan, Phase 2):
+    ``page(20)`` on the long one should cost about what it costs on the
+    short one."""
+    from actingweb.config import Config
+    from actingweb.property_list import ListProperty
+
+    config = Config()
+    actor_id = f"perf_page_actor_{int(time.time() * 1000)}"
+    long = ListProperty(actor_id, "long", config)
+    long.extend([{"id": i, "body": "x" * 200} for i in range(10_000)])
+    short = ListProperty(actor_id, "short", config)
+    short.extend([{"id": i, "body": "x" * 200} for i in range(20)])
+    yield long, short
+    long.delete()
+    short.delete()
+
+
+@pytest.mark.benchmark
+class TestListPagePerformance:
+    """``page(20)`` beside ``to_list()`` on a 10,000-item list."""
+
+    def test_page_of_a_long_list(
+        self, benchmark: Any, backend_name: str, paged_lists: Any
+    ) -> None:
+        long, short = paged_lists
+        start = time.perf_counter()
+        for _ in range(20):
+            assert len(short.page(20).items) == 20
+        short_mean = (time.perf_counter() - start) / 20
+        result = benchmark(lambda: long.page(20))
+        assert len(result.items) == 20
+        if benchmark.stats:
+            mean = benchmark.stats.stats.mean
+            print(
+                f"\n{backend_name} page(20): 10,000 items {mean * 1000:.2f}ms, "
+                f"20 items {short_mean * 1000:.2f}ms"
+            )
+            assert mean <= 1.5 * short_mean + 0.005
+
+    def test_to_list_of_a_long_list(
+        self, benchmark: Any, backend_name: str, paged_lists: Any
+    ) -> None:
+        long, _short = paged_lists
+        result = benchmark.pedantic(long.to_list, rounds=3, iterations=1)
+        assert len(result) == 10_000
+        if benchmark.stats:
+            print(
+                f"\n{backend_name} to_list (10,000): "
+                f"{benchmark.stats.stats.mean * 1000:.2f}ms"
+            )
+
+
+@pytest.fixture(scope="module")
 def attribute_list_1000() -> Iterator[Any]:
     """The same 1,000-item list as ``v2_list_1000``, as an attribute list
     in a replica bucket (thoughts/plans/2026-11-13-attribute-list-v2-port.md,

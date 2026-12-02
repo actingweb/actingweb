@@ -40,7 +40,9 @@ Common Operations
 - ``remove(value)``
 - ``clear()``
 - ``delete()`` (delete entire list)
-- ``slice(start, end)`` (efficient range load)
+- ``slice(start, end)`` (reads the whole list, then slices it; use
+  ``page()`` for a bounded read)
+- ``page(limit, before=, after=)`` (a bounded read: see `Reading a page`_)
 - ``index(value, start=0, stop=None)``
 - ``count(value)``
 
@@ -562,6 +564,103 @@ with subscribers registers one diff per affected item -- see
 :doc:`subscriptions` for what that means for callback fan-out, and for
 the ``old_item`` field ``update_where()``/``update_by_handle()`` diffs
 carry.
+
+Reading a page
+--------------
+
+``page(limit)`` reads the newest ``limit`` items (1 to 1,000) of a v2 list
+without reading the rest, in list order (newest last). The page carries two
+markers and two flags:
+
+.. code-block:: python
+
+   page = actor.property_lists.messages.page(20)
+   page.items        # the items; page.entries pairs each with its handle
+   page.has_older    # True: more items precede this page
+
+   older = actor.property_lists.messages.page(20, before=page.older)
+   newer = actor.property_lists.messages.page(20, after=page.newer)
+
+- ``before=page.older`` returns the items before the page's first item.
+  ``after=page.newer`` returns the items after its last one, oldest first:
+  appends since the page was read.
+- ``has_older`` is set on a newest or older page and ``has_newer`` on a
+  newer page. A flag the read did not compute is ``None``. A page can hold
+  fewer than ``limit`` items while more remain (an item deleted during the
+  read is left out), so test the flags, not the count.
+- An empty newer page returns the marker you passed as its ``newer``, so
+  a poll loop keeps its position. The newest page of an empty or missing
+  list is empty, with a ``newer`` marker for the list's start. Reading it
+  creates nothing.
+- ``resolve=False`` reads no body rows. A spanned item's slot is then
+  ``UNRESOLVED``, as with ``items_with_handles(resolve=False)``.
+- ``page()`` is v2 only. A v1 property list raises a ``ValueError`` naming
+  ``migrate_to_v2()``. An attribute list still in the old layout raises one
+  naming ``convert()``.
+
+"Newest" means storage order: the end the list's ``append()`` writes to.
+``insert()`` places items in the middle, and a newer page from a later
+position does not return them.
+
+**Cost.** A page is one range read of at most ``limit + 2`` item heads,
+strongly consistent, plus one body read per spanned item when
+``resolve=True``. The number of rows read does not grow with the list.
+Read capacity follows the bytes of those heads.
+
+**What a marker is.** A marker (``m1.`` followed by base64) is a position
+in one list: send it to a client and accept it back. It is not a rank and
+not a handle. It is bound to the list kind, the actor, the bucket (for an
+attribute list) and the list name. A marker issued for any other list, or
+one that is malformed or over 600 characters, raises ``ListMarkerError`` (a
+``ValueError``, with ``reason`` ``"malformed"`` or ``"foreign"`` and a
+fixed message) before anything is read. Answer it with a 400. The marker
+carries the marked item's SHA-256, so treat it as confidential as the item
+itself. The binding guards against mistakes, not forgery. A rank edited
+inside a marker is a position in the same list, not an error.
+
+**What a marker does not notice:**
+
+- An item inserted into a range a page has already read is not returned
+  on later pages in that direction.
+- When the marked newest item is deleted and an *identical* item appended
+  in its place, a newer page does not return it. A different item there is
+  returned. Dedupe by your own item id.
+- An item updated in place at the marked position is returned again by a
+  newer page.
+- Newer pages show appends only. Edits and deletes of items already shown
+  need the visible window read again.
+- Anything that moves or resets ranks makes old markers page by the old
+  positions without noticing. That includes ``compact()`` (run by the
+  application, by a peer with ``write``, or by an operator's
+  ``--repair``), ``clear()``, ``delete()`` followed by re-creation, and a
+  replica's baseline rebuild. Drop your markers after one.
+
+A recipe, for a message thread kept as an attribute list:
+
+.. code-block:: python
+
+   from actingweb import ListMarkerError
+
+   thread = actor.attribute_lists("messages").get("thread_42")
+
+   def open_thread():
+       page = thread.page(30)
+       return page.items, page.older, page.newer
+
+   def show_older(marker):
+       page = thread.page(30, before=marker)
+       return page.items, page.older, page.has_older  # stop when False
+
+   def poll(newer):
+       try:
+           page = thread.page(50, after=newer)
+       except ListMarkerError:
+           return 400
+       return page.items, page.newer  # keep page.newer across empty polls
+
+   def edit(page, i, new_item):
+       handle, _old = page.entries[i]
+       return thread.update_by_handle(handle, new_item)  # False: changed since
 
 Reading Many Lists Cheaply
 ---------------------------

@@ -11,6 +11,8 @@ The core logs under ``actingweb.property_list``, the logger name consumers
 already configure.
 """
 
+import base64
+import binascii
 import bisect
 import hashlib
 import hmac
@@ -114,6 +116,17 @@ _V2_RANK_MAX_LEN = 180
 _V2_RANK_WARNING_LENGTH = 140
 _V2_MAX_RANK_RETRIES = 8
 _V2_RANK_ALPHABET = frozenset(fi.BASE_62_DIGITS)
+
+# page() (bounded read plan, Phase 2): the largest limit, the passes one
+# page may spend past foreign rows or a backend's scan cap, and the marker
+# wire form.
+_PAGE_MAX = 1000
+_PAGE_MAX_PASSES = 16
+_MARKER_PREFIX = "m1."
+_MARKER_MAX_LEN = 600
+_MARKER_SCOPE_HEX = 32
+_HEX = frozenset("0123456789abcdef")
+_B64URL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
 # Spanned items (thoughts/plans/2026-10-30-spanned-list-items.md, Phase 2).
 # A reader that finds a spanned item's body set short re-reads the head
@@ -423,6 +436,9 @@ class ListItemHandle:
     before the delete would silently address the wrong (new) item after
     one. Use a handle only within the request/process that read it,
     against the same list instance, and never persist or transmit one.
+    The form that crosses requests is a ``page()`` marker (``ListPage.older``
+    / ``newer``): a position, bound to its list. Ranks and handles do not
+    cross requests.
 
     ``__repr__`` deliberately omits the raw value -- printing it would
     invite treating this as a serializable snapshot rather than the
@@ -458,6 +474,50 @@ class ListItemHandle:
 
     def __repr__(self) -> str:
         return f"ListItemHandle(rank={self.rank!r})"
+
+
+class ListMarkerError(ValueError):
+    """A ``page()`` marker that is not well formed (``reason ==
+    "malformed"``) or was issued for another list (``"foreign"``). The
+    message is fixed and holds no marker text."""
+
+    _TEXT = {
+        "malformed": "marker is malformed",
+        "foreign": "marker was issued for another list; read page(limit) again",
+    }
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(self._TEXT[reason])
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class ListPage:
+    """One page of a v2 list (``page()``), in list order (newest last).
+
+    ``older`` is the marker to pass to ``before=`` for the page before this
+    one (``None`` when the page is empty); ``newer`` the marker to pass to
+    ``after=`` for what follows (on an empty newer page, the marker passed
+    in; on an empty list, the list's start). ``has_older`` and
+    ``has_newer`` say whether more items lie that way; a flag this read did
+    not compute is ``None``. ``truncated`` is true when a read cap stopped
+    the page before its limit or the list's end.
+
+    A marker is a position: send it to a client and back, never a rank or
+    a handle. It is as confidential as the item it marks.
+    """
+
+    entries: tuple[tuple["ListItemHandle", Any], ...]
+    older: str | None
+    newer: str
+    has_older: bool | None
+    has_newer: bool | None
+    truncated: bool = False
+
+    @property
+    def items(self) -> list[Any]:
+        """The page's items, without handles."""
+        return [item for _handle, item in self.entries]
 
 
 @dataclass(frozen=True)
@@ -591,6 +651,27 @@ class ListStorage(Protocol):
     def get_last_in_range(
         self, lower: str, upper: str, *, side: bool = False
     ) -> str | None: ...
+
+    def get_range_page(
+        self,
+        lower: str,
+        upper: str,
+        *,
+        limit: int,
+        reverse: bool = False,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """At most ``limit`` main-partition rows of ``[lower, upper]`` in
+        byte order (backward when ``reverse``), after ``exclusive_start``
+        when given, and a continuation (the last name scanned) when a scan
+        cap stopped the read early, else ``None``."""
+        ...
+
+    @property
+    def marker_scope(self) -> str:
+        """What a ``page()`` marker is bound to besides the list name: the
+        list kind, the actor and (for attributes) the bucket, JSON-encoded."""
+        ...
 
     def create_if_not_exists(
         self, name: str, value: str, *, side: bool = False
@@ -3812,6 +3893,224 @@ class ListCore:
             and identity_key in item
             and item[identity_key] == value
         ]
+
+    def page(
+        self,
+        limit: int,
+        *,
+        before: str | None = None,
+        after: str | None = None,
+        resolve: bool = True,
+    ) -> ListPage:
+        """A page of at most ``limit`` items of a v2 list, in list order.
+
+        Without a marker, the newest items. With ``before=`` (a page's
+        ``older``), the items preceding the marked one; with ``after=`` (a
+        page's ``newer``), those following it, oldest first, including an
+        item updated in place at the marked position. Reads about
+        ``limit + 2`` heads in one range read, strongly consistent, plus
+        one body read per spanned item when ``resolve``. A spanned item
+        deleted between its head read and its body read is left out, so a
+        page can be short of ``limit`` with more items beyond; trust
+        ``has_older`` / ``has_newer``, not the count. ``truncated`` with no
+        entries means a run of foreign rows (pre-4.0 lists named
+        ``{name}-#…``) longer than the pass cap: run ``compact()`` or
+        ``verify()`` on the list.
+
+        A marker is a position, not an identity: an item inserted into a
+        range already read is not returned later, an identical item
+        appended at the newest marked item's reissued rank is not returned,
+        and ``compact()``, ``clear()``, ``delete()`` and a replica rebuild
+        move or reset positions without the marker noticing.
+
+        Raises:
+            ValueError: ``limit`` is not an int from 1 to 1,000, both
+                markers are given, or the list is not format 2 (the error
+                names the remedy).
+            ListMarkerError: the marker is malformed or was issued for
+                another list. Both are raised before any read.
+            DbError: a store fault; no partial page is returned.
+        """
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= _PAGE_MAX
+        ):
+            raise ValueError(f"limit is an int from 1 to {_PAGE_MAX}")
+        if before is not None and after is not None:
+            raise ValueError("pass before= or after=, not both")
+        given = before if before is not None else after
+        position = self._decode_marker(given) if given is not None else None
+        if not self._is_v2():
+            raise self._not_v2_error("page")
+        prefix = self._v2_item_prefix()
+        lower, upper = self._v2_bounds()
+        if after is not None:
+            rank, digest = position or ("", "")
+            start = self._v2_item_name(rank) if rank else lower
+            pairs, ended, truncated = self._page_heads(
+                start, upper, limit + 2, reverse=False, prefix=prefix
+            )
+            # The marked item itself, unchanged since the marker: not new.
+            if (
+                pairs
+                and rank
+                and pairs[0][0] == rank
+                and value_digest(pairs[0][1]) == digest
+            ):
+                pairs = pairs[1:]
+            more = len(pairs) > limit
+            chosen = pairs[:limit]
+            has_newer = True if more else (False if ended else None)
+            has_older: bool | None = None
+        else:
+            rank = position[0] if position else None
+            if rank == "":  # the start of the list: nothing precedes it
+                chosen, has_older, truncated = [], False, False
+            else:
+                hi = self._v2_item_name(rank) if rank else upper
+                pairs, ended, truncated = self._page_heads(
+                    lower,
+                    upper,
+                    limit + 1,
+                    reverse=True,
+                    prefix=prefix,
+                    exclusive_start=hi if rank else None,
+                )
+                more = len(pairs) > limit
+                chosen = list(reversed(pairs[:limit]))
+                has_older = True if more else (False if ended else None)
+            has_newer = None
+        entries = tuple(self._handles_of(chosen, resolve=resolve, consistent=True))
+        if entries:
+            older: str | None = self._encode_marker(entries[0][0])
+            newer = self._encode_marker(entries[-1][0])
+        elif chosen:
+            # Every chosen item was deleted during the read: the markers
+            # still name its positions, so paging goes on past them.
+            older = self._encode_marker(ListItemHandle(*chosen[0]))
+            newer = self._encode_marker(ListItemHandle(*chosen[-1]))
+        else:
+            older = None
+            newer = given if given is not None else self._encode_marker(None)
+        return ListPage(
+            entries=entries,
+            older=older,
+            newer=newer,
+            has_older=has_older,
+            has_newer=has_newer,
+            truncated=truncated,
+        )
+
+    def _page_heads(
+        self,
+        lower: str,
+        upper: str,
+        want: int,
+        *,
+        reverse: bool,
+        prefix: str,
+        exclusive_start: str | None = None,
+    ) -> tuple[list[tuple[str, str]], bool, bool]:
+        """Up to ``want`` ``(rank, raw)`` heads of ``[lower, upper]`` in read
+        order, skipping a foreign (v1 sibling) row's whole name block with
+        one recomputed bound. Returns ``(pairs, ended, truncated)``:
+        ``ended`` when the range was read to its end, ``truncated`` when
+        the pass cap stopped it first."""
+        out: list[tuple[str, str]] = []
+        start = exclusive_start
+        for _ in range(_PAGE_MAX_PASSES):
+            ask = want - len(out)
+            rows, continuation = self._storage.get_range_page(
+                lower, upper, limit=ask, reverse=reverse, exclusive_start=start
+            )
+            jump: str | None = None
+            for name, raw in rows:
+                rank = name[len(prefix) :]
+                if _v2_is_rank(rank):
+                    out.append((rank, raw))
+                    continue
+                if "-" not in rank:
+                    jump = name  # a stray row: step past it alone
+                    break
+                # A v1 sibling "list:{name}-#{base}-{n}": skip its block.
+                base = rank.rsplit("-", 1)[0]
+                jump = f"{prefix}{base}-" if reverse else f"{prefix}{base}-\U0010ffff"
+                break
+            if len(out) >= want:
+                return out[:want], False, False
+            if jump is not None:
+                start = jump
+                continue
+            if continuation is not None:
+                start = continuation
+                continue
+            if len(rows) < ask:
+                return out, True, False
+            start = rows[-1][0]
+        logger.warning(
+            "List '%s' page stopped after %d passes (%s)",
+            self.name,
+            _PAGE_MAX_PASSES,
+            self._storage.location,
+        )
+        return out, False, True
+
+    def _marker_scope_digest(self) -> str:
+        bound = json.dumps([self._storage.marker_scope, self.name])
+        return hashlib.sha256(bound.encode("utf-8", "surrogatepass")).hexdigest()[
+            :_MARKER_SCOPE_HEX
+        ]
+
+    def _encode_marker(self, handle: ListItemHandle | None) -> str:
+        fields = {
+            "s": self._marker_scope_digest(),
+            "r": handle.rank if handle is not None else "",
+            "d": value_digest(handle.raw_value) if handle is not None else "",
+        }
+        raw = json.dumps(fields, separators=(",", ":"), sort_keys=True).encode()
+        return _MARKER_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def _decode_marker(self, marker: Any) -> tuple[str, str]:
+        """``(rank, digest)`` of a marker; ``("", "")`` is the start of the
+        list. Raises ``ListMarkerError``; reads nothing."""
+        if (
+            not isinstance(marker, str)
+            or len(marker) > _MARKER_MAX_LEN
+            or not marker.startswith(_MARKER_PREFIX)
+            or not marker.isascii()
+        ):
+            raise ListMarkerError("malformed")
+        body = marker[len(_MARKER_PREFIX) :]
+        if set(body) - _B64URL:
+            raise ListMarkerError("malformed")
+        try:
+            raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+            fields = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError, binascii.Error):
+            raise ListMarkerError("malformed") from None
+        if (
+            not isinstance(fields, dict)
+            or set(fields) != {"s", "r", "d"}
+            or not all(isinstance(v, str) for v in fields.values())
+        ):
+            raise ListMarkerError("malformed")
+        scope, rank, digest = fields["s"], fields["r"], fields["d"]
+        if rank:
+            if (
+                not _v2_is_rank(rank)
+                or len(rank) > _V2_RANK_MAX_LEN
+                or len(digest) != 64
+                or set(digest) - _HEX
+            ):
+                raise ListMarkerError("malformed")
+        elif digest:
+            raise ListMarkerError("malformed")
+        if len(scope) != _MARKER_SCOPE_HEX or set(scope) - _HEX:
+            raise ListMarkerError("malformed")
+        if not hmac.compare_digest(scope, self._marker_scope_digest()):
+            raise ListMarkerError("foreign")
+        return rank, digest
 
     def items_with_handles(
         self, *, resolve: bool = True

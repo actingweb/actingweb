@@ -14,6 +14,7 @@ from ..property_list import (
     UNSET,
     AppendOnceResult,
     ListItemHandle,
+    ListPage,
     build_list_diff,
     handle_old_item_fields,
 )
@@ -544,6 +545,17 @@ class NotifyingListProperty:
     ) -> list[Any]:
         """Read-only -- see ListProperty.find_all()."""
         return self._list_prop.find_all(identity_key, value, consistent=consistent)
+
+    def page(
+        self,
+        limit: int,
+        *,
+        before: str | None = None,
+        after: str | None = None,
+        resolve: bool = True,
+    ) -> ListPage:
+        """Read-only -- see ListProperty.page(). v2 only."""
+        return self._list_prop.page(limit, before=before, after=after, resolve=resolve)
 
     def items_with_handles(
         self, *, resolve: bool = True

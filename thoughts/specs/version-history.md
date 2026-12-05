@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour added by plans/2026-11-26-version-history-and-restore.md)
 **Reviewed:** 2026-12-01 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-02 by thoughts/plans/2026-12-02-bounded-list-read.md
+**Last changed:** 2026-12-04 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entries 20 to 22)
 **ID prefix:** VHS
 
 ## Summary
@@ -27,8 +27,10 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   the SHA-256 of its canonical JSON text. [plan+test] `test_versions_store.py` (plans/2026-11-26-version-history-and-restore.md, AC-4, AC-5, AC-8, AC-9, AC-53, AC-82, AC-83)
 - **VHS-3** — Keys, metadata and content are bounded; content a write would
   store as a delete (any falsy value for an attribute, `None` and `""` for
-  a property) and content the item's row cannot hold are refused.
-  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-49, AC-50, AC-60, AC-68)
+  a property) and a property's or an attribute's content that the item's
+  row cannot hold are refused; an element's content is bounded by
+  `max_bytes` alone, and `max_bytes` by 9,999 body rows of 350,000 bytes.
+  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-49, AC-50, AC-60, AC-68, AC-99; iterations 21, 22)
 - **VHS-4** — Concurrent takes of one item are all stored under distinct
   ids; a version a take reports reads back. [plan+test] `test_versions_races.py` (plans/2026-11-26-version-history-and-restore.md, AC-91, AC-92; iterations 1, 2, 15)
 
@@ -99,10 +101,12 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   removes exactly the matching histories. [plan+test] `test_versions_elements.py` (plans/2026-11-26-version-history-and-restore.md, AC-29, AC-32, AC-55, AC-70)
 - **VHS-12** — `rename(new_key)` moves a history with its ids, timestamps,
   digests and pins; a new key with versions, also one gained while the
-  rename records itself, is refused; while a rename is pending, a take,
+  rename records itself, is refused when the old key holds versions, and an
+  old key that holds none returns 0 whatever the new key holds (a pending
+  rename to another key is refused first); while a rename is pending, a take,
   `pin`, `unpin`, `remove` and `remove_all` under the old key are refused;
   a rename that cannot finish raises `DbContention` and a repeat finishes
-  it. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-63, AC-89, AC-94 to AC-96; iterations 5, 6, 11 to 13)
+  it. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-63, AC-89, AC-94 to AC-96, AC-98; iterations 5, 6, 11 to 13, 20)
 
 ## Stored format and contention
 

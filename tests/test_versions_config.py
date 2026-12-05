@@ -84,6 +84,24 @@ def test_the_index_gate_runs_with_versioning_off() -> None:
         assert calls == ["probe", "probe"]
 
 
+def test_max_bytes_over_what_the_body_rows_hold_is_refused() -> None:
+    """AC-99"""
+    from actingweb.config import VERSION_MAX_BYTES_CEILING
+    from actingweb.property_list_span import MAX_PARTS
+    from actingweb.versions import BODY_PART_BYTES
+
+    ceiling = BODY_PART_BYTES * MAX_PARTS
+    assert ceiling == VERSION_MAX_BYTES_CEILING
+    config = versions_config(versioning=False)
+    config.configure_versioning(max_bytes=ceiling)
+    with pytest.raises(ValueError, match="max_bytes"):
+        config.configure_versioning(max_bytes=ceiling + 1)
+    with pytest.raises(ValueError, match="max_bytes"):
+        ActingWebApp(
+            aw_type="urn:actingweb:test:versions", database=BACKEND, fqdn="t.example"
+        ).with_versioning(max_bytes=ceiling + 1)
+
+
 def test_no_version_partition_row_without_versioning(off: Any, actor: Any) -> None:
     """AC-2 (control: a row exists once on)."""
     iface = ActorInterface(actor)

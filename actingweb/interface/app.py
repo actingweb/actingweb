@@ -880,17 +880,52 @@ class ActingWebApp:
             max_versions: The most versions a take leaves per item, pinned
                 versions aside; ``None`` (the default) keeps every version.
                 A take can pass its own.
-            max_bytes: The largest version content, as JSON text in bytes.
+            max_bytes: The largest version content, as JSON text in bytes
+                (at most 3,499,650,000: 9,999 body rows of 350,000 bytes).
 
         Returns:
             Self for method chaining.
 
         Raises:
-            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1.
+            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1
+                or over its ceiling.
         """
         self.get_config().configure_versioning(
             max_versions=max_versions, max_bytes=max_bytes
         )
+        return self
+
+    def with_throttle_pacing(self, *, budget_seconds: float = 20.0) -> "ActingWebApp":
+        """Set how long a paced DynamoDB write may stand still (4.1).
+
+        On DynamoDB a bulk delete of property rows, and a single write to
+        an actor's version partition or list side partition, is sent again
+        while the table throttles it. It raises ``DbError`` when its pauses
+        add up to ``budget_seconds`` with nothing getting through (a bulk
+        delete counts from the last row that did; the SDK's own retries
+        come on top). The default suits a request behind a gateway; a
+        worker with no time limit can afford more.
+
+        Args:
+            budget_seconds: The budget, 20 by default. ``0`` turns the
+                waiting off: such a write is tried as in 4.0 and a
+                throttle the SDK gives up on raises ``DbError``.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            ValueError: ``budget_seconds`` is not a finite number of at
+                least 0.
+
+        Note:
+            The setting is for the process, not for this application
+            object, and takes effect at once. It has no effect on the
+            PostgreSQL backend. There is no environment variable.
+        """
+        from .. import pacing
+
+        pacing.set_throttle_budget(budget_seconds)
         return self
 
     def with_list_item_limits(

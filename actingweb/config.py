@@ -98,6 +98,9 @@ def _handle_removed_lookup_switch(what: str, enabled: bool) -> None:
 
 
 VERSION_MAX_BYTES_DEFAULT = 2 * 1024 * 1024
+#: The largest ``max_bytes``: 9,999 body rows of 350,000 bytes
+#: (``property_list_span.MAX_PARTS`` x ``versions.BODY_PART_BYTES``).
+VERSION_MAX_BYTES_CEILING = 9_999 * 350_000
 
 
 class VersioningSettings:
@@ -174,11 +177,17 @@ class Config:
 
         Raises:
             ValueError: ``max_versions`` is not ``None`` or an int of at
-                least 1; ``max_bytes`` is not an int of at least 1.
+                least 1; ``max_bytes`` is not an int from 1 to
+                ``VERSION_MAX_BYTES_CEILING`` (about 3.5 GB).
         """
         if max_versions is not None:
             _check_positive_int(max_versions, "max_versions")
         _check_positive_int(max_bytes, "max_bytes")
+        if max_bytes > VERSION_MAX_BYTES_CEILING:
+            raise ValueError(
+                f"max_bytes must be at most {VERSION_MAX_BYTES_CEILING} (the "
+                f"body rows one version can have), got {max_bytes!r}"
+            )
         self.versioning = VersioningSettings(max_versions, max_bytes)
 
     def __init__(self, **kwargs: Any) -> None:

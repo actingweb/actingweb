@@ -1,7 +1,7 @@
 ---
 status: done
 approved: 2026-12-01 by Greger Wedel (owner)
-verified: thoughts/verifications/2026-12-02-version-history-and-restore-4.md
+verified: thoughts/verifications/2026-12-05-version-history-and-restore-5.md
 spec_merged: 2026-12-01
 iterations: thoughts/plans/2026-11-26-version-history-and-restore.iterations.md
 ---
@@ -574,6 +574,46 @@ opt in upgrades with no step (AC-1). Ships as 4.1.0.
 - **AC-95** (added in iteration 5) — A take on the new key that lands while
   `rename` writes its record makes the rename raise `VersionKeyExists`;
   the old key keeps its versions and accepts takes again.
+- **AC-98** (added in iteration 20) — When `rename(new_key)` is called on a
+  key that holds no versions, it returns 0 whatever `new_key` holds, and
+  a marker left without heads goes; a repeat of a rename that finished is
+  not an error. A pending rename to another key is refused first. A key that holds
+  versions is still refused onto a used key (AC-63).
+- **AC-99** (added in iteration 21) — When `max_bytes` is over 9,999 body
+  rows of 350,000 bytes, `with_versioning()` raises `ValueError`.
+- **AC-100** (added in iteration 23) — When DynamoDB throttles a bulk
+  delete (the request, or keys returned unprocessed), the delete is sent
+  again after a growing pause and succeeds once the table lets it; when
+  the pauses reach 20 seconds it raises `DbError` with what was deleted
+  kept; a fault that is no throttle raises at once. (The 20 seconds are
+  of standstill since iteration 24: AC-101.)
+- **AC-101** (added in iteration 24) — When a throttled bulk delete keeps
+  getting rows through, it runs until every row is gone, whatever the
+  pauses add up to; when no row got through for 20 seconds of pauses it
+  logs a WARNING with the rows left and raises `DbError`.
+- **AC-102** (added in iteration 25) — When DynamoDB throttles a single
+  write to a version partition, the write is sent again after a growing
+  pause and succeeds once the table lets it; still throttled after 20
+  seconds of pauses, it raises `DbError`. A failed condition is returned
+  as before, and a single write to another partition is tried once
+  (since iteration 30 the list side partition is paced too, AC-105).
+- ~~**AC-103** (added in iteration 26) — When an actor delete purges a
+  version history, its lease keeper runs after every 50 rows deleted.~~
+  Replaced in iteration 27: **AC-103** — While `finish_deletion` runs
+  `Actor.delete`, its lease keeper is the paced writes' progress hook: it
+  runs after every request and every pause of a DynamoDB bulk delete, and
+  a `DeletionInProgress` it raises stops the delete as itself.
+- **AC-104** (added in iteration 28) — An impatient caller's paced write
+  is tried once: a throttle raises at once. The best-effort delete of a
+  replaced or removed list item's body rows is impatient.
+- **AC-105** (added in iteration 30) — When DynamoDB throttles the write
+  of a large property-list item's body rows (`{actor_id}$aux`), each is
+  sent again as AC-102 describes and the item is stored.
+- **AC-106** (added in iteration 32) —
+  `with_throttle_pacing(budget_seconds=n)` sets, for the process, the
+  seconds of pauses a paced write may spend getting nothing through; it
+  refuses what is not a finite number of at least 0 with `ValueError`; at
+  0 no paced write waits.
 
 ## Traceability
 
@@ -666,6 +706,15 @@ config with `versions_config`, which follows `DATABASE_BACKEND`.
 | AC-94 | it. 6 | `tests/test_versions_races.py::test_remove_all_of_a_key_being_renamed_is_refused` | Passing |
 | AC-96 | it. 12 | `tests/test_versions_races.py::test_pin_unpin_and_remove_under_a_pending_rename_are_refused` | Passing |
 | AC-95 | it. 5 | `tests/test_versions_races.py::test_a_take_on_the_target_before_the_record_refuses_the_rename` | Passing |
+| AC-98 | it. 20 | `tests/test_versions_elements.py::TestRename::test_a_rename_repeated_after_it_finished_returns_zero`; `::test_a_key_without_versions_renamed_onto_a_used_key_returns_zero` | Passing |
+| AC-99 | it. 21 | `tests/test_versions_config.py::test_max_bytes_over_what_the_body_rows_hold_is_refused` | Passing |
+| AC-100 | it. 23 | `tests/test_dynamodb_batch_delete_pacing.py` (four tests; the throttle is simulated at PynamoDB's table connection, DynamoDB Local never throttles) | Passing |
+| AC-101 | it. 24 | `tests/test_dynamodb_batch_delete_pacing.py::test_a_delete_that_keeps_getting_rows_through_does_not_run_out`; `::test_running_out_is_logged_with_what_is_left` | Passing |
+| AC-102 | it. 25 | `tests/test_dynamodb_batch_delete_pacing.py::test_a_throttled_write_to_the_version_partition_is_sent_again` (four writes); `::test_a_throttled_write_elsewhere_raises_at_once`; `::test_a_single_write_still_throttled_at_the_budget_raises`; `::test_a_condition_that_fails_is_still_an_answer`; `::test_a_take_whose_marker_advance_is_throttled_is_stored_and_listed`; `::test_a_take_whose_body_write_stands_still_raises_and_stores_no_head` | Passing |
+| AC-103 | it. 27 | `tests/test_dynamodb_batch_delete_pacing.py::test_the_progress_hook_runs_after_every_request_and_pause`; `::test_a_hook_that_loses_its_lease_stops_the_delete_as_itself`; `::test_a_range_read_reports_progress_and_passes_a_lost_lease`; `tests/test_versions_removal.py::TestADeletionKeepsItsLeaseInsideABulkDelete` | Passing |
+| AC-104 | it. 28 | `tests/test_dynamodb_batch_delete_pacing.py::test_an_impatient_caller_gets_the_first_throttle`; `::test_a_replaced_large_item_does_not_wait_for_its_old_bodies`; `::test_an_impatient_delete_resends_unprocessed_keys_as_before_pacing`; `::test_key_row_upkeep_does_not_wait` | Passing |
+| AC-105 | it. 30 | `tests/test_dynamodb_batch_delete_pacing.py::test_a_large_list_item_is_written_through_a_throttle` | Passing |
+| AC-106 | it. 32 | `tests/test_dynamodb_batch_delete_pacing.py::test_the_builder_sets_the_budget`; `::test_the_builder_refuses_what_is_no_budget`; `::test_the_budget_is_what_a_standstill_is_given`; `::test_a_budget_of_zero_does_not_wait` | Passing |
 
 The dropped criteria have no row. No criterion is manual-only.
 

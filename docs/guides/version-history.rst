@@ -31,7 +31,8 @@ Turning it on
 
 ``max_versions`` is the most versions a take leaves per item, pinned
 versions aside; ``None`` (the default) keeps every version. ``max_bytes``
-(default 2 MiB) is the largest content a version holds, as JSON text.
+(default 2 MiB) is the largest content a version holds, as JSON text; it
+is a ceiling and reserves nothing, and can be at most 3,499,650,000.
 
 On PostgreSQL, ``check_ready()`` refuses to start any 4.1 deployment,
 versioning on or off, until ``alembic upgrade head`` has built the index
@@ -76,9 +77,11 @@ Taking, listing, reading
 store (never from a cached instance); an item that does not exist raises
 ``NothingToVersion``. Passed content is any JSON value, except content the
 item's write would store as a delete: ``None`` and ``""`` for a property,
-any falsy value for an attribute (``ValueError``). Content more than the
-item's own row can hold on the backend (about 400 KB on DynamoDB) raises
-``VersionTooLarge`` at the take, as does content over ``max_bytes``.
+any falsy value for an attribute (``ValueError``). Content over
+``max_bytes`` raises ``VersionTooLarge`` at the take. So does a property's
+or an attribute's content that is more than the item's own row can hold on
+the backend (about 400 KB on DynamoDB): it could not be written back. A list
+element's version is not held to a row's size (`List elements`_).
 
 ``all(limit=n)`` returns the newest ``n`` versions (1 to 1,000), newest
 first, and ``before=`` takes the id of the last version of the previous
@@ -318,6 +321,32 @@ It is the digest of the content as a JSON value: a property written as an
 object and taken by default holds the stored string, which has another
 digest than the object. Compare like with like.
 
+One version for a burst of edits
+--------------------------------
+
+To keep one version for a run of edits, not one per edit, name the run in
+the take's metadata (a session id, or the writer and a time window) and
+skip the take while the newest version is of the same run:
+
+.. code-block:: python
+
+   newest = history.all(limit=1)
+   same_burst = bool(newest) and (newest[0].metadata or {}).get("session") == session
+   if not same_burst:
+       history.take(current, metadata={"session": session, "by": writer})
+   # ... then write the new value over ``current``
+
+The version of a burst holds the value from before it, which is what a
+restore wants; a restore itself takes unconditionally, as above, not
+through this check. A skipped take costs the listing's two reads (three on
+the first call through a store). Another run's
+edit takes a version of its own, which ends this one: the next edit of the
+first run takes again. That holds only while every writer of the item takes
+through this check; a write that takes no version inside a run is covered by
+no version, so compare a stamp on the item itself (who wrote it last) as
+well if such writers exist. A version's metadata cannot be changed after the
+take, so the comparison cannot rest on what a later, skipped edit wrote.
+
 Importing existing history
 ==========================
 
@@ -339,11 +368,41 @@ On DynamoDB a take of the current value, the first through a store object
 partition check, the value, the marker), two writes (the marker's
 conditional create and the head), one query (the newest id) and one
 conditional update (the marker). A later take through the same store skips
-the partition check; a take of passed content skips the value read. Content
-over 4 KB adds one body row per 350,000 bytes. A limited take adds one range
-read of the item's version ids and, per version older than the limit, one
-point read and its deletes. Versioning a bulk delete of N elements costs N
-takes.
+the partition check; a take of passed content skips the value read. A list
+element's take is always of passed content and reads the marker once more
+(a rename may be pending), so it costs what a take of the current value
+costs. Content over 4 KB adds one body row per 350,000 bytes. A limited take
+adds one range read of the item's version ids and, per version older than
+the limit, one point read and its deletes. Versioning a bulk delete of N
+elements costs N takes.
+
+A worked example: a list element of 4,000,000 bytes taken with
+``max_versions=20`` through a store already used, with one version to
+trim, is 12 body rows, so 14 writes, 3 point reads, 2 queries, 1 conditional
+update and the trimmed version's deletes (its head and its own 12 body
+rows). The body rows are written one at a time to the actor's one version
+partition, about 342 write units each on DynamoDB, and a delete costs what
+the row's write cost, so a take at the limit pays for the content twice.
+Reading the version back is a range read of its body rows (1 MB per page).
+
+Removing a large history costs the same write units as storing it did, from
+one partition, which takes about a megabyte of them a second. On DynamoDB
+``remove_all()``, a purge and an actor delete pace themselves through a
+throttled table and run until they are done: an on-demand table removed
+80 MB of versions in about a minute and a half. A throttled delete makes
+them raise ``DbError`` only when no row got through while the pauses added
+up to 20 seconds (the SDK's own retries come on top), after a WARNING with
+the number of rows left. The reads between the deletes are not paced: one
+the SDK's retries cannot get through raises ``DbError`` at once. What was
+removed stays removed, so repeat the call. ``with_throttle_pacing(budget_seconds=...)`` sets the 20 seconds. A take's
+own writes wait
+for a throttled table the same way, each for up to the same budget, so
+a take of large content can take minutes on a table that is throttling. An
+actor delete that stops stays unfinished and is finished by a repeated
+delete or by ``actingweb-deletions resume`` (:doc:`database-maintenance`).
+Plan for the time where accounts hold tens of megabytes of versions: a
+request that removes them can outlast a gateway's limit and still finish, so
+answer before the delete has finished, or delete in a job.
 
 Removal
 =======
@@ -402,8 +461,10 @@ share one history. A key is stored as given, in plain text, unlike the key
 no control characters). Pass what a restore needs (the element as you would
 write it, its position and list name), not fields you can derive.
 
-Element content is any JSON value; the application writes a version back
-with the list's own calls.
+Element content is any JSON value up to ``max_bytes``; a row's size does
+not bound it, since a list spans a large element over several rows. Raise
+``max_bytes`` to the largest element you version. The application writes a
+version back with the list's own calls.
 
 Editing with history
 --------------------
@@ -437,9 +498,12 @@ finishes it. While it is pending, a take, ``pin()``, ``unpin()``,
 key, raises ``VersionRenamePending``. A rename that cannot finish in one call
 (versions still arriving, or a marker that keeps changing) raises
 ``DbContention`` with what it copied kept; repeat it. A new key
-that already has versions raises ``VersionKeyExists``, also when a take on
-the new key lands while the rename writes its record (the record is then
-taken back).
+that already has versions raises ``VersionKeyExists`` when the old key holds
+versions too, also when a take on the new key lands while the rename writes
+its record (the record is then taken back). An old key that holds no
+versions returns 0 whatever the new key holds, so a repeat of a rename that
+finished is not an error; only a pending rename to another key is refused
+first.
 
 Re-key in an order that needs no record of a rename owed: rename the history
 before you change the element's own id, or after it, in the same request,
@@ -483,6 +547,19 @@ Call ``all()`` after a take that precedes a delete: the listing can lag a
 take whose marker write was lost, and a deleted item never takes again to
 repair it.
 
+To bring a deleted item back, write its content back and take the mark off
+its history: remove the marked version (``item.remove(info.id)``, then
+``item.all()`` for the same reason), or take again without the mark. Until
+one of the two has happened the sweep still counts the item as deleted.
+
+The sweep reaches the actors the application visits. The deleted content of
+an account no job visits stays until one does or the account is deleted.
+An operator job can take the ids of every actor with versions from
+``actingweb-versions report`` (a table scan and a read of each actor's
+version heads, with an operator credential; :doc:`database-maintenance`).
+The sweep can also check that the item is still absent before it removes a
+history, at one read per candidate.
+
 Storage
 =======
 
@@ -490,7 +567,11 @@ Versions live in the hidden partition ``{actor_id}$ver`` of the properties
 table, attribute and element versions included. A backup or copy of one
 actor must include ``{actor_id}$ver`` (and ``{actor_id}$aux``, the list side
 partition); version rows written after the actor's creation are cleared by
-a create with that id. Replica buckets (``remote:``), the library's own
+a create with that id. A tool that replaces an actor's rows in the store
+without creating the actor copies ``{actor_id}$ver`` as well, or clears it
+(``actingweb-versions purge --actor <actor_id> --live --apply``, run with
+the application's environment); otherwise the earlier rows stay, under the
+keys of whatever it wrote. Replica buckets (``remote:``), the library's own
 buckets and system actors are refused (``NotVersionable``).
 
 See also

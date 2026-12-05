@@ -14,9 +14,11 @@ Start here
 of a list. **On DynamoDB an application with the built-in backend that
 does not call** ``with_versioning()`` **upgrades with no step**; **on
 PostgreSQL the one step is** ``alembic upgrade head``. No data is moved and
-no operator command is needed. Every 4.0 call behaves as before, with two
-exceptions: three new method names on ``actor.properties`` (step 3) and
-what a custom database backend must implement (step 4).
+no operator command is needed. Every 4.0 call behaves as before, with
+three exceptions: three new method names on ``actor.properties`` (step 3),
+what a custom database backend must implement (step 4), and, on DynamoDB, a
+bulk delete of property rows and a write of a large list item that now wait
+for a throttled table where they failed ("What applies without opting in").
 
 1. **PostgreSQL**: run ``alembic upgrade head`` to completion, then deploy
    4.1. Revision ``b8c9d0e1f2a3`` builds the index ``ix_properties_name_c``,
@@ -100,6 +102,24 @@ What applies without opting in
   arguments is unchanged (:doc:`/guides/version-history`).
 - **The PostgreSQL index serves both.** Version listings and list pages on
   PostgreSQL read through ``ix_properties_name_c``.
+- **Behavior change (DynamoDB): a bulk delete waits for a throttled table.**
+  Clearing or deleting a property list with large items, and deleting an
+  actor that holds them, gave up with ``DbError`` within a few quick
+  retries. The bulk delete of property rows now sends throttled and
+  unprocessed rows again and runs until it is done (an on-demand table
+  removed 80 MB of one actor's large rows in about a minute and a half); a
+  throttle makes it raise only when no row got through while its pauses
+  added up to 20 seconds. A request that deletes tens of megabytes can
+  therefore outlast a gateway's limit and still finish: check its timeout,
+  or delete in a job. A write of a large property-list item waits for a
+  throttled table in the same way (each body row, and an ``append_once``
+  key row, for up to 20 seconds of pauses) where it raised ``DbError``, so
+  one such write can take minutes on a table that is throttling.
+  ``with_throttle_pacing(budget_seconds=...)`` sets the 20 seconds, for
+  the process: more for a worker with no time limit, ``0`` for 4.0's
+  behaviour. Attribute lists and buckets are unchanged; the cleanup after
+  replacing one large item and the upkeep of key rows do not wait. Nothing
+  to change otherwise.
 
 Custom database backends
 ========================

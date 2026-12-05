@@ -116,6 +116,13 @@ ADDED
   name; ``actor.properties["replace_if_equal"]`` does. Plain and conditional
   writes now share one value encoding, so a custom backend's
   ``set_if_value_equals`` receives the value encoded as ``set()`` encodes it.
+- **A budget for throttled DynamoDB writes.**
+  ``with_throttle_pacing(budget_seconds=20.0)`` sets how long a paced
+  write (see FIXED below) may get nothing through before it raises
+  ``DbError``: a finite number of at least 0, for the process. A worker
+  with no time limit can afford more than a request behind a gateway;
+  ``0`` turns the waiting off and such writes are tried as in 4.0. No
+  effect on PostgreSQL; no environment variable.
 - **Operator command** ``actingweb-versions``: ``report [--actor ID]``
   (items, versions, bytes and orphan bodies per actor) and ``purge
   (--actor ID | --ids-file F) [--live] [--apply]`` (a dry run unless
@@ -125,6 +132,45 @@ ADDED
   ``actingweb-verify-orphans`` treats ``{actor_id}$ver`` as its actor's
   partition; ``actingweb-deletions resume`` purges an unfinished
   deletion's versions before marking it finished.
+
+FIXED
+~~~~~
+
+- **DynamoDB: a bulk delete of large rows gave up on a throttled table.**
+  Clearing or deleting a property list with large items, removing a
+  version history and deleting the actor that holds them raised
+  ``DbError`` within a few quick retries: a delete is billed by the row's
+  size, so one batch of 25 body rows of 350 KB asks a partition for several
+  times what it takes in a second. The bulk delete of property rows now
+  sends a throttled request, and the keys DynamoDB returns unprocessed,
+  again, with a pause between 0.05 and 2 seconds that doubles while nothing
+  gets through and halves when a row does. A throttled delete makes it
+  raise ``DbError`` only when no row got through while its pauses added up
+  to 20 seconds (the SDK's own retries inside each request come on top),
+  after a WARNING counting the rows left (``THROTTLED``); any other fault,
+  and a throttled read between the deletes, raises at once, as before. A
+  single write to an actor's version partition (a take's body rows, head
+  and marker, a pin, a trim) or to its list side partition (the body rows
+  of a large property-list item, the key rows of ``append_once``) is sent
+  again the same way, each for up to 20 seconds of pauses; single writes
+  elsewhere, attribute lists and attribute buckets are unchanged.
+  ``with_throttle_pacing(budget_seconds=...)`` sets the 20 seconds for the
+  process; ``0`` turns the waiting off. **Behavior change:** a bulk delete
+  that keeps getting rows through runs until it is done, where it failed
+  within a second: an on-demand table removed 80 MB of one actor's version
+  rows in about a minute and a half. A take of large content, or a write of
+  a large list item, on a throttled table can take minutes where it failed
+  at once: every body row has its own 20 seconds. Writes whose failure the
+  library already tolerated do not wait: the cleanup of a replaced or
+  removed large list item's old rows and the upkeep of ``append_once`` key
+  rows behave as in 4.0 and are left to the list's sweep and the next call.
+  An actor's deletion renews its lease during a bulk delete and the reads
+  between, so one that takes longer than the lease is not joined by a
+  second finisher. What was deleted before a fault stays deleted, as
+  before, so a repeat (or ``actingweb-deletions resume`` for an actor) goes
+  on from there. Check the timeout of a request that deletes many
+  megabytes: it can now outlast the gateway in front of it and still
+  finish. PostgreSQL is unchanged.
 
 v4.0.0: December 1, 2026
 ------------------------

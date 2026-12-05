@@ -28,6 +28,7 @@ from typing import Any, NamedTuple, NoReturn, Protocol, runtime_checkable
 
 import fractional_indexing as fi
 
+from actingweb import pacing
 from actingweb.db.exceptions import DbError
 from actingweb.property_list_span import (
     GEN_IN_RAW_RE,
@@ -1057,9 +1058,12 @@ class ListCore:
         if aux is None:
             return
         try:
-            self._storage.batch_delete(
-                side=True, names=part_names(self.name, span.gen, span.parts)
-            )
+            # Not waited for: the write this follows has answered, and the
+            # aged sweep collects what a throttled table leaves.
+            with pacing.impatient():
+                self._storage.batch_delete(
+                    side=True, names=part_names(self.name, span.gen, span.parts)
+                )
         except (  # folds DbError: best-effort cascade after commit; aged sweep repairs
             DbError,
             RuntimeError,
@@ -2852,7 +2856,8 @@ class ListCore:
         next call with the key, or ``compact()``, repeats it): a fault is
         logged at WARNING and swallowed."""
         try:
-            write()
+            with pacing.impatient():  # not worth waiting on a throttle for
+                write()
         except (  # folds DbError: best-effort key-row upkeep; later calls converge
             DbError,
             RuntimeError,

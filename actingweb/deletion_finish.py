@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from . import deletion
+from . import deletion, pacing
 from .constants import DELETION_LEASE
 from .db.exceptions import DbError, DeletionInProgress
 
@@ -209,13 +209,18 @@ def finish_deletion(
             config, actor_id, sorted(client_ids_all), actor_deleted=True
         )
         keep_lease()  # a slow client sweep counts too (re-verification 3, V10)
-        gone = bool(
-            actor.delete(
-                notify_peers=effective_peers,
-                _pre_reads=pre_reads,
-                _between_steps=keep_lease,
+        # A paced bulk delete (DynamoDB) reports after every request and
+        # pause, so the lease is renewed by the clock inside one too: the
+        # property partition, list bodies and versions can each take
+        # longer than the lease.
+        with pacing.progress_hook(keep_lease):
+            gone = bool(
+                actor.delete(
+                    notify_peers=effective_peers,
+                    _pre_reads=pre_reads,
+                    _between_steps=keep_lease,
+                )
             )
-        )
     except BaseException:
         if data is not None:
             deletion.release_lease(actor_id, config, data)
@@ -281,7 +286,10 @@ def _client_ids_if_readable(
 def _lease_keeper(
     actor_id: str, config: Config, data: dict[str, Any] | None
 ) -> Callable[[], None]:
-    """A callback ``Actor.delete`` runs before each peer-notifying step: it
+    """A callback ``Actor.delete`` runs before each peer-notifying step,
+    and the progress hook of its paced deletes and range reads
+    (``actingweb.pacing``), so it is called often and returns at once when
+    nothing is due: it
     renews this finisher's lease once a third of it has passed, so a wipe
     whose peer DELETEs are slow (each up to the proxy timeout) does not
     outlive the lease and get a second finisher beside it. A lease another

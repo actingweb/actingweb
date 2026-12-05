@@ -42,7 +42,6 @@ def test_init_all_unchanged():
         "content_digest",
         "VersioningError",
         "VersioningNotConfigured",
-        "VersioningNotReady",
         "NothingToVersion",
         "NotVersionable",
         "VersionNotFound",

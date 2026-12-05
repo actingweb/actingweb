@@ -83,8 +83,9 @@ class EmailAsCreatorNotReady(StoreNotReady):
 
 
 class PropertySchemaNotReady(StoreNotReady):
-    """The properties table lacks what 4.1 reads through (see
-    :meth:`ActingWebApp.check_ready`): on PostgreSQL the byte-order name
+    """The property store lacks what 4.1 reads through (see
+    :meth:`ActingWebApp.check_ready`): a custom property backend has no
+    ``get_range_page`` (any database), or on PostgreSQL the byte-order name
     index ``ix_properties_name_c`` is missing, INVALID (a build that failed
     or is still running) or defined otherwise. Raised with versioning on or
     off."""
@@ -869,8 +870,9 @@ class ActingWebApp:
         application. Nothing is versioned automatically, and nothing is
         stored until a take.
 
-        On PostgreSQL ``check_ready()`` then requires the index of revision
-        ``b8c9d0e1f2a3`` (``alembic upgrade head``). Turn it on only when
+        On PostgreSQL it reads through the index of revision
+        ``b8c9d0e1f2a3``, which ``check_ready()`` requires of every 4.1
+        deployment, with versioning on or off. Turn it on only when
         every process of the deployment runs 4.1: a 4.0.x process leaves
         versions behind when it deletes an actor.
 
@@ -878,17 +880,52 @@ class ActingWebApp:
             max_versions: The most versions a take leaves per item, pinned
                 versions aside; ``None`` (the default) keeps every version.
                 A take can pass its own.
-            max_bytes: The largest version content, as JSON text in bytes.
+            max_bytes: The largest version content, as JSON text in bytes
+                (at most 3,499,650,000: 9,999 body rows of 350,000 bytes).
 
         Returns:
             Self for method chaining.
 
         Raises:
-            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1.
+            ValueError: ``max_versions`` below 1, or ``max_bytes`` below 1
+                or over its ceiling.
         """
         self.get_config().configure_versioning(
             max_versions=max_versions, max_bytes=max_bytes
         )
+        return self
+
+    def with_throttle_pacing(self, *, budget_seconds: float = 20.0) -> "ActingWebApp":
+        """Set how long a paced DynamoDB write may stand still (4.1).
+
+        On DynamoDB a bulk delete of property rows, and a single write to
+        an actor's version partition or list side partition, is sent again
+        while the table throttles it. It raises ``DbError`` when its pauses
+        add up to ``budget_seconds`` with nothing getting through (a bulk
+        delete counts from the last row that did; the SDK's own retries
+        come on top). The default suits a request behind a gateway; a
+        worker with no time limit can afford more.
+
+        Args:
+            budget_seconds: The budget, 20 by default. ``0`` turns the
+                waiting off: such a write is tried as in 4.0 and a
+                throttle the SDK gives up on raises ``DbError``.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            ValueError: ``budget_seconds`` is not a finite number of at
+                least 0.
+
+        Note:
+            The setting is for the process, not for this application
+            object, and takes effect at once. It has no effect on the
+            PostgreSQL backend. There is no environment variable.
+        """
+        from .. import pacing
+
+        pacing.set_throttle_budget(budget_seconds)
         return self
 
     def with_list_item_limits(
@@ -1930,11 +1967,12 @@ class ActingWebApp:
           --apply`` completed (one point read; an empty store marks itself
           ready). With the flag off nothing is read.
         - **Properties table (4.1).** Raises :class:`PropertySchemaNotReady`
-          on PostgreSQL when the byte-order name index
+          when a custom property backend lacks ``get_range_page`` (any
+          database), and on PostgreSQL when the byte-order name index
           ``ix_properties_name_c`` is missing, INVALID or defined otherwise:
           run ``alembic upgrade head`` (revision ``b8c9d0e1f2a3``). It
           applies to every PostgreSQL deployment, with versioning on or
-          off. On DynamoDB nothing is read.
+          off. Nothing is read on DynamoDB.
 
         When more than one refuses, a single :class:`StoreNotReady` carries
         every message. Catch :class:`StoreNotReady` to handle any.
@@ -2264,11 +2302,15 @@ class ActingWebApp:
             if not callable(getattr(backend, m, None))
         ]
         if missing:
+            # A backend complete for 4.0 lacks only the 4.1 page read, which
+            # the 4.1 guide describes; the others are in the 4.0 guide.
+            release = "4.1" if missing == ["get_attr_range_page"] else "4.0"
+            guide = guide_section("Custom database backends", release=release)
             raise AttributeSchemaNotReady(
                 "The attribute backend lacks the list primitives "
                 f"{', '.join(missing)}, which attribute lists (and every "
                 "replica of a peer's list) are stored and read through. Implement them "
-                f"(DbAttributeProtocol, {guide_section('Custom database backends')})."
+                f"(DbAttributeProtocol, {guide})."
             )
         if getattr(config, "database", None) == "postgresql":
             from ..db.postgresql.attribute import (

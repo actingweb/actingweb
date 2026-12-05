@@ -1,13 +1,22 @@
 # mypy: disable-error-code="override"
 import logging
 import os
+import random
+import time
 from typing import Any
 
 from pynamodb.attributes import UnicodeAttribute
 from pynamodb.constants import PAY_PER_REQUEST_BILLING_MODE
-from pynamodb.exceptions import DeleteError, DoesNotExist, PutError, UpdateError
+from pynamodb.exceptions import (
+    DeleteError,
+    DoesNotExist,
+    PutError,
+    PynamoDBConnectionError,
+    UpdateError,
+)
 from pynamodb.models import Model
 
+from actingweb import pacing
 from actingweb.db.dynamodb._ensure import ensure_table
 from actingweb.db.exceptions import DbError
 
@@ -18,6 +27,149 @@ logger = logging.getLogger(__name__)
     DbProperty handles all db operations for a property
     AWS DynamoDB is used as a backend.
 """
+
+_BATCH_DELETE_PAGE = 25  # BatchWriteItem's limit
+_PAUSE_FIRST = 0.1
+_PAUSE_MAX = 2.0
+#: The service codes that mean "slower", not "no".
+_THROTTLE_CODES = frozenset(
+    {
+        "ThrottlingException",
+        "ProvisionedThroughputExceededException",
+        "RequestLimitExceeded",
+        "ThrottledException",
+    }
+)
+#: The hidden partitions whose single writes are paced: version rows
+#: (``{actor_id}$ver``) and a list's side rows (``{actor_id}$aux``: the body
+#: rows of large items, written in runs to one partition, and with them
+#: the key rows of ``append_once``).
+_PACED_PARTITION_SUFFIXES = ("$ver", "$aux")
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _paced_write(actor_id: str | None, what: str, call: Any) -> Any:
+    """Run one write; in a hidden partition (versions, large list items'
+    body rows), send it again while DynamoDB
+    throttles it, with the pauses of ``_paced_batch_delete``, until the
+    pauses add up to the budget (``pacing.throttle_budget()``, 20 s unless
+    ``with_throttle_pacing`` set another; the SDK's own retries
+    inside each attempt come on top). Elsewhere, for an impatient caller
+    and for any other fault, the write is tried once.
+
+    The attempt that raised the throttle was not applied. An earlier attempt
+    of the SDK's can have been (applied, answer lost, retry throttled): a
+    conditional write then answers its failed condition, as it does after
+    any SDK retry that landed.
+    """
+    if (
+        not actor_id
+        or not actor_id.endswith(_PACED_PARTITION_SUFFIXES)
+        or not pacing.is_patient()
+    ):
+        return call()
+    waited = 0.0
+    pause = _PAUSE_FIRST
+    while True:
+        try:
+            return call()
+        except PynamoDBConnectionError as e:
+            if e.cause_response_code not in _THROTTLE_CODES:
+                raise
+            delay = pause * random.uniform(0.5, 1.0)
+            if waited + delay > pacing.throttle_budget():
+                logger.warning(
+                    "THROTTLED: %s for %s still throttled after %.1fs of pauses",
+                    what,
+                    actor_id,
+                    waited,
+                )
+                raise
+            _pause(delay)
+            waited += delay
+            pause = min(pause * 2, _PAUSE_MAX)
+
+
+def _paced_batch_delete(actor_id: str, names: list[str]) -> None:
+    """Delete the named rows of one partition, 25 a request, slowing down
+    for a throttled table instead of giving up.
+
+    A request DynamoDB throttles, and the keys it returns unprocessed, are
+    sent again after a pause (from 0.05 s to 2 s, with jitter) that doubles
+    while nothing gets through and halves when something does. Large rows
+    are the case: a delete is billed by the row's size, so one page of
+    350 KB body rows is several times what a partition takes in a second.
+    Only a standstill is given up on: when the pauses since the last row
+    that got through add up to the budget (``pacing.throttle_budget()``; the SDK's own
+    retries inside each request come on top), a WARNING counts the rows
+    left and a ``PutError`` is raised. A delete that keeps getting rows
+    through runs until it is done. What was deleted stays deleted, so a
+    repeat goes on from there. Any other fault is raised at once.
+
+    ``actingweb.pacing``: the caller's progress hook runs after every
+    request and every pause (an actor's deletion renews its lease there),
+    and an impatient caller (or a budget of 0) gets what 4.0 did:
+    PynamoDB's batch write, which resends unprocessed keys at once up to
+    ``Meta.max_retry_attempts`` times and raises ``PutError``.
+    """
+    if not pacing.is_patient():
+        with Property.batch_write() as batch:
+            for name in dict.fromkeys(names):
+                batch.delete(Property(id=actor_id, name=name))
+        return
+    connection = Property._get_connection()
+    waited = 0.0
+    pause = _PAUSE_FIRST
+    pending = list(dict.fromkeys(names))
+    while pending:
+        page, pending = pending[:_BATCH_DELETE_PAGE], pending[_BATCH_DELETE_PAGE:]
+        failure: PutError | None = None
+        try:
+            data = connection.batch_write_item(
+                delete_items=[{"id": actor_id, "name": name} for name in page]
+            )
+        except PutError as e:
+            if e.cause_response_code not in _THROTTLE_CODES:
+                raise
+            failure = e
+            left = page
+        else:
+            left = [
+                str(item["DeleteRequest"]["Key"]["name"]["S"])
+                for unprocessed in ((data or {}).get("UnprocessedItems") or {}).values()
+                for item in unprocessed
+            ]
+        pacing.report_progress()
+        progressed = len(left) < len(page)
+        if progressed:
+            # Some got through: not a standstill.
+            waited = 0.0
+            pause = max(_PAUSE_FIRST, pause / 2)
+        if not left:
+            continue
+        rows_left = len(left) + len(pending)
+        delay = pause * random.uniform(0.5, 1.0)
+        if waited + delay > pacing.throttle_budget():
+            logger.warning(
+                "THROTTLED: bulk delete for %s gave up with %d rows left, "
+                "after %.1fs of pauses in which none got through",
+                actor_id,
+                rows_left,
+                waited,
+            )
+            raise failure or PutError(
+                f"Failed to batch delete: {rows_left} rows left "
+                f"after {waited:.1f}s without progress"
+            )
+        _pause(delay)
+        waited += delay
+        pacing.report_progress()
+        if not progressed:
+            pause = min(pause * 2, _PAUSE_MAX)
+        pending = left + pending
 
 
 def _page_bounds(
@@ -54,12 +206,10 @@ class Property(Model):
         read_timeout_seconds: int | None = None
         # NOT None, unlike its siblings above: Connection.__init__ treats a
         # None max_retry_attempts as "use pynamodb.settings' default" (3),
-        # but BatchWrite.commit()'s unprocessed-item retry loop -- used by
-        # batch_delete() (Phase 12: thoughts/plans/2026-08-20-v2-
-        # positional-access-cost.md) -- reads Meta.max_retry_attempts
-        # directly with no such fallback, and `retries >= None` raises
-        # TypeError. An explicit int here is required for that retry loop
-        # to work at all, not merely a style preference.
+        # but BatchWrite.commit()'s unprocessed-item retry loop reads
+        # Meta.max_retry_attempts directly with no such fallback, and
+        # `retries >= None` raises TypeError. An impatient batch_delete()
+        # (_paced_batch_delete) still uses that loop.
         max_retry_attempts: int = 3
         max_pool_connections: int | None = None
         extra_headers: dict[str, str] | None = None
@@ -267,7 +417,7 @@ class DbProperty:
         else:
             self.handle.value = value
         try:
-            self.handle.save()
+            _paced_write(actor_id, "property write", self.handle.save)
         except Exception as e:
             raise DbError("property write", actor_id) from e
         return True
@@ -640,7 +790,10 @@ class DbProperty:
                 attributes_to_get=attributes_to_get,
             ):
                 results[str(item.name)] = "" if keys_only else str(item.value or "")
+                pacing.report_progress()
             return results
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress)
         except Exception as e:
             raise DbError("property range read", actor_id) from e
 
@@ -684,7 +837,10 @@ class DbProperty:
                 attributes_to_get=attributes_to_get,
             ):
                 results[str(item.name)] = "" if keys_only else str(item.value or "")
+                pacing.report_progress()
             return results
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress)
         except Exception as e:
             raise DbError("property prefix read", actor_id) from e
 
@@ -701,7 +857,11 @@ class DbProperty:
 
         item = Property(id=actor_id, name=name, value=serialized)
         try:
-            item.save(condition=Property.id.does_not_exist())
+            _paced_write(
+                actor_id,
+                "property conditional create",
+                lambda: item.save(condition=Property.id.does_not_exist()),
+            )
         except PutError as e:
             if e.cause_response_code == "ConditionalCheckFailedException":
                 return False
@@ -725,7 +885,11 @@ class DbProperty:
 
         item = Property(id=actor_id, name=name)
         try:
-            item.delete(condition=Property.value == value)
+            _paced_write(
+                actor_id,
+                "property conditional delete",
+                lambda: item.delete(condition=Property.value == value),
+            )
         except DeleteError as e:
             if e.cause_response_code == "ConditionalCheckFailedException":
                 return False
@@ -755,9 +919,13 @@ class DbProperty:
 
         item = Property(id=actor_id, name=name)
         try:
-            item.update(
-                actions=[Property.value.set(value)],
-                condition=Property.value == expected,
+            _paced_write(
+                actor_id,
+                "property conditional set",
+                lambda: item.update(
+                    actions=[Property.value.set(value)],
+                    condition=Property.value == expected,
+                ),
             )
         except UpdateError as e:
             if e.cause_response_code == "ConditionalCheckFailedException":
@@ -845,19 +1013,16 @@ class DbProperty:
     ) -> None:
         """Unconditional bulk delete — see ``DbPropertyProtocol.batch_delete``.
 
-        ``Property.batch_write()`` is PynamoDB's ``BatchWrite`` context
-        manager: it chunks at 25 items (``BATCH_WRITE_PAGE_LIMIT``) and
-        retries any items DynamoDB reports as unprocessed, raising
-        ``PutError`` if ``Meta.max_retry_attempts`` is exhausted -- both
-        behaviours come from the pinned PynamoDB version, not hand-rolled
-        here.
+        25 rows a ``BatchWriteItem``; a throttled request and unprocessed
+        keys are sent again with backoff, for up to
+        the budget of standstill (``_paced_batch_delete``).
         """
         if not actor_id or not names:
             return
         try:
-            with Property.batch_write() as batch:
-                for name in names:
-                    batch.delete(Property(id=actor_id, name=name))
+            _paced_batch_delete(actor_id, names)
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress)
         except Exception as e:
             raise DbError("property batch delete", actor_id) from e
 
@@ -966,14 +1131,17 @@ class DbPropertyList:
                 if str(p.name) in self._indexed_properties:
                     indexed_props.append((str(p.name), str(p.value)))
                 names.append(str(p.name))
+                pacing.report_progress()
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress)
         except Exception as e:
             raise DbError("property list delete", self.actor_id) from e
 
         if names:
             try:
-                with Property.batch_write() as batch:
-                    for name in names:
-                        batch.delete(Property(id=self.actor_id, name=name))
+                _paced_batch_delete(self.actor_id, names)
+            except DbError:
+                raise  # a progress hook's own (DeletionInProgress)
             except Exception as e:
                 raise DbError("property batch delete", self.actor_id) from e
 

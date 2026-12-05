@@ -687,6 +687,16 @@ class TestRead:
             VersionStore(aid(actor), config).purge()
             actor.delete()
 
+    def test_content_needing_too_many_body_rows_is_too_large(self, actor: Any) -> None:
+        """Iteration 21: the split's ValueError is a VersionTooLarge."""
+        el = _v(actor).list_element("k")
+        with patch.object(
+            versions_module, "split_parts", side_effect=ValueError("too many")
+        ):
+            with pytest.raises(VersionTooLarge):
+                el.take("x" * 5000)
+        assert el.all() == []
+
     def test_content_the_row_cannot_hold_is_refused_at_take(
         self, config: Any, actor: Any
     ) -> None:
@@ -1311,9 +1321,19 @@ class TestCost:
         counts.clear()
         store.attribute(BUCKET, "a").take()
         attribute_later = dict(counts)
+        counts.clear()
+        store.property("p").take("passed")
+        passed = dict(counts)
+        counts.clear()
+        store.list_element("k").take("v")
+        element = dict(counts)
         assert first == {"GetItem": 3, "PutItem": 2, "Query": 1, "UpdateItem": 1}
         assert later == {"GetItem": 2, "PutItem": 2, "Query": 1, "UpdateItem": 1}
         assert attribute_later == later
+        # Passed content skips the value read; an element take reads the
+        # marker once more instead (the pending-rename check).
+        assert passed == {"GetItem": 1, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+        assert element == later
 
     def test_a_limited_take_reads_no_body_row(
         self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch

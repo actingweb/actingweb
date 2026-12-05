@@ -203,6 +203,8 @@ MCP_CLIENTS_BUCKET = "mcp_clients"
 SPA_ACCESS_TOKENS_BUCKET = "spa_access_tokens"
 SPA_REFRESH_TOKENS_BUCKET = "spa_refresh_tokens"
 SPA_REVOKED_CHAINS_BUCKET = "spa_revoked_chains"
+#: Bucket-name prefixes the library keeps for itself. Version history
+#: refuses these and every ``remote:`` (replica) bucket.
 LIBRARY_BUCKET_PREFIXES = ("_", "mcp_", "spa_")
 LIBRARY_BUCKETS = frozenset(
     {

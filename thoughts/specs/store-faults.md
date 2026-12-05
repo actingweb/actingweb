@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-23)
 **Reviewed:** 2026-11-23 by Greger Wedel (with the plan)
-**Last changed:** 2026-11-30 by thoughts/plans/2026-11-30-span-format-cross-version-guarantee.md (iterations 1 to 7)
+**Last changed:** 2026-12-05 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entries 23 to 33)
 **ID prefix:** SFT
 
 ## Summary
@@ -98,6 +98,40 @@ and `docs/migration/v4.0.rst` ("fault contract") until it is written here.
   one. [plan+test] `::test_a_refused_resource_value_drops_only_its_path`, `::test_a_refused_resource_value_creates_and_replaces_nothing`, `::test_a_resource_write_into_a_legacy_nan_property_replaces_it` (plans/2026-11-25-attribute-compare-and-delete.md, AC-35, AC-39, AC-41)
 - **SFT-18** — A revocation whose rewrite of a scalar cannot be stored
   deletes that name whole. [plan+test] `::test_a_rewrite_that_cannot_be_stored_deletes_the_name` (plans/2026-11-25-attribute-compare-and-delete.md, AC-31)
+
+## Throttled writes (DynamoDB)
+
+- **SFT-21** — An unconditional bulk delete of property rows
+  (`batch_delete`, and the delete of an actor's property partition) sends
+  a throttled request and unprocessed keys again, with a pause from 0.05
+  to 2 s that doubles while nothing gets through and halves when a row
+  does, for as long as rows get through; when its pauses add up to the
+  budget (SFT-24) with none getting through it logs `THROTTLED` with the
+  rows left and raises `DbError`; a fault that is no throttle raises at
+  once; what was deleted stays deleted. Range reads and attribute rows
+  are not paced. [plan+test]
+  `tests/test_dynamodb_batch_delete_pacing.py` (plans/2026-11-26-version-history-and-restore.md, AC-100, AC-101; iterations 23, 24, 29, 31)
+- **SFT-22** — A single write to a hidden partition (`{actor_id}$ver`,
+  and since iteration 30 `{actor_id}$aux`, body rows and key rows alike:
+  `set`, `create_if_not_exists`, `set_if_value_equals`,
+  `delete_if_value_equals`) that is throttled is sent again with the same
+  pauses until they add up to the budget, then raises `DbError`; a failed
+  condition is still its answer; a single write to any other partition is
+  tried once. [plan+test] `tests/test_dynamodb_batch_delete_pacing.py` (plans/2026-11-26-version-history-and-restore.md, AC-102, AC-105; iterations 25, 30)
+- **SFT-23** — `actingweb.pacing` carries what a caller says about a
+  paced call. A progress hook runs after every request and pause of a
+  bulk delete and for every row a range read returns; an actor's deletion
+  sets its lease keeper for the whole of `Actor.delete`, and a `DbError`
+  the hook raises stops the call as itself. Under `impatient()` nothing
+  waits: a single write is tried once and a bulk delete is PynamoDB's
+  batch write, as in 4.0. The best-effort delete of a replaced list
+  item's body rows and the best-effort upkeep of key rows are impatient.
+  [plan+test] `tests/test_dynamodb_batch_delete_pacing.py`, `tests/test_versions_removal.py::TestADeletionKeepsItsLeaseInsideABulkDelete` (plans/2026-11-26-version-history-and-restore.md, AC-103, AC-104; iterations 27, 28, 33)
+- **SFT-24** — The budget is 20 s unless
+  `with_throttle_pacing(budget_seconds=...)` set another for the process:
+  a finite number of at least 0 (`ValueError` otherwise); 0 makes every
+  paced call impatient. [plan+test]
+  `tests/test_dynamodb_batch_delete_pacing.py::test_the_builder_sets_the_budget`, `::test_a_budget_of_zero_does_not_wait` (plans/2026-11-26-version-history-and-restore.md, AC-106; iteration 32)
 
 ## Logging
 

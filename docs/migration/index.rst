@@ -36,11 +36,13 @@ Version Migrations
 **v4.1 Migration**
    Guide for upgrading from 4.0 to ActingWeb 4.1, a minor release that adds
    version history (explicit snapshots of properties, attributes and list
-   elements, ``with_versioning()``) and conditional property writes. An
-   application that does not turn versioning on upgrades with no step; on
-   PostgreSQL ``alembic upgrade head`` builds one new index, which versioning
-   requires. The guide says when to turn versioning on in a rolling deploy
-   and what a 4.0.x process leaves behind.
+   elements, ``with_versioning()``), conditional property writes and a
+   paged read of a list (``page()``). On DynamoDB an application with the
+   built-in backend upgrades with no step; on PostgreSQL ``alembic upgrade
+   head`` builds one new index, which every 4.1 deployment needs. A custom
+   database backend implements two new read methods. The guide says when
+   to turn versioning on in a rolling deploy and what a 4.0.x process
+   leaves behind.
 
 **v4.0 Migration**
    Guide for upgrading from 3.15.1 to ActingWeb 4.0, a major release. It

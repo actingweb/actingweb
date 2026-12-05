@@ -309,6 +309,31 @@ class TestRename:
             _v(actor).list_element("a").rename("b")
         assert [x.content for x in _v(actor).list_element("a")] == ["a"]
 
+    def test_a_rename_repeated_after_it_finished_returns_zero(self, actor: Any) -> None:
+        """AC-98"""
+        info = _v(actor).list_element("a").take("a")
+        assert _v(actor).list_element("a").rename("b") == 1
+        assert _v(actor).list_element("a").rename("b") == 0
+        assert [x.id for x in _v(actor).list_element("b").all()] == [info.id]
+
+    def test_a_key_without_versions_renamed_onto_a_used_key_returns_zero(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-98: nothing to move, with or without a marker left behind."""
+        _v(actor).list_element("b").take("b")
+        assert _v(actor).list_element("never").rename("b") == 0
+        stale = _v(actor).list_element("stale")
+        info = stale.take("s")
+        with (
+            property_fault(config, "set_if_value_equals"),
+            property_fault(config, "delete_if_value_equals"),
+        ):
+            stale.remove(info.id)
+        assert any("stale" in name for name in _rows(config, actor))
+        assert stale.rename("b") == 0
+        assert not any("stale" in name for name in _rows(config, actor))
+        assert [x.content for x in _v(actor).list_element("b")] == ["b"]
+
     def test_rename_to_the_same_key_is_refused(self, actor: Any) -> None:
         _v(actor).list_element("a").take("a")
         with pytest.raises(ValueError):

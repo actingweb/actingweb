@@ -10,12 +10,15 @@ Migrating to ActingWeb 4.1
 Start here
 ==========
 
-4.1 adds version history and conditional property writes. **On DynamoDB an
-application that does not call** ``with_versioning()`` **upgrades with no
-step**; **on PostgreSQL the one step is** ``alembic upgrade head``. No data
-is moved, no operator command is needed, and every 4.0 call behaves as
-before, apart from the three new method names on ``actor.properties``
-(below).
+4.1 adds version history, conditional property writes and a paged read
+of a list. **On DynamoDB an application with the built-in backend that
+does not call** ``with_versioning()`` **upgrades with no step**; **on
+PostgreSQL the one step is** ``alembic upgrade head``. No data is moved and
+no operator command is needed. Every 4.0 call behaves as before, with
+three exceptions: three new method names on ``actor.properties`` (step 3),
+what a custom database backend must implement (step 4), and, on DynamoDB, a
+bulk delete of property rows and a write of a large list item that now wait
+for a throttled table where they failed ("What applies without opting in").
 
 1. **PostgreSQL**: run ``alembic upgrade head`` to completion, then deploy
    4.1. Revision ``b8c9d0e1f2a3`` builds the index ``ix_properties_name_c``,
@@ -32,7 +35,12 @@ before, apart from the three new method names on ``actor.properties``
    (`Turning versioning on`_).
 3. **Code that reads a property named** ``replace_if_equal``,
    ``set_if_absent`` **or** ``delete_if_equal`` **by attribute** reads it
-   with ``actor.properties["..."]`` instead.
+   with ``actor.properties["..."]`` instead: the attribute is now a method.
+   Nothing says so at start-up, so search for those three names.
+4. **A custom database backend** implements two new read methods before
+   it starts on 4.1, and encodes conditional writes as plain ones
+   (`Custom database backends`_). Start-up refuses a backend without the
+   methods and names them.
 
 Turning versioning on
 =====================
@@ -77,10 +85,9 @@ What applies without opting in
   (conditional writes; versioning need not be on). The core
   ``actingweb.property.PropertyStore`` no longer caches a property whose name
   is one of its own attributes or methods: reading such a property reads the
-  store each time, and the method stays callable.
-- **Plain and conditional property writes share one value encoding.**
-  ``set_if_value_equals`` on a custom backend now receives the value
-  encoded as ``set()`` encodes it.
+  store each time, and the method stays callable. That includes
+  a property named ``get_all``: it was and is read with
+  ``actor.properties["get_all"]``.
 - **Bucket names:** the OAuth2 server's and SPA session's buckets are named
   in ``actingweb.constants`` (``LIBRARY_BUCKETS``); version history refuses
   every ``_`` bucket and every ``mcp_``, ``spa_`` and ``remote:`` bucket.
@@ -90,6 +97,29 @@ What applies without opting in
   poll newer (:doc:`/guides/property-lists`, "Reading a page"). New names:
   ``ListPage`` and ``ListMarkerError`` (exported from ``actingweb``).
   Nothing changes for a caller that does not use it.
+- **A version listing can be bounded.** ``all(limit=, before=)`` and
+  ``get(-x)`` read about as many rows as they return; ``all()`` without
+  arguments is unchanged (:doc:`/guides/version-history`).
+- **The PostgreSQL index serves both.** Version listings and list pages on
+  PostgreSQL read through ``ix_properties_name_c``.
+- **Behavior change (DynamoDB): a bulk delete waits for a throttled table.**
+  Clearing or deleting a property list with large items, and deleting an
+  actor that holds them, gave up with ``DbError`` within a few quick
+  retries. The bulk delete of property rows now sends throttled and
+  unprocessed rows again and runs until it is done (an on-demand table
+  removed 80 MB of one actor's large rows in about a minute and a half); a
+  throttle makes it raise only when no row got through while its pauses
+  added up to 20 seconds. A request that deletes tens of megabytes can
+  therefore outlast a gateway's limit and still finish: check its timeout,
+  or delete in a job. A write of a large property-list item waits for a
+  throttled table in the same way (each body row, and an ``append_once``
+  key row, for up to 20 seconds of pauses) where it raised ``DbError``, so
+  one such write can take minutes on a table that is throttling.
+  ``with_throttle_pacing(budget_seconds=...)`` sets the 20 seconds, for
+  the process: more for a worker with no time limit, ``0`` for 4.0's
+  behaviour. Attribute lists and buckets are unchanged; the cleanup after
+  replacing one large item and the upkeep of key rows do not wait. Nothing
+  to change otherwise.
 
 Custom database backends
 ========================
@@ -101,10 +131,21 @@ rows of a name range, forward or (``reverse=True``) backward, starting
 after ``exclusive_start`` when given, as ``(rows, continuation)``. Rows are
 ``(name, value)`` pairs (``(name, data)`` for attributes) in byte order;
 ``continuation`` is ``None`` unless the read stopped early, and then names
-the last row scanned. A fault raises ``DbError``. ``integrate_*`` and
-``actingweb-check-ready`` refuse a backend that lacks either, naming it
+the last row scanned. A fault raises ``DbError``. List pages read through
+both; version listings through ``get_range_page`` only. ``check_ready()``
+(called by ``integrate_*``) refuses a backend that lacks either, naming it
 (``PropertySchemaNotReady``, ``AttributeSchemaNotReady``); the built-in
-backends have both.
+backends have both. ``actingweb-check-ready`` loads the built-in backend
+of ``DATABASE_BACKEND`` and cannot see a custom one, so it does not report
+this.
+
+**Behavior change: plain and conditional property writes share one value
+encoding** (``actingweb.db.utils.serialize_property_value``).
+``set_if_value_equals`` now receives the value encoded as ``set()``
+encodes it; a custom backend's ``set_if_value_equals`` and
+``create_if_not_exists`` should store it the same way, so a conditional
+write stores the bytes a plain write stores. Nothing checks this at
+start-up.
 
 Version history otherwise uses ``get``, ``set``, ``get_range``,
 ``get_last_in_range``, ``batch_delete`` and the three conditional property

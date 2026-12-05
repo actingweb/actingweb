@@ -46,7 +46,7 @@ faults.
   b-tree on `properties` keyed `(id, name COLLATE "C")` without a predicate
   (storage options and INCLUDE columns accepted); the message names a fix
   that works when the revision is already recorded. With `PropertySchemaNotReady` (a
-  `StoreNotReady`, not a `VersioningNotReady`), naming `alembic upgrade
+  `StoreNotReady`; `VersioningNotReady` was removed before 4.1.0, review of 2026-12-02), naming `alembic upgrade
   head`; on DynamoDB nothing is read. (iterations 17) [plan+test] `tests/integration/test_versions_pg_index.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-66)
 
 ## Custom backends

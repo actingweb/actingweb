@@ -5,18 +5,28 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.1.0rc1: December 5, 2026
+---------------------------
+
+.. note::
+
+   **4.1 is a minor release with a migration guide: read**
+   ``docs/migration/v4.1.rst`` **("Start here") before upgrading.** This is
+   a release candidate, published to TestPyPI.
+
 CHANGED
 ~~~~~~~
 
-- **A custom database backend needs two new read methods.** Bounded
-  version listings read a page of a name range through
+- **Breaking (custom backends): a custom database backend needs two new
+  read methods.** List pages read a page of a name range through
   ``DbPropertyProtocol.get_range_page`` and
-  ``DbAttributeProtocol.get_attr_range_page``. **Behavior change:** start-up
-  (``integrate_*``, ``actingweb-check-ready``) refuses a property or
-  attribute backend without them, naming the method; the built-in DynamoDB
-  and PostgreSQL backends have both. Check: a custom backend implements
-  them as the 4.1 migration guide, "Custom database backends", describes.
-
+  ``DbAttributeProtocol.get_attr_range_page``, and bounded version
+  listings through the first. **Behavior change:** ``check_ready()``
+  (called by ``integrate_*``) refuses a property or attribute backend
+  without them, naming the method; the built-in DynamoDB and PostgreSQL
+  backends have both. ``actingweb-check-ready`` loads the built-in backend
+  and does not see a custom one. Check: a custom backend implements them
+  as the 4.1 migration guide, "Custom database backends", describes.
 - **Breaking: three property names now read as methods.**
   ``actor.properties.replace_if_equal``, ``.set_if_absent`` and
   ``.delete_if_equal`` are the new conditional writes (ADDED below), so
@@ -37,7 +47,7 @@ CHANGED
 - **Behavior change (PostgreSQL): start-up requires the byte-order name
   index on** ``properties``. Revision ``b8c9d0e1f2a3`` adds
   ``ix_properties_name_c`` on ``(id, name COLLATE "C")``, which version
-  history reads through, and ``check_ready()`` (called by ``integrate_*``)
+  history and list pages read through, and ``check_ready()`` (called by ``integrate_*``)
   now refuses every PostgreSQL deployment without it, with versioning on or
   off, and when it is INVALID or defined otherwise
   (``PropertySchemaNotReady``, a ``StoreNotReady``), naming ``alembic
@@ -64,15 +74,6 @@ ADDED
   available through ``actor.property_lists`` and the authenticated view
   (``read`` permission). See the property-lists guide, "Reading a page",
   for what a marker does not notice.
-
-- **A version listing can be bounded and paged.** ``all(limit=n)``
-  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
-  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
-  those older than ``id``, so ``before=page[-1].id`` pages back and a short
-  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
-  ``all()`` without arguments is unchanged. A bounded read that meets a
-  run of malformed head rows longer than it covers (at least about 1,000) raises
-  ``VersionHeadsUnreadable`` rather than answer short.
 
 - **Version history: an application can keep explicit snapshots of a
   property, an attribute or a list element and write one back.**
@@ -103,6 +104,14 @@ ADDED
   PostgreSQL deployment (CHANGED above). Turn versioning on only when
   every process runs 4.1: a 4.0.x process deletes an actor without its
   versions. See ``docs/migration/v4.1.rst``.
+- **A version listing can be bounded and paged.** ``all(limit=n)``
+  returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
+  rows, whatever the history's length; ``all(limit=n, before=id)`` returns
+  those older than ``id``, so ``before=page[-1].id`` pages back and a short
+  page is the end. ``get(-x)`` reads ``x`` heads rather than all of them.
+  ``all()`` without arguments is unchanged. A bounded read that meets a
+  run of malformed head rows longer than it covers (at least about 1,000) raises
+  ``VersionHeadsUnreadable`` rather than answer short.
 - **Conditional property writes.** ``actor.properties.replace_if_equal(name,
   expected, value)``, ``set_if_absent(name, value)`` and
   ``delete_if_equal(name, expected)`` write only when the property holds
@@ -116,14 +125,61 @@ ADDED
   name; ``actor.properties["replace_if_equal"]`` does. Plain and conditional
   writes now share one value encoding, so a custom backend's
   ``set_if_value_equals`` receives the value encoded as ``set()`` encodes it.
+- **A budget for throttled DynamoDB writes.**
+  ``with_throttle_pacing(budget_seconds=20.0)`` sets how long a paced
+  write (see FIXED below) may get nothing through before it raises
+  ``DbError``: a finite number of at least 0, for the process. A worker
+  with no time limit can afford more than a request behind a gateway;
+  ``0`` turns the waiting off and such writes are tried as in 4.0. No
+  effect on PostgreSQL; no environment variable.
 - **Operator command** ``actingweb-versions``: ``report [--actor ID]``
   (items, versions, bytes and orphan bodies per actor) and ``purge
   (--actor ID | --ids-file F) [--live] [--apply]`` (a dry run unless
   ``--apply``; a live actor only with ``--live``).
-  ``actingweb-check-ready --versioning`` reports the version-history gate;
+  ``actingweb-check-ready`` takes ``--versioning`` (it selects no gate:
+  the "properties" gate is reported either way);
   ``actingweb-verify-orphans`` treats ``{actor_id}$ver`` as its actor's
   partition; ``actingweb-deletions resume`` purges an unfinished
   deletion's versions before marking it finished.
+
+FIXED
+~~~~~
+
+- **DynamoDB: a bulk delete of large rows gave up on a throttled table.**
+  Clearing or deleting a property list with large items, removing a
+  version history and deleting the actor that holds them raised
+  ``DbError`` within a few quick retries: a delete is billed by the row's
+  size, so one batch of 25 body rows of 350 KB asks a partition for several
+  times what it takes in a second. The bulk delete of property rows now
+  sends a throttled request, and the keys DynamoDB returns unprocessed,
+  again, with a pause between 0.05 and 2 seconds that doubles while nothing
+  gets through and halves when a row does. A throttled delete makes it
+  raise ``DbError`` only when no row got through while its pauses added up
+  to 20 seconds (the SDK's own retries inside each request come on top),
+  after a WARNING counting the rows left (``THROTTLED``); any other fault,
+  and a throttled read between the deletes, raises at once, as before. A
+  single write to an actor's version partition (a take's body rows, head
+  and marker, a pin, a trim) or to its list side partition (the body rows
+  of a large property-list item, the key rows of ``append_once``) is sent
+  again the same way, each for up to 20 seconds of pauses; single writes
+  elsewhere, attribute lists and attribute buckets are unchanged.
+  ``with_throttle_pacing(budget_seconds=...)`` sets the 20 seconds for the
+  process; ``0`` turns the waiting off. **Behavior change:** a bulk delete
+  that keeps getting rows through runs until it is done, where it failed
+  within a second: an on-demand table removed 80 MB of one actor's version
+  rows in about a minute and a half. A take of large content, or a write of
+  a large list item, on a throttled table can take minutes where it failed
+  at once: every body row has its own 20 seconds. Writes whose failure the
+  library already tolerated do not wait: the cleanup of a replaced or
+  removed large list item's old rows and the upkeep of ``append_once`` key
+  rows behave as in 4.0 and are left to the list's sweep and the next call.
+  An actor's deletion renews its lease during a bulk delete and the reads
+  between, so one that takes longer than the lease is not joined by a
+  second finisher. What was deleted before a fault stays deleted, as
+  before, so a repeat (or ``actingweb-deletions resume`` for an actor) goes
+  on from there. Check the timeout of a request that deletes many
+  megabytes: it can now outlast the gateway in front of it and still
+  finish. PostgreSQL is unchanged.
 
 v4.0.0: December 1, 2026
 ------------------------

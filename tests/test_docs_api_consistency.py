@@ -140,7 +140,11 @@ NOT_LIBRARY_NAMES = {
 # Names the release removed: the text that names them says so. A name stays
 # here only while the notes still mention it and the library still lacks it
 # (``test_release_notes_removed_list_is_current``).
-REMOVED_IN_RELEASE = {
+REMOVED_IN_RELEASE: set[str] = set()
+
+# What 4.0 removed. Its notes are no longer the newest, so these are not
+# excused there any more; nothing a consumer learns from may teach them.
+REMOVED_IN_4_0 = {
     "CircuitBreaker",
     "CircuitState",
     "DeliveryResult",
@@ -328,6 +332,7 @@ def test_release_notes_removed_list_is_current():
 # to say that it is gone.
 REMOVED_OR_DEPRECATED_NAMES = sorted(
     REMOVED_IN_RELEASE
+    | REMOVED_IN_4_0
     | {
         "CallbackOauthHandler",
         "FanOutManager",

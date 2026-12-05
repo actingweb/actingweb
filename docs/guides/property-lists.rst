@@ -598,6 +598,10 @@ markers and two flags:
 - ``page()`` is v2 only. A v1 property list raises a ``ValueError`` naming
   ``migrate_to_v2()``. An attribute list still in the old layout raises one
   naming ``convert()``.
+- A version listing pages differently (:doc:`version-history`):
+  ``versions.…all(limit=, before=)`` is newest first, takes a version id
+  for ``before`` and ends with a short page. ``page()`` returns a page
+  oldest first, takes markers and ends when a flag is ``False``.
 
 "Newest" means storage order: the end the list's ``append()`` writes to.
 ``insert()`` places items in the middle, and a newer page from a later

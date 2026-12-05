@@ -23,7 +23,6 @@ import pytest
 
 from actingweb.interface import PropertySchemaNotReady
 from actingweb.interface.app import ActingWebApp, StoreNotReady
-from actingweb.versions import VersioningNotReady
 
 pytestmark = [
     pytest.mark.xdist_group(name="unique_creator"),
@@ -137,7 +136,6 @@ def test_start_is_refused_without_the_index() -> None:
         with pytest.raises(PropertySchemaNotReady) as exc:
             _app(versioning=True)._check_property_store_ready()
     assert isinstance(exc.value, StoreNotReady)
-    assert not isinstance(exc.value, VersioningNotReady)
     assert "alembic upgrade head" in str(exc.value)
     assert REVISION in str(exc.value)
     assert INDEX in str(exc.value)

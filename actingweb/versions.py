@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .constants import LIBRARY_BUCKET_PREFIXES
 from .db.exceptions import DbContention, DbError
 from .property_list_span import (
     GEN_RE,
@@ -68,6 +69,7 @@ __all__ = [
     "VersionInfo",
     "VersionHeadsUnreadable",
     "VersionKeyExists",
+    "NewestVersion",
     "VersionNotFound",
     "VersionRenamePending",
     "VersionStore",
@@ -75,7 +77,6 @@ __all__ = [
     "VersionedItem",
     "VersioningError",
     "VersioningNotConfigured",
-    "VersioningNotReady",
     "content_digest",
     "ver_partition",
 ]
@@ -127,7 +128,11 @@ CURRENT: Any = _Current()
 
 class VersioningError(Exception):
     """Base of every version-history error. ``item`` names the item (a
-    tuple of its names) and ``ref`` the version reference, when known."""
+    tuple of its names) and ``ref`` the version reference, when known.
+
+    A store fault is not one of these: version calls raise ``DbError`` on a
+    fault, and ``take``, ``pin``/``unpin`` and ``rename`` raise
+    ``DbContention`` (a ``DbError``) when a conditional write keeps losing."""
 
     def __init__(
         self, message: str, *, item: tuple[str, ...] | None = None, ref: Any = None
@@ -156,7 +161,8 @@ class VersionHeadsUnreadable(VersioningError):
 
 
 class VersionTooLarge(VersioningError, ValueError):
-    """Content over ``max_bytes``, or more than the item's own row holds."""
+    """Content over ``max_bytes``, or (a property or an attribute) more than
+    the item's own row holds."""
 
 
 class NotVersionable(VersioningError):
@@ -164,7 +170,7 @@ class NotVersionable(VersioningError):
 
 
 class VersionKeyExists(VersioningError):
-    """A rename onto a key that already has other versions."""
+    """A rename of a key that holds versions onto a key that has versions."""
 
 
 class VersionRenamePending(VersioningError):
@@ -179,10 +185,6 @@ class VersionRenamePending(VersioningError):
     ) -> None:
         super().__init__(message, item=item)
         self.pending_key = pending_key
-
-
-class VersioningNotReady(VersioningError):
-    """The store lacks what versioning needs (the PostgreSQL name index)."""
 
 
 # --- Values -------------------------------------------------------------------
@@ -591,12 +593,7 @@ def _contention_pause() -> None:
     time.sleep(random.uniform(0.005, CONTENTION_PAUSE_MAX))
 
 
-_LIBRARY_BUCKET_PREFIXES = (
-    "_",
-    "mcp_",
-    "spa_",
-    "remote:",
-)  # with constants.LIBRARY_BUCKET_PREFIXES
+_LIBRARY_BUCKET_PREFIXES = (*LIBRARY_BUCKET_PREFIXES, "remote:")
 
 
 def _bucket_versionable(bucket: str) -> bool:
@@ -915,7 +912,7 @@ class VersionStore:
             else None
         )
         if not markers and not rows_base_probe:
-            return 0  # the common case: one read, nothing to do
+            return 0  # the common case: two range reads, nothing to do
         from .db import get_actor
 
         if get_actor(self._config).get(actor_id=partition) is not None:
@@ -1253,7 +1250,16 @@ class _History:
             head.has_content = True
             parts: list[str] = []
         else:
-            parts = split_parts(text, BODY_PART_BYTES)
+            try:
+                parts = split_parts(text, BODY_PART_BYTES)
+            except ValueError:
+                # More body rows than a version can have: only content near
+                # the ``max_bytes`` ceiling with multi-byte characters.
+                raise VersionTooLarge(
+                    f"Version content of {self._names!r} needs more body "
+                    f"rows than a version can have",
+                    item=self._names,
+                ) from None
             head.parts = len(parts)
         marker = self._marker_name()
         db.create_if_not_exists(
@@ -1834,7 +1840,9 @@ class ElementVersions(_History):
 
         Raises:
             VersionRenamePending: the key's history is being renamed.
-            ValueError, VersionTooLarge, DbError: as ``ItemVersions.take``.
+            VersionTooLarge: content over ``max_bytes``. An element version
+                is not held to a row's size: the list spans a large element.
+            ValueError, DbError: as ``ItemVersions.take``.
         """
         if position is not None and (
             isinstance(position, bool) or not isinstance(position, int)
@@ -1903,9 +1911,14 @@ class ElementVersions(_History):
         the old key's rows go, so every version is under at least one key at
         any time.
 
+        A key that holds no versions returns 0, also when ``new_key`` has
+        versions: a repeat of a rename that finished is not an error. A
+        pending rename to another key is refused first.
+
         Raises:
             ValueError: an invalid key, or the key itself.
-            VersionKeyExists: ``new_key`` has other versions.
+            VersionKeyExists: ``new_key`` has versions and this key holds
+                some too.
             VersionRenamePending: a rename to another key is pending.
             DbContention: the record lost five compares; nothing copied.
         """
@@ -1933,13 +1946,18 @@ class ElementVersions(_History):
                         item=self._names,
                     )
                 break  # resume
+            if not self._head_ids(db, partition):
+                # Nothing to move, whatever the new key holds: a repeat of a
+                # rename that finished, or a key never versioned. A marker
+                # left without heads goes.
+                if current is not None:
+                    self._upkeep(db, partition)
+                return 0
             if target._head_ids(db, partition):
                 raise VersionKeyExists(
                     f"Key {new_key!r} already has versions", item=target.item
                 )
             if current is None:
-                if not self._head_ids(db, partition):
-                    return 0
                 record = Marker(
                     item=list(self._names), newest=None, renaming_to=new_key
                 )

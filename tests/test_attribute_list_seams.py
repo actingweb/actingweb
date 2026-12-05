@@ -163,6 +163,21 @@ class TestCheckReady:
         assert "get_attr_range_page" in str(caught.value)
         assert "stored and read through" in str(caught.value)
 
+    def test_a_4_0_backend_is_sent_to_the_4_1_guide(self, env):
+        """A backend complete for 4.0 lacks only the 4.1 page read: the
+        refusal points at the 4.1 guide, which describes it."""
+        from actingweb.interface.app import AttributeSchemaNotReady
+
+        config, _ = env
+        base = config.DbAttribute.DbAttribute
+        config.DbAttribute.DbAttribute = type(
+            "FourOh", (base,), {"get_attr_range_page": None}
+        )
+        with pytest.raises(AttributeSchemaNotReady) as caught:
+            self._app(config)._check_attribute_schema_ready()  # pyright: ignore[reportPrivateUsage]
+        assert "the 4.1 migration guide" in str(caught.value)
+        assert "v4.1.html" in str(caught.value)
+
     def test_a_property_backend_without_the_page_read_is_refused(
         self, env, monkeypatch
     ):

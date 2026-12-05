@@ -472,3 +472,37 @@ class TestAdoptionAndResume:
         assert again.state == command.UNFINISHED
         command._finish_one(config, again, notify_peers=False)
         assert _rows(config, actor_id) == {}
+
+
+class TestADeletionKeepsItsLeaseInsideABulkDelete:
+    """AC-103: the finisher's lease keeper is the paced writes' progress
+    hook for the whole of ``Actor.delete``."""
+
+    def test_the_finisher_sets_its_keeper_as_the_progress_hook(
+        self, config: Any
+    ) -> None:
+        from actingweb import deletion_finish, pacing
+
+        victim = create_core_actor(config, uuid_email())
+        kept: list[int] = []
+        seen: list[Any] = []
+        real = VersionStore.purge
+
+        def recording(self: Any) -> int:
+            seen.append(pacing._progress.get())
+            return real(self)
+
+        with (
+            patch.object(
+                deletion_finish, "_lease_keeper", lambda *a: lambda: kept.append(1)
+            ),
+            patch.object(VersionStore, "purge", recording),
+        ):
+            deletion_finish.finish_deletion(
+                victim, config=config, hooks=None, origin="delete"
+            )
+        assert len(seen) == 1 and callable(seen[0])
+        before = len(kept)
+        seen[0]()
+        assert len(kept) == before + 1
+        assert pacing._progress.get() is None

@@ -718,9 +718,12 @@ class DbPropertyProtocol(Protocol):
         ``BatchWriteItem`` cannot express a condition per item.
 
         DynamoDB: chunks into groups of 25 (the ``BatchWriteItem`` limit)
-        and retries unprocessed items with backoff -- both provided by
-        PynamoDB's ``Model.batch_write()`` context manager, not
-        hand-rolled here. Note that batching saves round trips, not
+        and sends a throttled request and unprocessed keys again with
+        backoff for as long as rows keep getting through; when its pauses
+        add up to 20 seconds with none getting through it raises, and what
+        was deleted stays deleted. ``actingweb.pacing`` carries what a
+        caller says about the wait (a progress hook; one try only), which
+        a custom backend may ignore. Note that batching saves round trips, not
         capacity: ``BatchWriteItem`` consumes the same number of write
         capacity units as the equivalent individual deletes. PostgreSQL:
         a single ``DELETE ... WHERE id = %s AND name = ANY(%s)``.
@@ -738,8 +741,9 @@ class DbPropertyProtocol(Protocol):
                 nothing, on both backends.
 
         Raises:
-            DbError: On a backend fault, including DynamoDB's unprocessed-
-                item retry budget being exhausted.
+            DbError: On a backend fault, including a DynamoDB table that
+                let no row through for 20 seconds of pauses. A repeat goes
+                on from what was deleted.
         """
         ...
 

@@ -877,8 +877,12 @@ class ActingWebApp:
         versions behind when it deletes an actor.
 
         Args:
-            max_versions: The most versions a take leaves per item, pinned
-                versions aside; ``None`` (the default) keeps every version.
+            max_versions: The versions a take keeps per item, pinned
+                versions aside: a take that finds the item at or over the
+                limit trims it to N (a trim that fails is logged and the
+                next take trims), and takes that overlap below the limit
+                can leave more until the next take. ``None`` (the default)
+                keeps every version.
                 A take can pass its own.
             max_bytes: The largest version content, as JSON text in bytes
                 (at most 3,499,650,000: 9,999 body rows of 350,000 bytes).

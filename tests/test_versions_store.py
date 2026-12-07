@@ -48,6 +48,15 @@ from tests._versions_helpers import (
 pytestmark = pytest.mark.integration
 dynamodb_only = pytest.mark.skipif(BACKEND != "dynamodb", reason="DynamoDB call counts")
 BUCKET = "notes"
+# A take at a limit of 2 that trims one inline version, counted on 4.1.0rc1
+# (AC-19 of thoughts/plans/2026-12-07-4-1-0rc2-fixes.md).
+AT_LIMIT_COST = {
+    "DeleteItem": 1,
+    "GetItem": 2,
+    "PutItem": 2,
+    "Query": 2,
+    "UpdateItem": 1,
+}
 
 
 @pytest.fixture
@@ -1335,6 +1344,57 @@ class TestCost:
         assert passed == {"GetItem": 1, "PutItem": 2, "Query": 1, "UpdateItem": 1}
         assert element == later
 
+    def test_take_cost_under_a_configured_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-5 (thoughts/plans/2026-12-07-4-1-0rc2-fixes.md): with a limit
+        configured and the item below it, a later take makes the calls of a
+        take with no limit."""
+        config = versions_config(max_versions=5)
+        actor = new_actor(config)
+        try:
+            store = VersionStore(aid(actor), config)
+            store.property("p").take("one")
+            store.attribute(BUCKET, "a").take("one")
+            store.list_element("k").take("one")
+            counts = count_dynamodb_operations(monkeypatch)
+            _props(actor)["p"] = "v"
+            counts.clear()
+            store.property("p").take()
+            prop = dict(counts)
+            _attrs(config, actor).set_attr("a", "v")
+            counts.clear()
+            store.attribute(BUCKET, "a").take()
+            attribute = dict(counts)
+            counts.clear()
+            store.list_element("k").take("v")
+            element = dict(counts)
+            expected = {"GetItem": 2, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+            assert prop == expected
+            assert attribute == expected
+            assert element == expected
+        finally:
+            VersionStore(aid(actor), config).purge()
+            actor.delete()
+
+    def test_take_cost_at_the_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """AC-19: a take at its limit that trims one inline version makes
+        the store calls rc1 makes for it (counted on rc1)."""
+        config = versions_config(max_versions=2)
+        actor = new_actor(config)
+        try:
+            item = VersionStore(aid(actor), config).property("p")
+            item.take("one")
+            item.take("two")
+            counts = count_dynamodb_operations(monkeypatch)
+            item.take("three")
+            at_limit = dict(counts)
+            assert [v.content for v in item] == ["three", "two"]
+            assert at_limit == AT_LIMIT_COST
+        finally:
+            VersionStore(aid(actor), config).purge()
+            actor.delete()
+
     def test_a_limited_take_reads_no_body_row(
         self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1384,6 +1444,49 @@ def _plant_head(config: Any, actor: Any, version_id: str, raw: str) -> None:
         name=versions_module.head_name("p/p", version_id),
         value=raw,
     )
+
+
+class TestLimitedTake:
+    """A take under a version limit, on both backends
+    (thoughts/plans/2026-12-07-4-1-0rc2-fixes.md)."""
+
+    def test_a_take_over_the_limit_trims_in_the_same_call(self) -> None:
+        """AC-6"""
+        config = versions_config(max_versions=2)
+        actor = new_actor(config)
+        try:
+            item = VersionStore(aid(actor), config).property("p")
+            item.take("one")
+            item.take("two")
+            info = item.take("three")
+            assert [v.content for v in item] == ["three", "two"]
+            assert item.all()[0].id == info.id
+            old = item.take("old", timestamp=datetime(2000, 1, 1, tzinfo=UTC))
+            assert [v.id for v in item.all()][0] == old.id
+            assert len(item.all()) == 2
+        finally:
+            VersionStore(aid(actor), config).purge()
+            actor.delete()
+
+    @pytest.mark.parametrize("max_versions", [None, 5])
+    def test_a_limited_take_mints_above_a_planted_head(
+        self, max_versions: int | None
+    ) -> None:
+        """AC-7: a well-formed id above the clock, its value unreadable; the
+        take's id sorts above it with and without a limit."""
+        config = versions_config(max_versions=max_versions)
+        actor = new_actor(config)
+        try:
+            item = VersionStore(aid(actor), config).property("p")
+            item.take("one")
+            planted = "9999999999990-ffffffffffffffff"
+            _plant_head(config, actor, planted, "garbage")
+            info = item.take("two")
+            assert info.id > planted
+            assert item.get(-1).id == info.id
+        finally:
+            VersionStore(aid(actor), config).purge()
+            actor.delete()
 
 
 class TestBoundedListing:

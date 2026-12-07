@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour added by plans/2026-11-26-version-history-and-restore.md)
 **Reviewed:** 2026-12-01 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-04 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entries 20 to 22)
+**Last changed:** 2026-12-07 by thoughts/plans/2026-12-07-4-1-0rc2-fixes.md
 **ID prefix:** VHS
 
 ## Summary
@@ -39,8 +39,16 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
 - **VHS-5** — With `max_versions=N`, app-wide or passed to the take, a take
   removes the unpinned versions older than the newest N, never the one it
   wrote; nothing else trims. A version is pinned at the take or with
-  `pin`, and a pin that lands while a take trims keeps the version.
-  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-6, AC-7, AC-52, AC-72, AC-75, AC-84, AC-85, AC-93)
+  `pin`, and a pin that lands while a take trims keeps the version. A take
+  trims when the versions it read before storing its own were at or over
+  the limit; takes that overlap below the limit can leave more than N until
+  the next take.
+  [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-6, AC-7, AC-52, AC-72, AC-75, AC-84, AC-85, AC-93; plans/2026-12-07-4-1-0rc2-fixes.md, AC-6, AC-8: `test_versions_store.py::TestLimitedTake`, `test_versions_races.py::test_takes_overlapping_below_the_limit_are_trimmed_by_the_next_take`)
+- **VHS-20** — A take under a version limit, with the item below it, makes
+  the store calls of a take with no limit (on DynamoDB 2 `GetItem`, 2
+  `PutItem`, 1 `Query`, 1 `UpdateItem`); its one query returns every
+  version id of the item. A take at the limit makes the calls rc1 made.
+  [plan+test] `test_versions_store.py::TestCost::test_take_cost_under_a_configured_limit`, `::test_take_cost_at_the_limit` (plans/2026-12-07-4-1-0rc2-fixes.md, AC-5, AC-19)
 
 ## Invisibility
 
@@ -90,6 +98,14 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
   an adoption clean. `remove_all` and `rename` leave body rows no head names
   for 15 minutes (a take in flight); `purge` removes everything.
   [plan+test] `test_versions_removal.py` (plans/2026-11-26-version-history-and-restore.md, AC-33, AC-35 to AC-39, AC-56, AC-64, AC-71; iterations 2, 13)
+- **VHS-21** — A purge's bulk deletes grow with the rows removed, not with
+  the number of items: it reads its scope once, deletes head rows, then
+  body rows (never in one bulk delete), then the item markers, in chunks of
+  1,000 names. An interrupted purge keeps the marker of every item that
+  still has rows and lists no version whose content is gone; a repeat
+  finishes. A take racing its last sweep can still leave rows the next
+  purge removes.
+  [plan+test] `test_versions_removal.py::TestPurge` (plans/2026-12-07-4-1-0rc2-fixes.md, AC-1 to AC-4, AC-20; iterations 1, 6)
 - **VHS-10** — Replica buckets, library buckets and system actors are
   refused. [plan+test] (plans/2026-11-26-version-history-and-restore.md, AC-40)
 
@@ -136,9 +152,16 @@ Tests: `tests/test_versions_*.py`, `tests/integration/test_versions_*.py`.
 - **VHS-D6** — A take racing an actor delete is not prevented: it can leave
   rows that `actingweb-versions purge` removes. (plans/2026-11-26-version-history-and-restore.md)
 - **VHS-D7** — No automatic versioning and no wire surface. (plans/2026-11-26-version-history-and-restore.md)
+- **VHS-D8** — Takes that overlap below the limit may leave more than N
+  until the next take (owner, 2026-12-07). (plans/2026-12-07-4-1-0rc2-fixes.md)
+- **VHS-D9** — A purge reads its whole scope before its first delete; one
+  interrupted during that read has deleted nothing (owner, 2026-12-07). (plans/2026-12-07-4-1-0rc2-fixes.md)
 
 ## Untested
 
+- A take that lands during a purge's last sweep and leaves its version
+  listed without its content (VHS-21; documented, not reproduced in a test;
+  plans/2026-12-07-4-1-0rc2-fixes.md).
 - A take host whose clock lags the sweeper's by more than the 15-minute
   grace mints ids that look old enough to sweep (second verification, note).
 - Two takes that draw equal 64-bit random parts and mint one id (accepted,

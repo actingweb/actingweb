@@ -1062,6 +1062,10 @@ class Actor:
     ) -> bool:
         """ "Creates a new actor and persists it.
 
+        ``self.creator`` is set to the creator as it is stored: a value
+        with ``@`` lowercased, any other non-empty value as passed, an empty
+        one the default creator.
+
         With ``unique_creator`` a non-exempt creator another actor holds
         raises :class:`~actingweb.db.exceptions.CreatorTaken`. If delete is
         True, the existing actors with the same creator are deleted first
@@ -1100,7 +1104,10 @@ class Actor:
         # ahead of the row would land in the other actor's bucket.
         seed += os.urandom(16).hex()
         if len(creator) > 0:
-            self.creator = creator
+            # The spelling the backend stores (a value with "@" lowercased),
+            # so the caller, the actor_created hook and Basic auth all see
+            # what a load returns.
+            self.creator = normalise_creator(creator)
         else:
             self.creator = DEFAULT_CREATOR
         if is_reserved(self.creator):

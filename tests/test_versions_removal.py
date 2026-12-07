@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from actingweb import constants
+from actingweb import versions as versions_module
 from actingweb.actor import Actor
 from actingweb.attribute import Attributes, Buckets
 from actingweb.db import get_property
@@ -25,7 +26,9 @@ from actingweb.db.exceptions import DbError
 from actingweb.interface.actor_interface import ActorInterface
 from actingweb.versions import NotVersionable, VersionStore
 from tests._adoption_helpers import aid, create_core_actor, uuid_email
+from tests._read_counters import count_dynamodb_operations
 from tests._versions_helpers import (
+    BACKEND,
     diff_blobs,
     new_actor,
     property_fault,
@@ -36,6 +39,7 @@ from tests._versions_helpers import (
 )
 
 pytestmark = pytest.mark.integration
+dynamodb_only = pytest.mark.skipif(BACKEND != "dynamodb", reason="DynamoDB call counts")
 BUCKET = "notes"
 
 
@@ -59,10 +63,22 @@ def _v(actor: Any) -> Any:
 def _rows(config: Any, actor_id: str) -> dict[str, str]:
     return dict(
         get_property(config).get_range(
-            actor_id=actor_id + "$ver", lower="!", upper="\U0010ffff"
+            actor_id=versions_module.ver_partition(actor_id),
+            lower="!",
+            upper="\U0010ffff",
         )
         or {}
     )
+
+
+def _scope_of(row_name: str) -> str:
+    """The item scope of a ``v/`` row: what precedes its ``/h/`` or ``/c/``."""
+    body = row_name[len("v/") :]
+    for sep in ("/h/", "/c/"):
+        scope, found, _rest = body.rpartition(sep)
+        if found:
+            return scope
+    return body
 
 
 def _attrs(config: Any, actor: Any, bucket: str = BUCKET) -> Attributes:
@@ -334,26 +350,177 @@ class TestPurge:
         assert _rows(config, aid(actor)) == {}
         assert stored(config, aid(actor), "p") == "v"
 
-    def test_an_interrupted_purge_leaves_fewer_rows(
+    @dynamodb_only
+    def test_a_purge_of_many_items_batches_across_them(
+        self, config: Any, actor: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC-1 (thoughts/plans/2026-12-07-4-1-0rc2-fixes.md): 60 items of
+        one version each go in ceil(60 / 25) row requests and as many
+        marker requests, read with a few queries, not two writes and a
+        read per item."""
+        store = VersionStore(aid(actor), config)
+        for i in range(60):
+            store.list_element(f"k{i:02d}").take("v")
+        counts = count_dynamodb_operations(monkeypatch)
+        assert VersionStore(aid(actor), config).purge() == 60
+        assert counts["BatchWriteItem"] >= 1  # control: the counter counts
+        assert counts["BatchWriteItem"] <= 6
+        assert 1 <= counts["Query"] <= 6
+        assert _rows(config, aid(actor)) == {}
+
+    def test_purge_counts_heads_of_spanned_and_multi_version_items(
         self, config: Any, actor: Any
     ) -> None:
+        """AC-2: heads counted, body rows not, the scope left empty."""
+        _versioned_everything(config, actor)  # 4 heads, one spanned
+        item = _v(actor).property("q")
+        item.take("x" * 7000)
+        item.take("small")
+        item.take("y" * 7000)
+        _v(actor).attribute(BUCKET, "a").take("z" * 7000)
+        assert VersionStore(aid(actor), config).purge() == 8
+        assert _rows(config, aid(actor)) == {}
+
+    def test_a_purge_interrupted_in_its_rows_keeps_their_markers(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-3: the first bulk delete removes one row and faults; every
+        item that still has rows still has its marker; a repeat empties
+        the scope."""
         _versioned_everything(config, actor)
-        before = len(_rows(config, aid(actor)))
         cls = type(get_property(config))
         real = cls.batch_delete
         calls = [0]
 
-        def dies_second(self: Any, *a: Any, **k: Any) -> Any:
+        def partial(self: Any, *a: Any, **k: Any) -> Any:
             calls[0] += 1
-            if calls[0] == 3:
+            if calls[0] == 1:
+                names = list(k["names"])
+                real(self, actor_id=k["actor_id"], names=names[:1])
                 raise DbError("interrupted (simulated)")
             return real(self, *a, **k)
 
-        with patch.object(cls, "batch_delete", dies_second), pytest.raises(DbError):
+        with patch.object(cls, "batch_delete", partial), pytest.raises(DbError):
             VersionStore(aid(actor), config).purge()
-        middle = len(_rows(config, aid(actor)))
-        assert 0 < middle < before
+        left = _rows(config, aid(actor))
+        scopes_with_rows = {_scope_of(n) for n in left if n.startswith("v/")}
+        assert scopes_with_rows  # control: the fault left rows
+        for scope in scopes_with_rows:
+            assert f"vn/{scope}" in left
         VersionStore(aid(actor), config).purge()
+        assert _rows(config, aid(actor)) == {}
+
+    def test_a_purge_interrupted_in_its_markers_finishes_on_a_repeat(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-3: a fault in the marker delete leaves no version row behind
+        (rows go before markers) and a repeat removes the markers."""
+        _versioned_everything(config, actor)
+        cls = type(get_property(config))
+        real = cls.batch_delete
+
+        def markers_fail(self: Any, *a: Any, **k: Any) -> Any:
+            if any(str(n).startswith("vn/") for n in k["names"]):
+                raise DbError("interrupted (simulated)")
+            return real(self, *a, **k)
+
+        with patch.object(cls, "batch_delete", markers_fail), pytest.raises(DbError):
+            VersionStore(aid(actor), config).purge()
+        left = _rows(config, aid(actor))
+        assert [n for n in left if n.startswith("vn/")]  # control: markers kept
+        assert not [n for n in left if n.startswith("v/")]
+        VersionStore(aid(actor), config).purge()
+        assert _rows(config, aid(actor)) == {}
+
+    @pytest.mark.parametrize("cut", ["mid_heads", "after_bodies", "in_part"])
+    def test_a_purge_interrupted_between_chunks_leaves_no_head_without_its_bodies(
+        self, config: Any, actor: Any, cut: str
+    ) -> None:
+        """AC-20: a purge cut short (between chunks of two names, or by a
+        bulk delete that removes only some of its names, as a DynamoDB
+        request may) leaves every version still listed readable."""
+        _versioned_everything(config, actor)
+        before = _rows(config, aid(actor))
+        assert any("/c/" in n for n in before)  # control: a version has bodies
+        cls = type(get_property(config))
+        real = cls.batch_delete
+        calls = [0]
+        bodies_deleted = [False]
+
+        def cut_short(self: Any, *a: Any, **k: Any) -> Any:
+            calls[0] += 1
+            names = list(k["names"])
+            if cut == "mid_heads" and calls[0] == 2:
+                raise DbError("interrupted (simulated)")
+            if cut == "after_bodies" and bodies_deleted[0]:
+                raise DbError("interrupted (simulated)")
+            if cut == "in_part":
+                # The body rows of the request go, its heads come back.
+                real(
+                    self,
+                    actor_id=k["actor_id"],
+                    names=[n for n in names if "/h/" not in n],
+                )
+                raise DbError("unprocessed (simulated)")
+            result = real(self, *a, **k)
+            bodies_deleted[0] = any("/c/" in n for n in names)
+            return result
+
+        chunk = 1000 if cut == "in_part" else 2
+        with (
+            patch.object(versions_module, "PURGE_CHUNK", chunk),
+            patch.object(cls, "batch_delete", cut_short),
+            pytest.raises(DbError),
+        ):
+            VersionStore(aid(actor), config).purge()
+        left = _rows(config, aid(actor))
+        heads_left = [n for n in left if "/h/" in n]
+        if cut == "mid_heads":
+            assert heads_left and len(left) < len(before)  # control: cut inside
+        for head in heads_left:
+            scope, _, version_id = head[len("v/") :].rpartition("/h/")
+            bodies = [n for n in before if n.startswith(f"v/{scope}/c/{version_id}/")]
+            assert all(b in left for b in bodies), head
+        VersionStore(aid(actor), config).purge()
+        assert _rows(config, aid(actor)) == {}
+
+    def test_the_last_sweep_removes_a_racing_take_in_chunks(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-20: a take that lands while the purge deletes is removed by
+        the sweep, which deletes in chunks too and counts the version."""
+        _versioned_everything(config, actor)
+        heads_before = sum(1 for n in _rows(config, aid(actor)) if "/h/" in n)
+        cls = type(get_property(config))
+        real = cls.batch_delete
+        sizes: list[int] = []
+        raced: list[Any] = []
+
+        def racing(self: Any, *a: Any, **k: Any) -> Any:
+            sizes.append(len(k["names"]))
+            result = real(self, *a, **k)
+            if not raced:
+                raced.append(_v(actor).property("late").take("z" * 400_000))
+            return result
+
+        with (
+            patch.object(versions_module, "PURGE_CHUNK", 2),
+            patch.object(cls, "batch_delete", racing),
+        ):
+            removed = VersionStore(aid(actor), config).purge()
+        assert raced  # control: the take ran inside the purge
+        assert removed == heads_before + 1
+        assert max(sizes) <= 2
+        assert _rows(config, aid(actor)) == {}
+
+    def test_a_marker_without_rows_is_removed(self, config: Any, actor: Any) -> None:
+        """AC-4"""
+        _versioned_everything(config, actor)
+        db = get_property(config)
+        rows = [n for n in _rows(config, aid(actor)) if n.startswith("v/p/")]
+        db.batch_delete(actor_id=versions_module.ver_partition(aid(actor)), names=rows)
+        assert "vn/p/p" in _rows(config, aid(actor))
+        assert VersionStore(aid(actor), config).purge() == 2
         assert _rows(config, aid(actor)) == {}
 
 

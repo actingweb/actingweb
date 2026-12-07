@@ -728,3 +728,95 @@ def test_key_row_upkeep_does_not_wait() -> None:
     stub: Any = type("Stub", (), {"name": "n", "actor_id": "a"})()
     ListCore._best_effort(stub, "probe", lambda: seen.append(pacing.is_patient()))
     assert seen == [False] and pacing.is_patient()
+
+
+def test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken(
+    partition: tuple[Any, str], pauses: list[float]
+) -> None:
+    """SFT-23 with the real keeper: ``deletion_finish._lease_keeper`` as the
+    progress hook of a throttled bulk delete. While the lease is this
+    finisher's, a renewal is due and the delete finishes; once another
+    finisher took it over, the renewal due at the pause stops the delete
+    with ``DeletionInProgress`` as itself, before the request is sent again.
+
+    ``time.monotonic`` is frozen for the whole process inside the patches;
+    nothing on the bulk delete's path but the keeper reads it."""
+    import uuid
+
+    from actingweb import deletion, deletion_finish
+    from actingweb.db.exceptions import DeletionInProgress
+
+    db, side = partition
+    config = versions_config()
+    owner = "lease" + uuid.uuid4().hex
+    data = deletion.create_leased_tombstone(
+        owner,
+        config,
+        reason="deleted",
+        notify_peers=False,
+        hook_kwargs={},
+        client_ids=[],
+    )
+    assert data is not None
+    real = TableConnection.batch_write_item
+    calls: list[int] = []
+
+    def throttled_once_per_delete(self: Any, *a: Any, **k: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise _throttle()
+        return real(self, *a, **k)
+
+    try:
+        # Control: the lease is ours; the due renewal succeeds.
+        keep = deletion_finish._lease_keeper(owner, config, data)
+        start = deletion_finish.time.monotonic()
+        with (
+            pacing.progress_hook(keep),
+            patch.object(
+                TableConnection, "batch_write_item", throttled_once_per_delete
+            ),
+            patch.object(deletion_finish.time, "monotonic", return_value=start + 60),
+            patch.object(
+                deletion, "renew_lease", wraps=deletion.renew_lease
+            ) as renewed,
+        ):
+            db.batch_delete(actor_id=side, names=NAMES[:10])
+        assert renewed.call_count == 1  # control: the keeper did renew
+        assert pauses and _left(db, side) == NAMES[10:]
+
+        # Another finisher takes the lease over.
+        _, current = deletion.read_tombstone(owner, config)
+        assert current is not None
+        assert deletion.update_tombstone(
+            owner, config, current, {"lease_id": "someone-else"}
+        )
+        calls.clear()
+        paused_before = len(pauses)
+        keeper = deletion_finish._lease_keeper(owner, config, data)
+        hook_calls: list[int] = []
+
+        def keep_from_the_pause() -> None:
+            # The hook after the throttled request passes; the one after
+            # the pause is the keeper's.
+            hook_calls.append(1)
+            if len(hook_calls) > 1:
+                keeper()
+
+        start = deletion_finish.time.monotonic()
+        with (
+            pacing.progress_hook(keep_from_the_pause),
+            patch.object(
+                TableConnection, "batch_write_item", throttled_once_per_delete
+            ),
+            patch.object(deletion_finish.time, "monotonic", return_value=start + 60),
+            pytest.raises(DeletionInProgress),
+        ):
+            db.batch_delete(actor_id=side, names=NAMES[10:])
+        # Stopped at the pause: one request (throttled), one pause, nothing
+        # sent again and nothing deleted.
+        assert len(hook_calls) == 2 and len(calls) == 1
+        assert len(pauses) == paused_before + 1
+        assert _left(db, side) == NAMES[10:]
+    finally:
+        deletion.clear_actor_tombstone(owner, config)

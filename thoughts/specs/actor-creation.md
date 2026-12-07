@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-01 by thoughts/plans/2026-11-26-version-history-and-restore.md
+**Last changed:** 2026-12-07 by thoughts/plans/2026-12-07-4-1-0rc2-fixes.md
 **ID prefix:** ACR
 
 ## Summary
@@ -26,6 +26,12 @@ factory default, vouching and adoption.
   written and before the create returns; a fault rolls the create back; a
   create that finds the id taken removes nothing. [plan+test]
   `tests/test_versions_removal.py::TestCreate`, `tests/test_versions_races.py::TestCreateRace` (plans/2026-11-26-version-history-and-restore.md, AC-73; iteration 4)
+- **ACR-8** — `Actor.create` and `ActorInterface.create` return the creator
+  as it is stored (a value with `@` lowercased, any other non-empty value as
+  passed, an empty one the default creator), and the `actor_created` hook
+  sees the same, with `unique_creator` on and off. `POST /` normalised
+  before creating and is unchanged. [plan+test]
+  `tests/test_create_returns_stored_creator.py`, `tests/integration/test_create_returns_stored_creator_unique.py` (plans/2026-12-07-4-1-0rc2-fixes.md, AC-14 to AC-17)
 
 ## Vouching
 
@@ -52,6 +58,8 @@ factory default, vouching and adoption.
 - **ACR-D1** — A marker being present does not mean vouched; `is_vouched()`
   is the test. A marker with no bound address is vouched for any creator
   (written before the address was recorded). (plans/2026-11-19-emm-4-0-adoption-findings.md)
+- **ACR-D2** — Basic auth compares the username with the stored creator
+  exactly; it does not normalise it (owner, 2026-12-07). (plans/2026-12-07-4-1-0rc2-fixes.md)
 
 ## Untested
 

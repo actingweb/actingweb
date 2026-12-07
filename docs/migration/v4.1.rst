@@ -80,6 +80,16 @@ What applies without opting in
   ``properties``, kept up on every property and property-list row write,
   versioning on or off. Budget its size (about that of the primary key)
   and its write cost.
+- **Behavior change: a programmatic create returns the creator as
+  stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
+  creator that contains ``@`` lowercase it, as the backend always stored
+  it; ``.creator`` and the ``actor_created`` hook saw the value as passed.
+  A non-empty creator without ``@`` is unchanged (an empty one is the
+  default creator, as before), and ``POST /`` already returned the
+  stored spelling. Check: code that compares the returned creator with its
+  input, and values a hook copies from ``actor.creator``. An ``email``
+  property used for reverse lookup is then lowercase for new actors, and
+  the lookup matches values exactly.
 - ``ActorInterface`` **gains** ``versions``, and ``actor.properties`` gains
   ``replace_if_equal()``, ``set_if_absent()`` and ``delete_if_equal()``
   (conditional writes; versioning need not be on). The core

@@ -18,6 +18,7 @@ Run with:
 
 import os
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -36,7 +37,7 @@ def sample_actor_id() -> Iterator[str]:
     from actingweb.config import Config
 
     config = Config()
-    actor_id = f"perf_test_actor_{int(time.time() * 1000)}"
+    actor_id = f"perf_test_actor_{uuid.uuid4().hex}"
 
     # Create actor
     db_actor = config.DbActor.DbActor()  # type: ignore[misc]
@@ -569,7 +570,7 @@ def v2_list_1000() -> Iterator[Any]:
     from actingweb.property_list import ListProperty
 
     config = Config()
-    actor_id = f"perf_list_actor_{int(time.time() * 1000)}"
+    actor_id = f"perf_list_actor_{uuid.uuid4().hex}"
     db_actor = config.DbActor.DbActor()  # type: ignore[misc]
     db_actor.create(actor_id=actor_id, creator="perf@test.com", passphrase="test123")
     lst = ListProperty(actor_id, "perf_items", config)
@@ -638,7 +639,7 @@ def paged_lists() -> Iterator[tuple[Any, Any]]:
     from actingweb.property_list import ListProperty
 
     config = Config()
-    actor_id = f"perf_page_actor_{int(time.time() * 1000)}"
+    actor_id = f"perf_page_actor_{uuid.uuid4().hex}"
     long = ListProperty(actor_id, "long", config)
     long.extend([{"id": i, "body": "x" * 200} for i in range(10_000)])
     short = ListProperty(actor_id, "short", config)
@@ -704,7 +705,7 @@ def attribute_list_1000() -> Iterator[Any]:
     from actingweb.config import Config
 
     config = Config()
-    actor_id = f"perf_attr_list_actor_{int(time.time() * 1000)}"
+    actor_id = f"perf_attr_list_actor_{uuid.uuid4().hex}"
     lst = ListAttribute(actor_id, "remote:" + "e" * 32, "perf_items", config)
     lst.extend(
         [{"id": i, "title": f"item {i}", "body": "x" * 200} for i in range(1000)]
@@ -766,7 +767,7 @@ def v2_list_1000_20_spanned() -> Iterator[Any]:
     from actingweb.property_list import ListProperty
 
     config = Config(list_item_span_threshold=5_000, list_item_max_bytes=4 * 2**20)
-    actor_id = f"perf_span_actor_{int(time.time() * 1000)}"
+    actor_id = f"perf_span_actor_{uuid.uuid4().hex}"
     db_actor = config.DbActor.DbActor()  # type: ignore[misc]
     db_actor.create(actor_id=actor_id, creator="perf@test.com", passphrase="test123")
     lst = ListProperty(actor_id, "perf_spanned", config)

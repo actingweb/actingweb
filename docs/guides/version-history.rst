@@ -404,7 +404,8 @@ Removing a large history costs the same write units as storing it did, from
 one partition, which takes about a megabyte of them a second. A purge (and
 so a bucket or an actor delete) first reads the names of every version row
 in its scope, then deletes them across items in bulk (25 rows a request on
-DynamoDB) and the items' markers last; one interrupted during that first
+DynamoDB), the head rows before the content rows, and the items' markers
+last; one interrupted during that first
 read has deleted nothing, and a repeat reads again. On DynamoDB
 ``remove_all()``, a purge and an actor delete pace themselves through a
 throttled table and run until they are done: an on-demand table removed

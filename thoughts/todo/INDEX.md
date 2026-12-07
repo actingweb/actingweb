@@ -40,43 +40,39 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ## Plan of record
 
-**As of 2026-12-07.** The current hypothesis of what happens in what order,
-not a commitment: rewrite it when a step lands, a trigger fires or the owner
-changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
-It names rows by file; the detail stays in the files. The contents of rc2
-(steps 2 and 3) are the owner's decision of 2026-12-07, taken on the
-item-by-item read of that day. The order in step 6 is kept for now (owner,
-same day): each candidate gets its own triage before it is planned.
+**As of 2026-12-07, after the `v4.1.0rc2` tag.** The current hypothesis
+of what happens in what order, not a commitment: rewrite it when a step
+lands, a trigger fires or the owner changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
+It names rows by file; the detail stays in the files. The order in step 4
+is kept for now (owner, 2026-12-07): each candidate gets its own triage
+before it is planned.
 
-**Where things stand:** `v4.1.0rc1` is on TestPyPI and `master` carries
-nothing after it that changes the library. A consumer runs rc1 in
-production with version history on for its beta testers, and its run on real DynamoDB
-failed nowhere. The version-history plan is `done` and verified; so is the rc2 plan of
-step 2, whose PR is open. Nothing in this directory blocks 4.1.0: what
-follows is what is worth adding before the final.
+**Where things stand:** `v4.1.0rc2` is on TestPyPI (tagged 2026-12-07
+from PR #201, the plan
+[`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md),
+`done` and verified): the purge across items, a limited take that reads
+its heads once, `create` returning the stored creator, the real lease
+keeper under test. A consumer tested the branch before the tag (its full
+suite on PostgreSQL and its DynamoDB lane, nothing new) and pins rc2 for
+its own release. `master` carries nothing after the tag that changes the
+library. Nothing in this directory blocks 4.1.0: what follows is what is
+worth adding before the final.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
    Independent of the release.
-2. **4.1.0rc2, the fixes:** built on `release/4.1.0rc2-fixes` by
-   [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md)
-   (the purge across items, a limited take that reads its heads once, the
-   real lease keeper under test, `create` returning the stored creator);
-   Basic auth keeps comparing the stored spelling exactly (owner,
-   2026-12-07). Verified; the consumer's suite on the branch showed nothing
-   new. Left: Emm tests the branch; on the owner's go, `/release` on this branch, then merge.
-3. **Tag `v4.1.0rc2`**, from the merged PR (`/release`).
-4. **The consumer's check on rc2:** its suite on rc2 and one
-   more run on real DynamoDB of the many-small-histories step (takes and
-   purge), since DynamoDB Local shows call counts but not the time, and
-   of the large-item updates, recording how long a throttle on the
-   actor's own partition lasts. Ask for the run only for what the local tests cannot show
-   (owner, 2026-12-07).
-5. **4.1.0:** rc2 renamed, when step 4 is clean and the owner calls the
-   consumer's beta long enough.
-6. **Candidates for the minor after 4.1,** in an order kept for now, each
+2. **The consumer's run of rc2 on real DynamoDB:** the
+   many-small-histories step (takes and purge), since DynamoDB Local shows
+   call counts but not the time, and the large-item updates, recording how
+   long a throttle on the actor's own partition lasts (the metadata touch
+   of [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)
+   waits on that number). Ask for the run only for what the local tests
+   cannot show (owner, 2026-12-07).
+3. **4.1.0:** rc2 renamed, in a version-only PR, when step 2 is clean and
+   the owner calls the consumer's beta long enough.
+4. **Candidates for the minor after 4.1,** in an order kept for now, each
    needing its own triage and design first:
    - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
      with the consumer's numbers in hand: sharing reads leaves the writes;

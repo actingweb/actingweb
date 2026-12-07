@@ -5,6 +5,15 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.1.0rc2: December 7, 2026
+---------------------------
+
+.. note::
+
+   **4.1 is a minor release with a migration guide: read**
+   ``docs/migration/v4.1.rst`` **("Start here") before upgrading.** This is
+   a release candidate, published to TestPyPI.
+
 CHANGED
 ~~~~~~~
 

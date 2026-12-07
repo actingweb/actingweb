@@ -1062,6 +1062,10 @@ class Actor:
     ) -> bool:
         """ "Creates a new actor and persists it.
 
+        ``self.creator`` is set to the creator as it is stored: a value
+        with ``@`` lowercased, any other non-empty value as passed, an empty
+        one the default creator.
+
         With ``unique_creator`` a non-exempt creator another actor holds
         raises :class:`~actingweb.db.exceptions.CreatorTaken`. If delete is
         True, the existing actors with the same creator are deleted first

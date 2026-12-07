@@ -736,8 +736,11 @@ def test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken(
     """SFT-23 with the real keeper: ``deletion_finish._lease_keeper`` as the
     progress hook of a throttled bulk delete. While the lease is this
     finisher's, a renewal is due and the delete finishes; once another
-    finisher took it over, the next due renewal stops the delete with
-    ``DeletionInProgress`` as itself."""
+    finisher took it over, the renewal due at the pause stops the delete
+    with ``DeletionInProgress`` as itself, before the request is sent again.
+
+    ``time.monotonic`` is frozen for the whole process inside the patches;
+    nothing on the bulk delete's path but the keeper reads it."""
     import uuid
 
     from actingweb import deletion, deletion_finish
@@ -789,10 +792,20 @@ def test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken(
             owner, config, current, {"lease_id": "someone-else"}
         )
         calls.clear()
-        keep = deletion_finish._lease_keeper(owner, config, data)
+        paused_before = len(pauses)
+        keeper = deletion_finish._lease_keeper(owner, config, data)
+        hook_calls: list[int] = []
+
+        def keep_from_the_pause() -> None:
+            # The hook after the throttled request passes; the one after
+            # the pause is the keeper's.
+            hook_calls.append(1)
+            if len(hook_calls) > 1:
+                keeper()
+
         start = deletion_finish.time.monotonic()
         with (
-            pacing.progress_hook(keep),
+            pacing.progress_hook(keep_from_the_pause),
             patch.object(
                 TableConnection, "batch_write_item", throttled_once_per_delete
             ),
@@ -800,5 +813,10 @@ def test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken(
             pytest.raises(DeletionInProgress),
         ):
             db.batch_delete(actor_id=side, names=NAMES[10:])
+        # Stopped at the pause: one request (throttled), one pause, nothing
+        # sent again and nothing deleted.
+        assert len(hook_calls) == 2 and len(calls) == 1
+        assert len(pauses) == paused_before + 1
+        assert _left(db, side) == NAMES[10:]
     finally:
         deletion.clear_actor_tombstone(owner, config)

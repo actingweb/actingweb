@@ -41,3 +41,22 @@ def test_create_returns_what_a_load_returns(enforced_store: Any) -> None:
     iface = ActorInterface.create(creator=_mixed(), config=config)
     assert iface.creator == _loaded(config, iface.id)
     assert get_actor(config).get_creator_holder(iface.creator) == iface.id
+
+
+def test_delete_existing_with_another_spelling_replaces_that_holder(
+    enforced_store: Any,
+) -> None:
+    """``delete_existing=True`` with a mixed-case spelling of a held
+    creator deletes that holder and the new actor holds the creator (the
+    lookup is by the stored spelling)."""
+    config = enforced_store
+    address = f"held.{uuid.uuid4().hex[:12]}@example.com"
+    first = ActorInterface.create(creator=address, config=config)
+    second = ActorInterface.create(
+        creator=address.upper(),
+        config=config,
+        delete_existing=True,
+    )
+    assert second.creator == address
+    assert get_actor(config).get(actor_id=first.id) is None
+    assert get_actor(config).get_creator_holder(address) == second.id

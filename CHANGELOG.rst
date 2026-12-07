@@ -50,8 +50,9 @@ FIXED
   stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
   creator such as ``Ann@Example.COM`` stored ``ann@example.com``, but the
   returned actor's ``.creator`` and the ``actor_created`` hook still had
-  the spelling passed, which a later load, the creator record and Basic
-  auth do not accept. ``create`` now holds the stored spelling (a value
+  the spelling passed: not what a later load returns, nor (with
+  ``with_unique_creator()``) what the creator record holds, and Basic auth
+  refused it. ``create`` now holds the stored spelling (a value
   with ``@`` lowercased, any other non-empty value as passed, an empty
   one the default creator) from the start.
   **Behavior change:** the returned ``.creator`` and the hook's

@@ -12,6 +12,8 @@ On 2026-12-06, after the `v4.1.0rc1` tag, the rows on version history, list
 storage, deletion and DynamoDB were checked against the tree, and the Read
 the Docs trigger in section 3 was checked; the other rows were not re-read,
 and the order was not re-ranked.
+On 2026-12-07 every file was read, item by item, for the plan of record
+below; no row was moved.
 
 **This directory holds only what is *not* done.** When work lands, its file is
 deleted — the plan and the verification are the record, and they are where the
@@ -36,6 +38,95 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ---
 
+## Plan of record
+
+**As of 2026-12-07.** The current hypothesis of what happens in what order,
+not a commitment: rewrite it when a step lands, a trigger fires or the owner
+changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
+It names rows by file; the detail stays in the files. The contents of rc2
+(steps 2 and 3) are the owner's decision of 2026-12-07, taken on the
+item-by-item read of that day. The order in step 6 is kept for now (owner,
+same day): each candidate gets its own triage before it is planned.
+
+**Where things stand:** `v4.1.0rc1` is on TestPyPI and `master` carries
+nothing after it that changes the library. A consumer runs rc1 in
+production with version history on for its beta testers, and its run on real DynamoDB
+failed nowhere. The version-history plan is `done` and verified; no plan is
+`active` or `proposed`. Nothing in this directory blocks 4.1.0: what
+follows is what is worth adding before the final.
+
+1. **Context7:** a manual refresh asked of Context7 (the library is too
+   large for the self-service one), then a look at what the index serves
+   ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
+   Independent of the release.
+2. **4.1.0rc2, fixes to what 4.1 added.** One plan, patch-sized, nothing
+   written that rc1 cannot read:
+   - the purge deletes across items
+     ([versions-purge-per-item-cost](versions-purge-per-item-cost.md));
+   - the cost test gains the configured-limit case, and a take under a
+     version limit reads the item's heads once, not twice; the owner
+     accepted the trade-off the file names (the two small items of
+     [versions-batch-take](versions-batch-take.md); `take_many` itself is
+     step 6);
+   - the list metadata touch is paced on a throttled table (from the
+     own-partition item of
+     [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md);
+     the head write stays as it is);
+   - one test that drives the real lease keeper through a paced delete
+     (the test item of the same file).
+3. **4.1.0rc2, one fix older than 4.1:** `create` hands back the creator as
+   stored
+   ([creator-spelling-returned-by-create](creator-spelling-returned-by-create.md),
+   its first fix, which changes what a programmatic create returns and
+   not the HTTP factory's answer; the second, Basic auth normalising the
+   username, is a security decision and is not taken).
+4. **Tag `v4.1.0rc2`, then the consumer's check:** its suite on rc2 and one
+   more run on real DynamoDB of the many-small-histories step (takes and
+   purge) and of the large-item updates that throttled the metadata touch,
+   since DynamoDB Local shows call counts but neither the time nor a
+   throttle. Ask for the run only for what the local tests cannot show
+   (owner, 2026-12-07).
+5. **4.1.0:** rc2 renamed, when step 4 is clean and the owner calls the
+   consumer's beta long enough.
+6. **Candidates for the minor after 4.1,** in an order kept for now, each
+   needing its own triage and design first:
+   - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
+     with the consumer's numbers in hand: sharing reads leaves the writes;
+   - export and import of versions
+     ([versions-export-import](versions-export-import.md));
+   - attribute rows deleted in batches and paced, one change (the
+     attribute item of
+     [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md) and
+     item 1 of [dynamodb-known-next](dynamodb-known-next.md), a register
+     whose trigger has not fired: listed because 4.1 paces every other
+     delete of an actor);
+   - Client ID Metadata Documents together with the retention of dynamic
+     registrations
+     ([mcp-oauth-connector-conformance-followups](mcp-oauth-connector-conformance-followups.md),
+     [dcr-registrations-and-client-trust-rows-never-expire](dcr-registrations-and-client-trust-rows-never-expire.md)),
+     and the post-authentication hook of the first file, which is a new
+     hook name and so needs a minor;
+   - the subscription tables in the orphan sweep
+     ([verify-orphans-subscription-tables](verify-orphans-subscription-tables.md));
+   - [write-with-a-version-in-one-transaction](write-with-a-version-in-one-transaction.md)
+     when the two-call form is shown to hurt.
+7. **Waits with a known end:**
+   [attribute-list-old-layout-removal](attribute-list-old-layout-removal.md)
+   once the deployments that matter report no old-layout list;
+   [dynamodb-chain-id-gsi](dynamodb-chain-id-gsi.md) on its WARNING;
+   [drop-python-3-11-after-eol](drop-python-3-11-after-eol.md) in October
+   2027.
+
+**Left as they are for 4.1.0**
+([dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)): the
+unpaced range reads, by the owner's decision of 2026-12-05; a consumer's
+report of a failed read reopens it. The head write to the actor's own
+partition stays unpaced too: no run has seen one outlast the SDK's
+retries.
+
+The other rows of section 2 are not scheduled. Sections 3 and 4 move only
+when their named trigger fires; none had on 2026-12-07.
+
 ## 1. High leverage
 
 Bigger, designed, and each buys more than it costs. Nothing is here at
@@ -45,7 +136,7 @@ present.
 
 | Item | Impact of doing it | Why now |
 | --- | --- | --- |
-| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | AI coding tools that ask Context7 for library documentation find ActingWeb's 4.0 docs | Submitted, claimed and configured 2026-12-07. Left: one refresh once the first parse ends, and a look at what it serves |
+| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | AI coding tools that ask Context7 for library documentation find ActingWeb's 4.0 docs | Submitted, claimed and configured 2026-12-07. The first parse ended without the exclusions and the library is too large for a self-service refresh. Left: a manual refresh by Context7, and a look at what it serves |
 | [A write together with a version of what it replaces, in one transaction](write-with-a-version-in-one-transaction.md) | "Edit with history" and "restore" stop being two store calls: no duplicate version after a lost swap, and no property or attribute value overwritten unversioned | Filed 2026-11-27 with the removal of the restore phase from the version-history plan; the removed design is the start. Build it when the two-call form is shown to hurt |
 | [A batch take for version history](versions-batch-take.md) | A bulk delete that keeps its elements recoverable shares its reads instead of paying six to nine store calls per element | Filed 2026-11-27 from a consumer's review. Measured on real DynamoDB 2026-12-07: 500 takes in 150 s, no throttle |
 | [The version purge pays two batch writes and a range read per item](versions-purge-per-item-cost.md) | An actor with several hundred small histories is deleted in one request instead of several | Filed 2026-12-07 from a consumer's run of rc1 on real DynamoDB: 500 one-version items took 69 s to purge, unthrottled |

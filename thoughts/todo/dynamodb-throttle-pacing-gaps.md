@@ -41,6 +41,8 @@ on a throttle the SDK gives up on:
   from the mutator; that has not happened in any run. This is the
   unpaced path with the most throttles and the only one with a visible
   consequence so far.
+  Owner, 2026-12-07: pace the metadata touch in 4.1.0rc2; the head write
+  stays as it is.
 
 Also open:
 

@@ -32,11 +32,15 @@ Done on 2026-12-07, on the owner's instruction:
   `SECURITY.md`. What is left to index: `docs/`, `examples/`, `skills/`,
   `actingweb/` and `README.rst`.
 
-**Left:** the first parse (502 files, started before the settings were
-set) was still running, and a refresh is refused while it runs. When
-`get_library` shows `state: complete`: `refresh_library`, wait for it, and
-read the result (snippet count, the benchmark score, and that nothing from
-`thoughts/` is served). Then delete this file and its index row.
+**Left:** the first parse ended on 2026-12-07 with the settings not
+applied (502 pages, 4,226 snippets, benchmark score 94.3). `refresh_library`
+then answered 403: "This library exceeds the size limit for automatic
+refresh. Please create a GitHub issue to request a manual refresh." So the
+index still serves `thoughts/` and `tests/` until Context7 refreshes it by
+hand. Ask Context7 for the manual refresh (the owner's step, or on the
+owner's word), then read the result with `get_library` (the page and
+snippet counts should fall, and nothing from `thoughts/` should be served).
+Then delete this file and its index row.
 
 Checking whether the library is listed by fetching
 `context7.com/actingweb/actingweb` proves nothing: that host returns 200 for

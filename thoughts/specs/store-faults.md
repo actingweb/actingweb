@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-23)
 **Reviewed:** 2026-11-23 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-05 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entries 23 to 33)
+**Last changed:** 2026-12-07 by thoughts/plans/2026-12-07-4-1-0rc2-fixes.md
 **ID prefix:** SFT
 
 ## Summary
@@ -126,7 +126,7 @@ and `docs/migration/v4.0.rst` ("fault contract") until it is written here.
   waits: a single write is tried once and a bulk delete is PynamoDB's
   batch write, as in 4.0. The best-effort delete of a replaced list
   item's body rows and the best-effort upkeep of key rows are impatient.
-  [plan+test] `tests/test_dynamodb_batch_delete_pacing.py`, `tests/test_versions_removal.py::TestADeletionKeepsItsLeaseInsideABulkDelete` (plans/2026-11-26-version-history-and-restore.md, AC-103, AC-104; iterations 27, 28, 33)
+  [plan+test] `tests/test_dynamodb_batch_delete_pacing.py`, `tests/test_versions_removal.py::TestADeletionKeepsItsLeaseInsideABulkDelete`, `tests/test_dynamodb_batch_delete_pacing.py::test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken` (plans/2026-11-26-version-history-and-restore.md, AC-103, AC-104; iterations 27, 28, 33; plans/2026-12-07-4-1-0rc2-fixes.md)
 - **SFT-24** — The budget is 20 s unless
   `with_throttle_pacing(budget_seconds=...)` set another for the process:
   a finite number of at least 0 (`ValueError` otherwise); 0 makes every

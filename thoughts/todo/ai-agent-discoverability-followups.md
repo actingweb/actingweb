@@ -37,8 +37,8 @@ applied (502 pages, 4,226 snippets, benchmark score 94.3). `refresh_library`
 then answered 403: "This library exceeds the size limit for automatic
 refresh. Please create a GitHub issue to request a manual refresh." So the
 index still serves `thoughts/` and `tests/` until Context7 refreshes it by
-hand. Ask Context7 for the manual refresh (the owner's step, or on the
-owner's word), then read the result with `get_library` (the page and
+hand. The owner asked Context7 for the manual refresh on 2026-12-07.
+When it has run, read the result with `get_library` (the page and
 snippet counts should fall, and nothing from `thoughts/` should be served).
 Then delete this file and its index row.
 

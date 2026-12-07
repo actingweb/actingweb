@@ -52,11 +52,12 @@ same day): each candidate gets its own triage before it is planned.
 nothing after it that changes the library. A consumer runs rc1 in
 production with version history on for its beta testers, and its run on real DynamoDB
 failed nowhere. The version-history plan is `done` and verified; no plan is
-`active`, and the rc2 plan of step 2 is `proposed`. Nothing in this directory blocks 4.1.0: what
+`active`, and the rc2 plan of step 2 is approved (2026-12-07), not yet started. Nothing in this directory blocks 4.1.0: what
 follows is what is worth adding before the final.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
-   large for the self-service one), then a look at what the index serves
+   large for the self-service one; the owner asked for it on 2026-12-07),
+   then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
    Independent of the release.
 2. **4.1.0rc2, fixes to what 4.1 added.** One plan, patch-sized, nothing
@@ -74,7 +75,7 @@ follows is what is worth adding before the final.
 
    The plan is
    [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md),
-   `proposed`. Its review took the paced metadata touch out of rc2
+   approved by the owner on 2026-12-07. Its review took the paced metadata touch out of rc2
    (owner, 2026-12-07): see "Left as they are" below.
 3. **4.1.0rc2, one fix older than 4.1:** `create` hands back the creator as
    stored
@@ -140,7 +141,7 @@ present.
 
 | Item | Impact of doing it | Why now |
 | --- | --- | --- |
-| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | AI coding tools that ask Context7 for library documentation find ActingWeb's 4.0 docs | Submitted, claimed and configured 2026-12-07. The first parse ended without the exclusions and the library is too large for a self-service refresh. Left: a manual refresh by Context7, and a look at what it serves |
+| [AI agent discoverability follow-ups](ai-agent-discoverability-followups.md) | AI coding tools that ask Context7 for library documentation find ActingWeb's 4.0 docs | Submitted, claimed and configured 2026-12-07. The first parse ended without the exclusions and the library is too large for a self-service refresh. Manual refresh requested by the owner 2026-12-07. Left: Context7's refresh, and a look at what it serves |
 | [A write together with a version of what it replaces, in one transaction](write-with-a-version-in-one-transaction.md) | "Edit with history" and "restore" stop being two store calls: no duplicate version after a lost swap, and no property or attribute value overwritten unversioned | Filed 2026-11-27 with the removal of the restore phase from the version-history plan; the removed design is the start. Build it when the two-call form is shown to hurt |
 | [A batch take for version history](versions-batch-take.md) | A bulk delete that keeps its elements recoverable shares its reads instead of paying six to nine store calls per element | Filed 2026-11-27 from a consumer's review. Measured on real DynamoDB 2026-12-07: 500 takes in 150 s, no throttle |
 | [The version purge pays two batch writes and a range read per item](versions-purge-per-item-cost.md) | An actor with several hundred small histories is deleted in one request instead of several | Filed 2026-12-07 from a consumer's run of rc1 on real DynamoDB: 500 one-version items took 69 s to purge, unthrottled |

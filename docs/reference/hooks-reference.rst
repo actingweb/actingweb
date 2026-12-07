@@ -458,6 +458,11 @@ Event Details
     tell a factory-created actor from an OAuth one. ``oauth_success`` (below)
     is the hook that carries the tokens and provider info.
 
+    ``actor.creator`` is the creator as it is stored (since 4.1): a value
+    with ``@`` lowercased, any other non-empty value as passed (an empty one
+    is the default creator), so what the hook
+    copies from it matches what a later load and Basic auth see.
+
     The OAuth path writes ``created_at``, ``oauth_provider`` and ``email``
     after the hook. If one of those writes faults, the actor exists, vouched
     and announced, without them; the next sign-in writes a missing

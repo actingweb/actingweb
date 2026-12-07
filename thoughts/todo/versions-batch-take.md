@@ -30,20 +30,10 @@ share of it: the run counted 2 `Query`, 2 `GetItem`, 2 `PutItem` and 1
 `UpdateItem` an element. Decide on this with that number in hand: a batch
 take that only shares reads leaves the three writes an element.
 
-The counts in the first paragraph are without a version limit. With
-`max_versions` set, every take also makes the trim's range read of the
-item's heads (`_trim` > `_head_ids`), with or without a version to trim:
-7 calls an element, as that run counted (the note's finding 5). Two things
-follow. The cost test has no case for a configured limit below the limit.
-And that read is the cheapest saving on offer, for a single take too, if
-the take can know the item is under its limit without it.
-
-Planned for 4.1.0rc2
-(`thoughts/plans/2026-12-07-4-1-0rc2-fixes.md`, owner, 2026-12-07): under
-a limit the take reads the item's head names once, in place of the
-newest-id read, and calls the trim only when that read shows the item at
-its limit. No stored row changes. The cost: takes that overlap below the
-limit can leave more than the limit until the next take. A take at the
-limit keeps both reads.
+The run counted 7 calls an element with `max_versions` set; since
+4.1.0rc2 (`thoughts/plans/2026-12-07-4-1-0rc2-fixes.md`) a take below its
+limit makes the 6 of an unlimited take
+(`tests/test_versions_store.py::TestCost::test_take_cost_under_a_configured_limit`),
+and one at the limit with a version to trim 8.
 
 Additive: a minor or a patch (a new method with defaults).

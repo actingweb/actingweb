@@ -71,9 +71,6 @@ Also open:
 - **A paced take that trickles for more than 15 minutes** can lose its body
   rows to a `remove_all` or `rename` of the same key
   (`ORPHAN_BODY_GRACE_SECONDS`) before its head is written. Not reproduced.
-- **No unit test drives the real lease keeper** (`deletion_finish._lease_keeper`)
-  through a paced delete to a lost lease; the path ran for real in the
-  consumer's 216 s actor delete (503 for a second `DELETE` at 136 s).
 - **The give-up branches** (`THROTTLED`) have never fired on real DynamoDB:
   no run stood still for the budget, the run of rc1 on 2026-12-07
   included.

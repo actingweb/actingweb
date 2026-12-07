@@ -114,7 +114,9 @@ class ActorInterface:
         Create a new actor.
 
         Args:
-            creator: Creator identifier (usually email)
+            creator: Creator identifier (usually email). A value with
+                ``@`` is stored lowercased, and the returned actor's
+                ``creator`` is that stored spelling.
             config: ActingWeb Config object
             actor_id: Optional custom actor ID. Must not contain ``$``
                 (reserved for the actor's property-list side partition) or

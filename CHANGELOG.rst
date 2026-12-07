@@ -43,6 +43,25 @@ CHANGED
   that asserts an item never holds more than ``max_versions`` versions
   right after concurrent takes.
 
+FIXED
+~~~~~
+
+- **A programmatic create returned the creator as passed, not as
+  stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
+  creator such as ``Ann@Example.COM`` stored ``ann@example.com``, but the
+  returned actor's ``.creator`` and the ``actor_created`` hook still had
+  the spelling passed, which a later load, the creator record and Basic
+  auth do not accept. ``create`` now holds the stored spelling (a value
+  with ``@`` lowercased, any other non-empty value as passed, an empty
+  one the default creator) from the start.
+  **Behavior change:** the returned ``.creator`` and the hook's
+  ``actor.creator`` are lowercase for a creator with ``@`` and capitals,
+  and so is any value a hook copies from it (an ``email`` property used for
+  reverse lookup matches values exactly). Basic auth still accepts only
+  the stored spelling. ``POST /`` is unchanged: it already lowercased the
+  creator before creating. Check: code that compares the returned creator
+  with its input.
+
 v4.1.0rc1: December 5, 2026
 ---------------------------
 

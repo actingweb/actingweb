@@ -6,7 +6,7 @@ the version-history plan
 finding 7; the consumer was `actingweb_mcp` at `4fd6fdc1`).
 
 A per-actor backup that reads the actor's own partition
-(`fetch_all_including_lists`, `db/dynamodb/property.py:910`) misses the
+(`fetch_all_including_lists`, `db/dynamodb/property.py`) misses the
 hidden partitions `{id}$ver` (versions) and `{id}$aux` (the body rows of
 spanned list elements). A create with a caller-supplied id clears
 `{id}$ver` first (the plan's AC-73), so a delete and re-create of an

@@ -7,7 +7,10 @@
 Measurements and reasoning:
 [`../research/2026-12-04-emm-version-history-purge-throttling.md`](../research/2026-12-04-emm-version-history-purge-throttling.md).
 Owner, 2026-12-05: range reads stay unpaced for 4.1.0rc1; revisit if a
-consumer reports a failed read.
+consumer reports a failed read. A consumer's run of the released rc1 on real
+DynamoDB on 2026-12-07
+([`../research/2026-12-07-emm-4-1-0rc1-throttled-dynamodb-run.md`](../research/2026-12-07-emm-4-1-0rc1-throttled-dynamodb-run.md))
+failed nowhere; its numbers are in the items below.
 
 4.1 paces, on DynamoDB, the bulk delete of property rows and single writes
 to `{actor_id}$ver` and `{actor_id}$aux`. Not paced, each raising `DbError`
@@ -16,7 +19,8 @@ on a throttle the SDK gives up on:
 - **Range reads in the hidden partitions** (`get_range`, `get_prefix`, the
   enumeration in `DbPropertyList.delete`). A consumer's run on real
   DynamoDB saw 18 throttled `Query` calls inside a purge and a
-  `remove_all`; all cleared on the SDK's retries. A failure would stop a
+  `remove_all`, and 9 in the run of rc1 on 2026-12-07; all cleared on
+  the SDK's retries. A failure would stop a
   removal part-way; a repeat continues. If paced: retry inside the read's
   `try`, restart with a cleared result, honour `impatient()`, report
   progress, and check first that a throttled Query's PynamoDB exception
@@ -24,9 +28,43 @@ on a throttle the SDK gives up on:
 - **Attribute rows** (`db/dynamodb/attribute.py`: `delete_attrs`,
   `delete_bucket`, an attribute list's body rows). An actor with large
   attribute lists can need a repeated delete. Not reported by anyone.
+  The same loops delete one row a call (`dynamodb-known-next.md`, item
+  1); batching and pacing them is one change.
 - **Single writes to the actor's own partition** (list heads, the list
   metadata touch). Seven throttles there in the consumer's first rerun,
-  none in the second.
+  none in the second, and 68 in the run of rc1 on 2026-12-07, during 20
+  updates of a 4 MB list item: 66 on the metadata touch, 2 on the head
+  write. Six of the 66 outlasted the SDK's retries and were logged
+  ("advisory metadata touch hit a backend fault after the item write
+  committed"): the item was written, `updated_at` and `count_hint` were
+  not moved. A head write that outlasts the retries raises `DbError`
+  from the mutator; that has not happened in any run. This is the
+  unpaced path with the most throttles and the only one with a visible
+  consequence so far.
+  Owner, 2026-12-07: the head write stays as it is. The metadata touch
+  was to be paced in 4.1.0rc2; the review of
+  [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md)
+  took it out the same day, and the owner agreed. Ask the consumer's rc2
+  run how long a throttle on this partition lasts, then decide. What the
+  review found, for whoever builds it:
+  - 66 of the 68 throttled touches came from `update_by_handle`, whose
+    touch moves only `updated_at`.
+  - `update_where` and `remove_where` touch once per matched item, and
+    the property handlers append in loops: a wait per touch multiplies.
+    A wait shared per public call must not reach the head write, which
+    sits in the same call.
+  - `_paced_write` keys on the partition suffix, so the touch needs an
+    opt-in from `_v2_touch_metadata` (a context in `actingweb.pacing`).
+    The row-recreation put is inside the same block.
+  - Attribute-backed lists share the touch and their backend has no
+    pacing at all.
+  - A paced attempt after one that landed with its answer lost fails its
+    condition, and the compare-and-swap loop then adds `count_delta`
+    again. Recognising the call's own bytes at the next read fixes that
+    for advisory writes; `_replace_metadata` returns only a bool today,
+    and there is no read after the last attempt.
+  - DynamoDB Local does not throttle: only fakes can test it before a
+    tag.
 
 Also open:
 
@@ -37,4 +75,5 @@ Also open:
   through a paced delete to a lost lease; the path ran for real in the
   consumer's 216 s actor delete (503 for a second `DELETE` at 136 s).
 - **The give-up branches** (`THROTTLED`) have never fired on real DynamoDB:
-  no run stood still for the budget.
+  no run stood still for the budget, the run of rc1 on 2026-12-07
+  included.

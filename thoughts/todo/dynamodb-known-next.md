@@ -21,7 +21,8 @@ ambiguous.
   `delete_by_chain`
 
 `Actor.delete()` cascades through all of them, so actor deletion is where the
-cost lands.
+cost lands. The attribute loops are also unpaced on a throttled table
+(`dynamodb-throttle-pacing-gaps.md`); batching and pacing them is one change.
 
 **Bulk *item* removal has the same shape and no primitive at all.** The handle
 mutators (`remove_where`, `update_where`, `delete_by_handle`) are *k* point

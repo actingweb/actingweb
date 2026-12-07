@@ -148,7 +148,7 @@ def test_limited_takes_reading_the_same_newest_id_get_two_ids() -> None:
     actor = new_actor(config)
     try:
         item = _store(config, actor).property("p")
-        item.take("first")
+        first = item.take("first")
         patcher, ran = _after_first_head_read(
             config,
             versions_module.head_prefix("p/p"),
@@ -163,6 +163,8 @@ def test_limited_takes_reading_the_same_newest_id_get_two_ids() -> None:
         ):
             mine = item.take("mine " + BIG)
         assert ran and mine.id != ran[0].id
+        # Both were minted above the newest id read, not from the clock.
+        assert mine.id > first.id and ran[0].id > first.id
         assert sorted(v.content for v in item) == sorted(["first", BIG, "mine " + BIG])
     finally:
         VersionStore(aid(actor), config).purge()

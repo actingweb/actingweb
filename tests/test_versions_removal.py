@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from actingweb import constants
+from actingweb import versions as versions_module
 from actingweb.actor import Actor
 from actingweb.attribute import Attributes, Buckets
 from actingweb.db import get_property
@@ -62,7 +63,9 @@ def _v(actor: Any) -> Any:
 def _rows(config: Any, actor_id: str) -> dict[str, str]:
     return dict(
         get_property(config).get_range(
-            actor_id=actor_id + "$ver", lower="!", upper="\U0010ffff"
+            actor_id=versions_module.ver_partition(actor_id),
+            lower="!",
+            upper="\U0010ffff",
         )
         or {}
     )
@@ -429,12 +432,93 @@ class TestPurge:
         VersionStore(aid(actor), config).purge()
         assert _rows(config, aid(actor)) == {}
 
+    @pytest.mark.parametrize("cut", ["mid_heads", "after_bodies", "in_part"])
+    def test_a_purge_interrupted_between_chunks_leaves_no_head_without_its_bodies(
+        self, config: Any, actor: Any, cut: str
+    ) -> None:
+        """AC-20: a purge cut short (between chunks of two names, or by a
+        bulk delete that removes only some of its names, as a DynamoDB
+        request may) leaves every version still listed readable."""
+        _versioned_everything(config, actor)
+        before = _rows(config, aid(actor))
+        assert any("/c/" in n for n in before)  # control: a version has bodies
+        cls = type(get_property(config))
+        real = cls.batch_delete
+        calls = [0]
+        bodies_deleted = [False]
+
+        def cut_short(self: Any, *a: Any, **k: Any) -> Any:
+            calls[0] += 1
+            names = list(k["names"])
+            if cut == "mid_heads" and calls[0] == 2:
+                raise DbError("interrupted (simulated)")
+            if cut == "after_bodies" and bodies_deleted[0]:
+                raise DbError("interrupted (simulated)")
+            if cut == "in_part":
+                # The body rows of the request go, its heads come back.
+                real(
+                    self,
+                    actor_id=k["actor_id"],
+                    names=[n for n in names if "/h/" not in n],
+                )
+                raise DbError("unprocessed (simulated)")
+            result = real(self, *a, **k)
+            bodies_deleted[0] = any("/c/" in n for n in names)
+            return result
+
+        chunk = 1000 if cut == "in_part" else 2
+        with (
+            patch.object(versions_module, "PURGE_CHUNK", chunk),
+            patch.object(cls, "batch_delete", cut_short),
+            pytest.raises(DbError),
+        ):
+            VersionStore(aid(actor), config).purge()
+        left = _rows(config, aid(actor))
+        heads_left = [n for n in left if "/h/" in n]
+        if cut == "mid_heads":
+            assert heads_left and len(left) < len(before)  # control: cut inside
+        for head in heads_left:
+            scope, _, version_id = head[len("v/") :].rpartition("/h/")
+            bodies = [n for n in before if n.startswith(f"v/{scope}/c/{version_id}/")]
+            assert all(b in left for b in bodies), head
+        VersionStore(aid(actor), config).purge()
+        assert _rows(config, aid(actor)) == {}
+
+    def test_the_last_sweep_removes_a_racing_take_in_chunks(
+        self, config: Any, actor: Any
+    ) -> None:
+        """AC-20: a take that lands while the purge deletes is removed by
+        the sweep, which deletes in chunks too and counts the version."""
+        _versioned_everything(config, actor)
+        heads_before = sum(1 for n in _rows(config, aid(actor)) if "/h/" in n)
+        cls = type(get_property(config))
+        real = cls.batch_delete
+        sizes: list[int] = []
+        raced: list[Any] = []
+
+        def racing(self: Any, *a: Any, **k: Any) -> Any:
+            sizes.append(len(k["names"]))
+            result = real(self, *a, **k)
+            if not raced:
+                raced.append(_v(actor).property("late").take("z" * 400_000))
+            return result
+
+        with (
+            patch.object(versions_module, "PURGE_CHUNK", 2),
+            patch.object(cls, "batch_delete", racing),
+        ):
+            removed = VersionStore(aid(actor), config).purge()
+        assert raced  # control: the take ran inside the purge
+        assert removed == heads_before + 1
+        assert max(sizes) <= 2
+        assert _rows(config, aid(actor)) == {}
+
     def test_a_marker_without_rows_is_removed(self, config: Any, actor: Any) -> None:
         """AC-4"""
         _versioned_everything(config, actor)
         db = get_property(config)
         rows = [n for n in _rows(config, aid(actor)) if n.startswith("v/p/")]
-        db.batch_delete(actor_id=aid(actor) + "$ver", names=rows)
+        db.batch_delete(actor_id=versions_module.ver_partition(aid(actor)), names=rows)
         assert "vn/p/p" in _rows(config, aid(actor))
         assert VersionStore(aid(actor), config).purge() == 2
         assert _rows(config, aid(actor)) == {}

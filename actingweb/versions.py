@@ -38,7 +38,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -101,7 +101,7 @@ PART_HASH_OVER_BYTES = 240
 CONTENTION_TRIES = 5
 CONTENTION_PAUSE_MAX = 0.025
 # A purge deletes the rows it read in bulk deletes of at most this many
-# names: a bounded statement on PostgreSQL, progress between chunks.
+# names, so a PostgreSQL statement stays bounded.
 PURGE_CHUNK = 1000
 # Room kept for the row's key and the backend's own fields when checking
 # whether an item's own row can hold a version's content (AC-60).
@@ -592,6 +592,21 @@ def _is_head(row_name: str) -> bool:
     return bool(sep) and bool(GEN_RE.match(vid))
 
 
+def _delete_rows_heads_first(db: Any, partition: str, row_names: Iterable[str]) -> None:
+    """Delete version rows: every head row, then the rest. The two never
+    share a bulk delete, whose requests (25 rows on DynamoDB) may apply in
+    part, so one cut short leaves no listed version whose content is gone."""
+    names = sorted(row_names)
+    _delete_in_chunks(db, partition, [n for n in names if _is_head(n)])
+    _delete_in_chunks(db, partition, [n for n in names if not _is_head(n)])
+
+
+def _delete_in_chunks(db: Any, partition: str, names: list[str]) -> None:
+    """``batch_delete`` of ``names`` in order, ``PURGE_CHUNK`` at a time."""
+    for start in range(0, len(names), PURGE_CHUNK):
+        db.batch_delete(actor_id=partition, names=names[start : start + PURGE_CHUNK])
+
+
 def _contention_pause() -> None:
     time.sleep(random.uniform(0.005, CONTENTION_PAUSE_MAX))
 
@@ -854,9 +869,13 @@ class VersionStore:
     def purge(self) -> int:
         """Remove every version of the actor, with versioning on or off;
         return how many versions went. The scope's rows are read once and
-        deleted across items in chunks, the item markers last, then what a
-        racing take wrote is swept: an interrupted purge keeps the marker of
-        every item that still has rows, and a repeat finishes. A system
+        deleted across items in chunks, every head before any body row, the
+        item markers last, then what a racing take wrote is swept: an
+        interrupted purge keeps the marker of every item that still has rows
+        and leaves no listed version without its content, and a repeat
+        finishes. (A take racing the purge's last sweep can still leave its
+        version listed without its content, or rows without a marker; the
+        next purge removes them.) A system
         store or a partition that is an actor's own id is skipped without a
         write."""
         if (
@@ -928,9 +947,10 @@ class VersionStore:
             )
             return 0
         # One read of the scope's rows (the probe is that read when there were
-        # no markers), deleted across items in chunks; the markers go last,
-        # so an interrupted purge leaves the marker of every item that still
-        # has rows and a repeat finds it.
+        # no markers), deleted across items in chunks, every head before any
+        # body (as everywhere else: a listed version stays readable); the
+        # markers go last, so an interrupted purge leaves the marker of every
+        # item that still has rows and a repeat finds it.
         rows = (
             rows_base_probe
             if rows_base_probe is not None
@@ -941,33 +961,23 @@ class VersionStore:
                 keys_only=True,
             )
         ) or {}
-        row_names = sorted(rows)
-        removed = sum(1 for n in row_names if _is_head(n))
-        for start in range(0, len(row_names), PURGE_CHUNK):
-            db.batch_delete(
-                actor_id=partition, names=row_names[start : start + PURGE_CHUNK]
-            )
-        marker_names = sorted(markers)
-        for start in range(0, len(marker_names), PURGE_CHUNK):
-            db.batch_delete(
-                actor_id=partition, names=marker_names[start : start + PURGE_CHUNK]
-            )
+        removed = sum(1 for n in rows if _is_head(n))
+        _delete_rows_heads_first(db, partition, rows)
+        _delete_in_chunks(db, partition, sorted(markers))
         # What is left: what a take racing the purge wrote meanwhile.
         for base in (row_base, marker_base):
-            left = list(
-                (
-                    db.get_range(
-                        actor_id=partition,
-                        lower=base,
-                        upper=upper_of(base),
-                        keys_only=True,
-                    )
-                    or {}
-                ).keys()
+            left = (
+                db.get_range(
+                    actor_id=partition,
+                    lower=base,
+                    upper=upper_of(base),
+                    keys_only=True,
+                )
+                or {}
             )
             if left:
                 removed += sum(1 for n in left if _is_head(n))
-                db.batch_delete(actor_id=partition, names=left)
+                _delete_rows_heads_first(db, partition, left)
         return removed
 
     def report(self) -> dict[str, int]:
@@ -1740,9 +1750,12 @@ class ItemVersions(_History):
         """Store a version: ``content``, or the item's current value read
         from the store when none is passed.
 
-        ``max_versions`` replaces the app-wide limit for this take; the take
-        then removes the unpinned versions older than the newest N, never the
-        one it wrote. ``timestamp`` (timezone-aware) is the time the content
+        ``max_versions`` replaces the app-wide limit for this take. When the
+        versions the take read before storing its own were at or over the
+        limit, it then removes the unpinned versions older than the newest N,
+        never the one it wrote (a trim that fails is logged and the next take
+        trims); takes that overlap below the limit can leave more than
+        N until the next take. ``timestamp`` (timezone-aware) is the time the content
         is from; order is still the order of the takes. ``pinned`` keeps the
         version past every trim.
 

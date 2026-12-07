@@ -379,8 +379,10 @@ the partition check; a take of passed content skips the value read. A list
 element's take is always of passed content and reads the marker once more
 (a rename may be pending), so it costs what a take of the current value
 costs. Content over 4 KB adds one body row per 350,000 bytes. A limited
-take below its limit costs what an unlimited one costs: its query reads the
-item's version ids, which also tell it that nothing is to be trimmed. A
+take below its limit makes the calls an unlimited one makes: its query
+returns every version id of the item, which also tells it that nothing is
+to be trimmed. A fault in that query fails the take before it stores a
+version. A
 take that brings the item over the limit reads the version ids once more
 after its write and, per version older than the limit, makes one point
 read and its deletes. Both of its queries return every version id of the

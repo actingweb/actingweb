@@ -38,12 +38,12 @@ follow. The cost test has no case for a configured limit below the limit.
 And that read is the cheapest saving on offer, for a single take too, if
 the take can know the item is under its limit without it.
 
-One way, read from the code on 2026-12-07 and not built: `_take` already
-reads the item's newest head name (`get_last_in_range`) to mint the next
-id. Under a limit, the keys-only read of all the item's head names
-(`_head_ids`) answers that and the count, so the take reads the heads once
-and trims from that list. No stored row changes. The cost: the trim then
-works from a list read before the head was written, so a take that lands
-in between is trimmed by the next take, not by this one.
+Planned for 4.1.0rc2
+(`thoughts/plans/2026-12-07-4-1-0rc2-fixes.md`, owner, 2026-12-07): under
+a limit the take reads the item's head names once, in place of the
+newest-id read, and calls the trim only when that read shows the item at
+its limit. No stored row changes. The cost: takes that overlap below the
+limit can leave more than the limit until the next take. A take at the
+limit keeps both reads.
 
 Additive: a minor or a patch (a new method with defaults).

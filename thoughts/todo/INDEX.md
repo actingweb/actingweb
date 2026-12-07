@@ -52,7 +52,7 @@ same day): each candidate gets its own triage before it is planned.
 nothing after it that changes the library. A consumer runs rc1 in
 production with version history on for its beta testers, and its run on real DynamoDB
 failed nowhere. The version-history plan is `done` and verified; no plan is
-`active` or `proposed`. Nothing in this directory blocks 4.1.0: what
+`active`, and the rc2 plan of step 2 is `proposed`. Nothing in this directory blocks 4.1.0: what
 follows is what is worth adding before the final.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
@@ -64,16 +64,18 @@ follows is what is worth adding before the final.
    - the purge deletes across items
      ([versions-purge-per-item-cost](versions-purge-per-item-cost.md));
    - the cost test gains the configured-limit case, and a take under a
-     version limit reads the item's heads once, not twice; the owner
-     accepted the trade-off the file names (the two small items of
+     version limit reads the item's heads once while it is below the
+     limit; at the limit the trim is unchanged (the two small items of
      [versions-batch-take](versions-batch-take.md); `take_many` itself is
      step 6);
-   - the list metadata touch is paced on a throttled table (from the
-     own-partition item of
-     [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md);
-     the head write stays as it is);
    - one test that drives the real lease keeper through a paced delete
-     (the test item of the same file).
+     (the test item of
+     [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)).
+
+   The plan is
+   [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md),
+   `proposed`. Its review took the paced metadata touch out of rc2
+   (owner, 2026-12-07): see "Left as they are" below.
 3. **4.1.0rc2, one fix older than 4.1:** `create` hands back the creator as
    stored
    ([creator-spelling-returned-by-create](creator-spelling-returned-by-create.md),
@@ -82,9 +84,9 @@ follows is what is worth adding before the final.
    username, is a security decision and is not taken).
 4. **Tag `v4.1.0rc2`, then the consumer's check:** its suite on rc2 and one
    more run on real DynamoDB of the many-small-histories step (takes and
-   purge) and of the large-item updates that throttled the metadata touch,
-   since DynamoDB Local shows call counts but neither the time nor a
-   throttle. Ask for the run only for what the local tests cannot show
+   purge), since DynamoDB Local shows call counts but not the time, and
+   of the large-item updates, recording how long a throttle on the
+   actor's own partition lasts. Ask for the run only for what the local tests cannot show
    (owner, 2026-12-07).
 5. **4.1.0:** rc2 renamed, when step 4 is clean and the owner calls the
    consumer's beta long enough.
@@ -122,7 +124,9 @@ follows is what is worth adding before the final.
 unpaced range reads, by the owner's decision of 2026-12-05; a consumer's
 report of a failed read reopens it. The head write to the actor's own
 partition stays unpaced too: no run has seen one outlast the SDK's
-retries.
+retries. The list metadata touch stays unpaced in rc2 (owner, 2026-12-07,
+replacing the same day's "in rc2"): what the consumer's rc2 run records
+about the throttle decides whether it is paced for 4.1.0 or later.
 
 The other rows of section 2 are not scheduled. Sections 3 and 4 move only
 when their named trigger fires; none had on 2026-12-07.

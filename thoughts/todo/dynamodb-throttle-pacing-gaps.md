@@ -41,8 +41,30 @@ on a throttle the SDK gives up on:
   from the mutator; that has not happened in any run. This is the
   unpaced path with the most throttles and the only one with a visible
   consequence so far.
-  Owner, 2026-12-07: pace the metadata touch in 4.1.0rc2; the head write
-  stays as it is.
+  Owner, 2026-12-07: the head write stays as it is. The metadata touch
+  was to be paced in 4.1.0rc2; the review of
+  [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md)
+  took it out the same day, and the owner agreed. Ask the consumer's rc2
+  run how long a throttle on this partition lasts, then decide. What the
+  review found, for whoever builds it:
+  - 66 of the 68 throttled touches came from `update_by_handle`, whose
+    touch moves only `updated_at`.
+  - `update_where` and `remove_where` touch once per matched item, and
+    the property handlers append in loops: a wait per touch multiplies.
+    A wait shared per public call must not reach the head write, which
+    sits in the same call.
+  - `_paced_write` keys on the partition suffix, so the touch needs an
+    opt-in from `_v2_touch_metadata` (a context in `actingweb.pacing`).
+    The row-recreation put is inside the same block.
+  - Attribute-backed lists share the touch and their backend has no
+    pacing at all.
+  - A paced attempt after one that landed with its answer lost fails its
+    condition, and the compare-and-swap loop then adds `count_delta`
+    again. Recognising the call's own bytes at the next read fixes that
+    for advisory writes; `_replace_metadata` returns only a bool today,
+    and there is no read after the last attempt.
+  - DynamoDB Local does not throttle: only fakes can test it before a
+    tag.
 
 Also open:
 

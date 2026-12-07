@@ -44,9 +44,16 @@ on a throttle the SDK gives up on:
   Owner, 2026-12-07: the head write stays as it is. The metadata touch
   was to be paced in 4.1.0rc2; the review of
   [`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md)
-  took it out the same day, and the owner agreed. Ask the consumer's rc2
-  run how long a throttle on this partition lasts, then decide. What the
-  review found, for whoever builds it:
+  took it out the same day, and the owner agreed. A staged run on real
+  DynamoDB was asked for, then cancelled (owner, 2026-12-07): its throttle
+  times would measure the harness's own load. What a missed touch costs
+  is known from the code: an `update_by_handle` touch moves only
+  `updated_at` (`actingweb/list_core.py`, its docstring), which the next
+  mutation of the list moves; a missed `count_hint` is repaired by the
+  next rank-counting mutation or `compact()` (the warning's text, in
+  `_v2_touch_metadata`). Decide on the count of that warning in the
+  consumer's production logs on rc2, which it reports when 4.1.0 comes
+  up. What the review found, for whoever builds it:
   - 66 of the 68 throttled touches came from `update_by_handle`, whose
     touch moves only `updated_at`.
   - `update_where` and `remove_where` touch once per matched item, and

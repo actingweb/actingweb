@@ -63,15 +63,18 @@ worth adding before the final.
    then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
    Independent of the release.
-2. **The consumer's run of rc2 on real DynamoDB:** the
-   many-small-histories step (takes and purge), since DynamoDB Local shows
-   call counts but not the time, and the large-item updates, recording how
-   long a throttle on the actor's own partition lasts (the metadata touch
-   of [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)
-   waits on that number). Ask for the run only for what the local tests
-   cannot show (owner, 2026-12-07).
-3. **4.1.0:** rc2 renamed, in a version-only PR, when step 2 is clean and
-   the owner calls the consumer's beta long enough.
+2. **The consumer's beta on rc2:** the consumer runs rc2 in production
+   from 2026-12-07 and, when 4.1.0 comes up, reports how often its logs
+   show "advisory metadata touch hit a backend fault after the item write
+   committed". That count, not a staged run, decides whether the metadata
+   touch of [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)
+   is paced for 4.1.0 or later: a missed touch leaves `updated_at` or the
+   advisory `count_hint` stale until a later mutation. The staged run on
+   real DynamoDB was cancelled (owner, 2026-12-07): call counts are exact
+   on DynamoDB Local, and a staged run's throttle times measure its own
+   load.
+3. **4.1.0:** rc2 renamed, in a version-only PR, when the owner calls the
+   consumer's beta long enough and step 2 has been decided.
 4. **Candidates for the minor after 4.1,** in an order kept for now, each
    needing its own triage and design first:
    - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
@@ -107,8 +110,9 @@ unpaced range reads, by the owner's decision of 2026-12-05; a consumer's
 report of a failed read reopens it. The head write to the actor's own
 partition stays unpaced too: no run has seen one outlast the SDK's
 retries. The list metadata touch stays unpaced in rc2 (owner, 2026-12-07,
-replacing the same day's "in rc2"): what the consumer's rc2 run records
-about the throttle decides whether it is paced for 4.1.0 or later.
+replacing the same day's "in rc2"): the warning count from the
+consumer's production logs on rc2 decides whether it is paced for 4.1.0
+or later (step 2 of the plan of record).
 
 The other rows of section 2 are not scheduled. Sections 3 and 4 move only
 when their named trigger fires; none had on 2026-12-07.

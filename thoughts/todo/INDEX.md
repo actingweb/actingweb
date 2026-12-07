@@ -51,8 +51,8 @@ same day): each candidate gets its own triage before it is planned.
 **Where things stand:** `v4.1.0rc1` is on TestPyPI and `master` carries
 nothing after it that changes the library. A consumer runs rc1 in
 production with version history on for its beta testers, and its run on real DynamoDB
-failed nowhere. The version-history plan is `done` and verified; the rc2 plan of step 2
-is `active`. Nothing in this directory blocks 4.1.0: what
+failed nowhere. The version-history plan is `done` and verified; so is the rc2 plan of
+step 2, whose PR is open. Nothing in this directory blocks 4.1.0: what
 follows is what is worth adding before the final.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
@@ -65,7 +65,8 @@ follows is what is worth adding before the final.
    (the purge across items, a limited take that reads its heads once, the
    real lease keeper under test, `create` returning the stored creator);
    Basic auth keeps comparing the stored spelling exactly (owner,
-   2026-12-07). Left: the consumer's suite against the branch, then the PR.
+   2026-12-07). Verified; the consumer's suite on the branch showed nothing
+   new. Left: the PR's review and merge.
 3. **Tag `v4.1.0rc2`**, from the merged PR (`/release`).
 4. **The consumer's check on rc2:** its suite on rc2 and one
    more run on real DynamoDB of the many-small-histories step (takes and

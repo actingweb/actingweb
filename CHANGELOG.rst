@@ -5,6 +5,36 @@ CHANGELOG
 Unreleased
 ----------
 
+CHANGED
+~~~~~~~
+
+- **Removing many items' version history no longer costs two bulk deletes
+  and a read per item.** A purge (``actor.versions.purge()``, a bucket
+  delete, an actor delete, ``actingweb-versions purge``) read and deleted
+  each item's rows in turn, so an actor with many small histories paid
+  two bulk delete requests and a query per item. It now reads the names
+  of every version row in its scope once, deletes them across items in
+  bulk (25 rows a request on DynamoDB, chunks of 1,000 names), and deletes
+  the items' markers last, so an interrupted purge still lists every item
+  that has rows left and a repeat finishes it. **Behavior change:** a
+  purge reads its whole scope before its first delete; one interrupted
+  during that read has deleted nothing, and a repeat reads again.
+- **A take under a version limit no longer reads the item's versions
+  twice while the item is below the limit.** With ``max_versions`` set, a
+  take read the newest id before its write and every version id after it
+  to decide what to trim. It now reads the version ids once, before its
+  write; that read gives the id to mint above and tells whether this take
+  brings the item over the limit. Only then does it read again and trim,
+  as before. A take below the limit costs what an unlimited take costs; a
+  take at the limit makes the same calls as before, though its first read
+  now returns every version id of the item. **Behavior change:** takes
+  that run at the same time and each read fewer versions than the limit
+  all store theirs and trim nothing, so the item can hold more than the
+  limit (two takes at one below it: one more) until its next take, which
+  trims it. Check: code
+  that asserts an item never holds more than ``max_versions`` versions
+  right after concurrent takes.
+
 v4.1.0rc1: December 5, 2026
 ---------------------------
 

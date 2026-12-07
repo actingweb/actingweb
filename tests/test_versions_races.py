@@ -94,6 +94,81 @@ class TestIds:
         assert contents == sorted(["first", BIG, "mine " + BIG])
 
 
+def _after_first_head_read(
+    config: Any, prefix: str, during: Any
+) -> tuple[Any, list[Any]]:
+    """Patch the backend's ``get_range``: after the first read of the head
+    names under ``prefix`` returns, run ``during()`` once."""
+    cls = type(get_property(config))
+    real = cls.get_range
+    ran: list[Any] = []
+
+    def overlapped(self: Any, *a: Any, **k: Any) -> Any:
+        out = real(self, *a, **k)
+        if not ran and k.get("lower") == prefix:
+            ran.append(None)
+            ran[0] = during()
+        return out
+
+    return patch.object(cls, "get_range", overlapped), ran
+
+
+def test_takes_overlapping_below_the_limit_are_trimmed_by_the_next_take() -> None:
+    """AC-8 (thoughts/plans/2026-12-07-4-1-0rc2-fixes.md): two takes that
+    each read N - 1 versions both store theirs and trim nothing; the next
+    take leaves N."""
+    config = versions_config(max_versions=3)
+    actor = new_actor(config)
+    try:
+        item = _store(config, actor).property("p")
+        item.take("one")
+        item.take("two")
+        patcher, ran = _after_first_head_read(
+            config,
+            versions_module.head_prefix("p/p"),
+            lambda: _store(config, actor).property("p").take("other"),
+        )
+        with patcher:
+            item.take("mine")
+        assert ran and ran[0] is not None
+        assert sorted(v.content for v in item) == sorted(
+            ["one", "two", "other", "mine"]
+        )
+        item.take("next")
+        assert len(item.all()) == 3
+    finally:
+        VersionStore(aid(actor), config).purge()
+        actor.delete()
+
+
+def test_limited_takes_reading_the_same_newest_id_get_two_ids() -> None:
+    """AC-18: the twin of the overlap test above on the limited read path;
+    a clock far behind makes both fresh ids sort below the newest."""
+    config = versions_config(max_versions=10)
+    actor = new_actor(config)
+    try:
+        item = _store(config, actor).property("p")
+        item.take("first")
+        patcher, ran = _after_first_head_read(
+            config,
+            versions_module.head_prefix("p/p"),
+            lambda: _store(config, actor).property("p").take(BIG),
+        )
+        lows = iter(
+            ["0000000000001-00000000000000a1", "0000000000001-00000000000000b2"]
+        )
+        with (
+            patcher,
+            patch.object(versions_module, "new_gen", side_effect=lambda: next(lows)),
+        ):
+            mine = item.take("mine " + BIG)
+        assert ran and mine.id != ran[0].id
+        assert sorted(v.content for v in item) == sorted(["first", BIG, "mine " + BIG])
+    finally:
+        VersionStore(aid(actor), config).purge()
+        actor.delete()
+
+
 class TestInFlightBodies:
     def test_remove_all_during_a_spanned_take_leaves_it_readable(
         self, config: Any, actor: Any

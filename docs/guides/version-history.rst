@@ -29,8 +29,10 @@ Turning it on
        # .with_versioning(max_versions=20)  # or keep the newest 20 per item
    )
 
-``max_versions`` is the most versions a take leaves per item, pinned
-versions aside; ``None`` (the default) keeps every version. ``max_bytes``
+``max_versions`` is how many versions a take trims its item to, pinned
+versions aside (takes that run at the same time below it can leave more
+until the item's next take; see "Limits and pins"); ``None`` (the default)
+keeps every version. ``max_bytes``
 (default 2 MiB) is the largest content a version holds, as JSON text; it
 is a ceiling and reserves nothing, and can be at most 3,499,650,000.
 
@@ -271,9 +273,14 @@ hook, so it is not versioned this way.
 Limits and pins
 ===============
 
-With ``max_versions=N`` every take removes the unpinned versions older than
-the newest N of that item, never the version it just wrote. Nothing else
-trims: a lowered limit takes effect at each item's next take.
+With ``max_versions=N`` a take that brings its item over N removes the
+unpinned versions older than the newest N of that item, never the version
+it just wrote. A take decides from the versions it read before storing its
+own: two takes that run at the same time, each reading N - 1 versions,
+both store theirs and trim nothing, so the item holds N + 1 until its next
+take, which trims it to N. Nothing else trims, and there is no way back
+under the limit without a take: a lowered limit takes effect at each
+item's next take.
 
 A take can carry its own limit, higher or lower than the app-wide one
 (``item.take(value, max_versions=5)``). Nothing is stored per item: a take
@@ -366,19 +373,25 @@ What one take costs
 On DynamoDB a take of the current value, the first through a store object
 (``actor.versions`` keeps one per interface), costs three point reads (the
 partition check, the value, the marker), two writes (the marker's
-conditional create and the head), one query (the newest id) and one
-conditional update (the marker). A later take through the same store skips
+conditional create and the head), one query (the newest id, or under a
+limit the item's version ids) and one conditional update (the marker). A later take through the same store skips
 the partition check; a take of passed content skips the value read. A list
 element's take is always of passed content and reads the marker once more
 (a rename may be pending), so it costs what a take of the current value
-costs. Content over 4 KB adds one body row per 350,000 bytes. A limited take
-adds one range read of the item's version ids and, per version older than
-the limit, one point read and its deletes. Versioning a bulk delete of N
-elements costs N takes.
+costs. Content over 4 KB adds one body row per 350,000 bytes. A limited
+take below its limit costs what an unlimited one costs: its query reads the
+item's version ids, which also tell it that nothing is to be trimmed. A
+take that brings the item over the limit reads the version ids once more
+after its write and, per version older than the limit, makes one point
+read and its deletes. Both of its queries return every version id of the
+item, so an item kept at a limit of N reads up to N head names twice per
+take (DynamoDB bills such a read by the stored size of the head rows).
+Versioning a bulk delete of N elements costs N takes.
 
 A worked example: a list element of 4,000,000 bytes taken with
 ``max_versions=20`` through a store already used, with one version to
-trim, is 12 body rows, so 14 writes, 3 point reads, 2 queries, 1 conditional
+trim, is 12 body rows, so 14 writes, 3 point reads, 2 queries (each of the
+item's version ids), 1 conditional
 update and the trimmed version's deletes (its head and its own 12 body
 rows). The body rows are written one at a time to the actor's one version
 partition, about 342 write units each on DynamoDB, and a delete costs what
@@ -386,7 +399,11 @@ the row's write cost, so a take at the limit pays for the content twice.
 Reading the version back is a range read of its body rows (1 MB per page).
 
 Removing a large history costs the same write units as storing it did, from
-one partition, which takes about a megabyte of them a second. On DynamoDB
+one partition, which takes about a megabyte of them a second. A purge (and
+so a bucket or an actor delete) first reads the names of every version row
+in its scope, then deletes them across items in bulk (25 rows a request on
+DynamoDB) and the items' markers last; one interrupted during that first
+read has deleted nothing, and a repeat reads again. On DynamoDB
 ``remove_all()``, a purge and an actor delete pace themselves through a
 throttled table and run until they are done: an on-demand table removed
 80 MB of versions in about a minute and a half. A throttled delete makes

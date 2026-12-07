@@ -100,6 +100,9 @@ PART_HASH_OVER_BYTES = 240
 # Bounded compares (the rule of the callback pending queue, SUB-3).
 CONTENTION_TRIES = 5
 CONTENTION_PAUSE_MAX = 0.025
+# A purge deletes the rows it read in bulk deletes of at most this many
+# names: a bounded statement on PostgreSQL, progress between chunks.
+PURGE_CHUNK = 1000
 # Room kept for the row's key and the backend's own fields when checking
 # whether an item's own row can hold a version's content (AC-60).
 _ROW_OVERHEAD_BYTES = 1024
@@ -850,10 +853,12 @@ class VersionStore:
 
     def purge(self) -> int:
         """Remove every version of the actor, with versioning on or off;
-        return how many versions went. Item by item, then a sweep of what is
-        left, so an interrupted purge has made progress and a repeat
-        finishes. A system store or a partition that is an actor's own id is
-        skipped without a write."""
+        return how many versions went. The scope's rows are read once and
+        deleted across items in chunks, the item markers last, then what a
+        racing take wrote is swept: an interrupted purge keeps the marker of
+        every item that still has rows, and a repeat finishes. A system
+        store or a partition that is an actor's own id is skipped without a
+        write."""
         if (
             not self._actor_id
             or self._actor_id.startswith("_")
@@ -922,27 +927,32 @@ class VersionStore:
                 partition,
             )
             return 0
-        removed = 0
-        for row_name in sorted(markers):
-            scope = row_name[len("vn/") :]
-            names = list(
-                (
-                    db.get_range(
-                        actor_id=partition,
-                        lower=item_prefix(scope),
-                        upper=upper_of(item_prefix(scope)),
-                        keys_only=True,
-                    )
-                    or {}
-                ).keys()
+        # One read of the scope's rows (the probe is that read when there were
+        # no markers), deleted across items in chunks; the markers go last,
+        # so an interrupted purge leaves the marker of every item that still
+        # has rows and a repeat finds it.
+        rows = (
+            rows_base_probe
+            if rows_base_probe is not None
+            else db.get_range(
+                actor_id=partition,
+                lower=row_base,
+                upper=upper_of(row_base),
+                keys_only=True,
             )
-            removed += sum(
-                1 for n in names if "/h/" in n[len(item_prefix(scope)) - 1 :]
+        ) or {}
+        row_names = sorted(rows)
+        removed = sum(1 for n in row_names if _is_head(n))
+        for start in range(0, len(row_names), PURGE_CHUNK):
+            db.batch_delete(
+                actor_id=partition, names=row_names[start : start + PURGE_CHUNK]
             )
-            if names:
-                db.batch_delete(actor_id=partition, names=names)
-            db.batch_delete(actor_id=partition, names=[row_name])
-        # What is left: rows whose marker went first, or never existed.
+        marker_names = sorted(markers)
+        for start in range(0, len(marker_names), PURGE_CHUNK):
+            db.batch_delete(
+                actor_id=partition, names=marker_names[start : start + PURGE_CHUNK]
+            )
+        # What is left: what a take racing the purge wrote meanwhile.
         for base in (row_base, marker_base):
             left = list(
                 (
@@ -1046,6 +1056,21 @@ class _History:
         ids = [n[len(prefix) :] for n in rows if GEN_RE.match(n[len(prefix) :])]
         ids.sort()
         return ids
+
+    def _last_and_count(self, db: Any, partition: str) -> tuple[str | None, int]:
+        """One keys-only read of the item's head names: the last raw id (what
+        a new id is minted above, a malformed one included, as
+        ``get_last_in_range`` gives it) and how many valid ids there are."""
+        prefix = head_prefix(self._scope)
+        rows = (
+            db.get_range(
+                actor_id=partition, lower=prefix, upper=upper_of(prefix), keys_only=True
+            )
+            or {}
+        )
+        tails = [n[len(prefix) :] for n in rows if n.startswith(prefix)]
+        last = max(tails) if tails else None
+        return last, sum(1 for t in tails if GEN_RE.match(t))
 
     def _newest_heads(
         self, db: Any, partition: str, count: int, before: str | None = None
@@ -1268,15 +1293,23 @@ class _History:
             value=encode_marker(Marker(item=list(self._names), newest=None)),
         )
         version_id = ""
+        held = 0  # valid head ids the last read saw (with a limit only)
         for _attempt in range(CONTENTION_TRIES):
-            newest_name = db.get_last_in_range(
-                actor_id=partition,
-                lower=head_prefix(self._scope),
-                upper=upper_of(head_prefix(self._scope)),
-            )
-            newest = (
-                newest_name[len(head_prefix(self._scope)) :] if newest_name else None
-            )
+            if limit is None:
+                newest_name = db.get_last_in_range(
+                    actor_id=partition,
+                    lower=head_prefix(self._scope),
+                    upper=upper_of(head_prefix(self._scope)),
+                )
+                newest = (
+                    newest_name[len(head_prefix(self._scope)) :]
+                    if newest_name
+                    else None
+                )
+            else:
+                # One read of the head names tells both the id to mint above
+                # and whether this take brings the item over its limit.
+                newest, held = self._last_and_count(db, partition)
             version_id = next_id_above(newest, new_gen())
             for name, part in zip(
                 body_names(self._scope, version_id, len(parts)), parts, strict=True
@@ -1305,7 +1338,9 @@ class _History:
                 self._names,
                 e,
             )
-        if limit is not None:
+        # Below the limit as read, nothing to trim. Takes that overlap below
+        # it can leave more than ``limit`` until the next take (VHS-5).
+        if limit is not None and held + 1 > limit:
             try:
                 self._trim(db, partition, limit, keep=version_id)
             except DbError as e:  # folds DbError: stored; next take trims

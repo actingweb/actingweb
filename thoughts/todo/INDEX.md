@@ -66,7 +66,7 @@ follows is what is worth adding before the final.
    real lease keeper under test, `create` returning the stored creator);
    Basic auth keeps comparing the stored spelling exactly (owner,
    2026-12-07). Verified; the consumer's suite on the branch showed nothing
-   new. Left: the PR's review and merge.
+   new. Left: Emm tests the branch; on the owner's go, `/release` on this branch, then merge.
 3. **Tag `v4.1.0rc2`**, from the merged PR (`/release`).
 4. **The consumer's check on rc2:** its suite on rc2 and one
    more run on real DynamoDB of the many-small-histories step (takes and

@@ -8,19 +8,36 @@ submission form.
 `thoughts/plans/2026-11-15-3-16-release-validation.md` did the other two on
 2026-11-18 (a real MCP client against the quickstart, and the Agent Skill
 in a fresh consumer session with Claude Code and Codex); its research note
-has the outcome. What is left waits on Read the Docs serving 4.0.0 as
-`stable`. The `v4.0.0` tag is pushed, but on 2026-12-01 `stable` still
-built 3.15.1 (`c056126`) and Read the Docs listed no `v4.0.0` version; check
-with `curl -s "https://readthedocs.org/api/v3/projects/actingweb/versions/?limit=100"`
-(the `stable` identifier is the `v4.0.0` commit, `bc78c9d`) or the page
-title at `https://actingweb.readthedocs.io/en/stable/`.
+has the outcome. What is left waited on Read the Docs serving 4.0.0 as
+`stable`, and it does: checked 2026-12-06, the `stable` identifier is the
+`v4.0.0` commit (`bc78c9d`) and the page title at
+`https://actingweb.readthedocs.io/en/stable/` says 4.0.0.
 
-## 1. Submit to Context7
+## 1. Refresh the Context7 index with the settings applied
 
 Context7 is the third-party doc-indexing service AI coding tools query for
 library documentation. The owner has an account and the `context7-admin` MCP
-server is connected (teamspace "Personal", no libraries yet). **Action:** add
-and claim `actingweb` once Read the Docs' `stable` serves 4.0.0, so Context7 indexes the 4.0 docs and not 3.15's; the steps are in
-`thoughts/plans/2026-11-15-3-16-release-validation.md`, "After the tag". Note that checking whether it
-is *already* listed by fetching `context7.com/actingweb/actingweb` proves
-nothing: that host returns 200 for any made-up path.
+server is connected (teamspace "Personal").
+
+Done on 2026-12-07, on the owner's instruction:
+
+- the repository was submitted (`add_library`, library id
+  `/actingweb/actingweb`, branch `master`);
+- the claim was verified after `context7.json` merged (PR #199); the
+  teamspace owns the library;
+- the settings were set in the dashboard configuration
+  (`update_library_config`): title, description, the Read the Docs link,
+  and `thoughts`, `tests`, `.claude`, `.github` and `scripts` excluded,
+  with `CHANGELOG.rst`, `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.rst` and
+  `SECURITY.md`. What is left to index: `docs/`, `examples/`, `skills/`,
+  `actingweb/` and `README.rst`.
+
+**Left:** the first parse (502 files, started before the settings were
+set) was still running, and a refresh is refused while it runs. When
+`get_library` shows `state: complete`: `refresh_library`, wait for it, and
+read the result (snippet count, the benchmark score, and that nothing from
+`thoughts/` is served). Then delete this file and its index row.
+
+Checking whether the library is listed by fetching
+`context7.com/actingweb/actingweb` proves nothing: that host returns 200 for
+any made-up path. Use `get_library`.

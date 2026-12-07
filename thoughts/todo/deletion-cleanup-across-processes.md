@@ -8,9 +8,9 @@ minor.
 ## The two hooks share nothing durable
 
 `actor_deleted` runs once: `finish_deletion` sets `hook_fired` on the
-tombstone after it (`deletion_finish.py:176`). A deletion finished later by
+tombstone after it (`deletion_finish.finish_deletion`). A deletion finished later by
 another process, or by `actingweb-deletions resume` (which passes
-`hooks=None`, `maintenance/deletions.py:254`, and says so in its output),
+`hooks=None`, `maintenance/deletions.py`, and says so in its output),
 does not run it again. `actor_deleted_complete` receives the actor id and
 the tombstone's `hook_kwargs`, which only the library writes (the reason of
 a replacement, `oauth2.py:2101`).

@@ -15,8 +15,8 @@ store calls. What that leaves:
   write leaves a duplicate version, and at the limit that take has already
   trimmed an older one.
 - **Attributes and properties.** Corrected 2026-11-30: an attribute has
-  `conditional_update_attr`, and the plan adds `replace_if_equal` for a
-  property, so these too lose no value. The cost is the same duplicate
+  `conditional_update_attr` and a property has `replace_if_equal`, so
+  these too lose no value. The cost is the same duplicate
   version after a lost swap. Only a plain write-back still overwrites a
   writer in between.
 

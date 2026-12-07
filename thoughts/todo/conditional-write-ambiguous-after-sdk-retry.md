@@ -32,9 +32,13 @@ request whose write actually landed on the server:
 3. The retry's condition now fails against the row the first attempt already
    wrote (`ConditionalCheckFailedException`).
 4. PynamoDB raises `PutError`/`DeleteError` with that cause.
-5. ActingWeb maps it to `False` — `create_if_not_exists()` at
-   `actingweb/db/dynamodb/property.py:588-593`,
-   `delete_if_value_equals()` at `:612-617`.
+5. ActingWeb maps it to `False` — `create_if_not_exists()` and
+   `delete_if_value_equals()` in `actingweb/db/dynamodb/property.py`.
+   In `{actor_id}$ver` and `{actor_id}$aux` the library sends a throttled
+   write again itself (`_paced_write`), with the same outcome when an
+   earlier attempt of the SDK's landed. What a `False` means for a
+   version write is stated in the version-history plan's Failure
+   Scenarios; this todo is about the list writes below.
 
 The mutators read that `False` as "someone else won", not "I won, on the
 attempt whose response I never saw":

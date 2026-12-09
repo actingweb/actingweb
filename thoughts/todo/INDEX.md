@@ -40,27 +40,24 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ## Plan of record
 
-**As of 2026-12-09, with the release PR of 4.1.0.** The current hypothesis
+**As of 2026-12-09, after the `v4.1.0` tag.** The current hypothesis
 of what happens in what order, not a commitment: rewrite it when a step
 lands, a trigger fires or the owner changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
-It names rows by file; the detail stays in the files. The order in step 3
+It names rows by file; the detail stays in the files. The order in step 2
 is kept for now (owner, 2026-12-07): each candidate gets its own triage
 before it is planned.
 
-**Where things stand:** 4.1.0 is `v4.1.0rc2` renamed, in a version-only
-release PR (owner, 2026-12-09): a consumer ran rc2 in production from
-2026-12-07 with nothing to report, and the list metadata touch stays as
-it is (below). `master` carries nothing after the rc2 tag that changes
-the library. Nothing in this directory blocks 4.1.0.
+**Where things stand:** `v4.1.0` is on PyPI (tagged 2026-12-09 from PR
+#203): `v4.1.0rc2` renamed, no library change. `master` carries nothing
+after the tag that changes the library. Nothing here is scheduled for a
+patch; what follows is the minor after 4.1.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
-   Independent of the release.
-2. **4.1.0:** the release PR merged with CI green on both backends, then
-   the tag `v4.1.0` on its merge commit.
-3. **Candidates for the minor after 4.1,** in an order kept for now, each
+   Independent of any release.
+2. **Candidates for the minor after 4.1,** in an order kept for now, each
    needing its own triage and design first:
    - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
      with the consumer's numbers in hand: sharing reads leaves the writes;
@@ -82,14 +79,14 @@ the library. Nothing in this directory blocks 4.1.0.
      ([verify-orphans-subscription-tables](verify-orphans-subscription-tables.md));
    - [write-with-a-version-in-one-transaction](write-with-a-version-in-one-transaction.md)
      when the two-call form is shown to hurt.
-4. **Waits with a known end:**
+3. **Waits with a known end:**
    [attribute-list-old-layout-removal](attribute-list-old-layout-removal.md)
    once the deployments that matter report no old-layout list;
    [dynamodb-chain-id-gsi](dynamodb-chain-id-gsi.md) on its WARNING;
    [drop-python-3-11-after-eol](drop-python-3-11-after-eol.md) in October
    2027.
 
-**Left as they are for 4.1.0**
+**Left as they are in 4.1.0**
 ([dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)): the
 unpaced range reads, by the owner's decision of 2026-12-05; a consumer's
 report of a failed read reopens it. The head write to the actor's own

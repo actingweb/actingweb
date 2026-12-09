@@ -5,81 +5,19 @@ CHANGELOG
 Unreleased
 ----------
 
-v4.1.0rc2: December 7, 2026
----------------------------
+v4.1.0: December 9, 2026
+------------------------
 
 .. note::
 
    **4.1 is a minor release with a migration guide: read**
    ``docs/migration/v4.1.rst`` **("Start here") before upgrading.** This is
-   a release candidate, published to TestPyPI.
-
-CHANGED
-~~~~~~~
-
-- **Removing many items' version history no longer costs two bulk deletes
-  and a read per item.** A purge (``actor.versions.purge()``, a bucket
-  delete, an actor delete, ``actingweb-versions purge``) read and deleted
-  each item's rows in turn, so an actor with many small histories paid
-  two bulk delete requests and a query per item. It now reads the names
-  of every version row in its scope once, deletes them across items in
-  bulk (25 rows a request on DynamoDB, chunks of 1,000 names), each
-  version's head before its content rows, and deletes the items' markers
-  last, so an interrupted purge still lists every item that has rows
-  left, every version it lists is readable, and a repeat finishes it (a
-  take racing the purge's last sweep can still leave its version listed
-  without its content, or rows without a marker; the next purge removes
-  them). **Behavior change:** a
-  purge reads its whole scope before its first delete; one interrupted
-  during that read has deleted nothing, and a repeat reads again.
-- **A take under a version limit no longer reads the item's versions
-  twice while the item is below the limit.** With ``max_versions`` set, a
-  take read the newest id before its write and every version id after it
-  to decide what to trim. It now reads the version ids once, before its
-  write; that read gives the id to mint above and tells whether this take
-  brings the item over the limit. Only then does it read again and trim,
-  as before. A take below the limit makes the calls an unlimited take
-  makes, though its one query returns every version id of the item; a
-  take at the limit makes the same calls as before, though its first read
-  now returns every version id of the item. A fault in that read fails
-  the take before it stores a version, as a fault in the newest-id read
-  did; a fault in the read after the write is still logged and the next
-  take trims. **Behavior change:** takes
-  that run at the same time and each read fewer versions than the limit
-  all store theirs and trim nothing, so the item can hold more than the
-  limit (two takes at one below it: one more) until its next take, which
-  trims it. Check: code
-  that asserts an item never holds more than ``max_versions`` versions
-  right after concurrent takes.
-
-FIXED
-~~~~~
-
-- **A programmatic create returned the creator as passed, not as
-  stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
-  creator such as ``Ann@Example.COM`` stored ``ann@example.com``, but the
-  returned actor's ``.creator`` and the ``actor_created`` hook still had
-  the spelling passed: not what a later load returns, nor (with
-  ``with_unique_creator()``) what the creator record holds, and Basic auth
-  refused it. ``create`` now holds the stored spelling (a value
-  with ``@`` lowercased, any other non-empty value as passed, an empty
-  one the default creator) from the start.
-  **Behavior change:** the returned ``.creator`` and the hook's
-  ``actor.creator`` are lowercase for a creator with ``@`` and capitals,
-  and so is any value a hook copies from it (an ``email`` property used for
-  reverse lookup matches values exactly). Basic auth still accepts only
-  the stored spelling. ``POST /`` is unchanged: it already lowercased the
-  creator before creating. Check: code that compares the returned creator
-  with its input.
-
-v4.1.0rc1: December 5, 2026
----------------------------
-
-.. note::
-
-   **4.1 is a minor release with a migration guide: read**
-   ``docs/migration/v4.1.rst`` **("Start here") before upgrading.** This is
-   a release candidate, published to TestPyPI.
+   the consolidated release: it supersedes ``v4.1.0rc1`` and ``v4.1.0rc2``,
+   whose separate sections have been merged here. Changes that existed
+   only between the release candidates (what rc2 changed in the purge and
+   the take that rc1 introduced) are not listed, since no release before
+   4.1.0 had them; the history of each candidate is in the git log for
+   ``CHANGELOG.rst``.
 
 CHANGED
 ~~~~~~~
@@ -247,6 +185,23 @@ FIXED
   on from there. Check the timeout of a request that deletes many
   megabytes: it can now outlast the gateway in front of it and still
   finish. PostgreSQL is unchanged.
+
+- **A programmatic create returned the creator as passed, not as
+  stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
+  creator such as ``Ann@Example.COM`` stored ``ann@example.com``, but the
+  returned actor's ``.creator`` and the ``actor_created`` hook still had
+  the spelling passed: not what a later load returns, nor (with
+  ``with_unique_creator()``) what the creator record holds, and Basic auth
+  refused it. ``create`` now holds the stored spelling (a value
+  with ``@`` lowercased, any other non-empty value as passed, an empty
+  one the default creator) from the start.
+  **Behavior change:** the returned ``.creator`` and the hook's
+  ``actor.creator`` are lowercase for a creator with ``@`` and capitals,
+  and so is any value a hook copies from it (an ``email`` property used for
+  reverse lookup matches values exactly). Basic auth still accepts only
+  the stored spelling. ``POST /`` is unchanged: it already lowercased the
+  creator before creating. Check: code that compares the returned creator
+  with its input.
 
 v4.0.0: December 1, 2026
 ------------------------

@@ -53,7 +53,21 @@ on a throttle the SDK gives up on:
   next rank-counting mutation or `compact()` (the warning's text, in
   `_v2_touch_metadata`). Decide on the count of that warning in the
   consumer's production logs on rc2, which it reports when 4.1.0 comes
-  up. What the review found, for whoever builds it:
+  up. An interim count on 2026-12-08
+  ([`../research/2026-12-08-emm-advisory-metadata-touch-count-in-production.md`](../research/2026-12-08-emm-advisory-metadata-touch-count-in-production.md)):
+  none of either "advisory metadata touch" warning in 1,051 write
+  requests on rc1 and 209 on rc2 (ten hours, mostly overnight), and none
+  since 2026-11-20. No throttling was seen, so the fault path was not
+  exercised. The recount after a full working day on rc2, 2026-12-09
+  ([`../research/2026-12-09-emm-advisory-metadata-touch-full-day-recount.md`](../research/2026-12-09-emm-advisory-metadata-touch-full-day-recount.md)):
+  still none, from the rc2 deploy of 2026-12-07 21:13 UTC to 2026-12-09
+  09:39, over 1,070 write requests and at most 488 touches (the
+  `UpdateItem` calls on the properties table, all of them compare-and-swap
+  writes), and no throttle on any table. At this consumer's load the touch
+  is not throttled; what a throttled touch does is known only from the
+  staged run and the code. Owner, 2026-12-09: the touch stays unpaced
+  in 4.1.0; a consumer's report of the warning in production reopens it. What the review
+  found, for whoever builds it:
   - 66 of the 68 throttled touches came from `update_by_handle`, whose
     touch moves only `updated_at`.
   - `update_where` and `remove_where` touch once per matched item, and

@@ -40,42 +40,27 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ## Plan of record
 
-**As of 2026-12-07, after the `v4.1.0rc2` tag.** The current hypothesis
+**As of 2026-12-09, with the release PR of 4.1.0.** The current hypothesis
 of what happens in what order, not a commitment: rewrite it when a step
 lands, a trigger fires or the owner changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
-It names rows by file; the detail stays in the files. The order in step 4
+It names rows by file; the detail stays in the files. The order in step 3
 is kept for now (owner, 2026-12-07): each candidate gets its own triage
 before it is planned.
 
-**Where things stand:** `v4.1.0rc2` is on TestPyPI (tagged 2026-12-07
-from PR #201, the plan
-[`../plans/2026-12-07-4-1-0rc2-fixes.md`](../plans/2026-12-07-4-1-0rc2-fixes.md),
-`done` and verified): the purge across items, a limited take that reads
-its heads once, `create` returning the stored creator, the real lease
-keeper under test. A consumer tested the branch before the tag (its full
-suite on PostgreSQL and its DynamoDB lane, nothing new) and pins rc2 for
-its own release. `master` carries nothing after the tag that changes the
-library. Nothing in this directory blocks 4.1.0: what follows is what is
-worth adding before the final.
+**Where things stand:** 4.1.0 is `v4.1.0rc2` renamed, in a version-only
+release PR (owner, 2026-12-09): a consumer ran rc2 in production from
+2026-12-07 with nothing to report, and the list metadata touch stays as
+it is (below). `master` carries nothing after the rc2 tag that changes
+the library. Nothing in this directory blocks 4.1.0.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
    Independent of the release.
-2. **The consumer's beta on rc2:** the consumer runs rc2 in production
-   from 2026-12-07 and, when 4.1.0 comes up, reports how often its logs
-   show "advisory metadata touch hit a backend fault after the item write
-   committed". That count, not a staged run, decides whether the metadata
-   touch of [dynamodb-throttle-pacing-gaps](dynamodb-throttle-pacing-gaps.md)
-   is paced for 4.1.0 or later: a missed touch leaves `updated_at` or the
-   advisory `count_hint` stale until a later mutation. The staged run on
-   real DynamoDB was cancelled (owner, 2026-12-07): call counts are exact
-   on DynamoDB Local, and a staged run's throttle times measure its own
-   load.
-3. **4.1.0:** rc2 renamed, in a version-only PR, when the owner calls the
-   consumer's beta long enough and step 2 has been decided.
-4. **Candidates for the minor after 4.1,** in an order kept for now, each
+2. **4.1.0:** the release PR merged with CI green on both backends, then
+   the tag `v4.1.0` on its merge commit.
+3. **Candidates for the minor after 4.1,** in an order kept for now, each
    needing its own triage and design first:
    - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
      with the consumer's numbers in hand: sharing reads leaves the writes;
@@ -97,7 +82,7 @@ worth adding before the final.
      ([verify-orphans-subscription-tables](verify-orphans-subscription-tables.md));
    - [write-with-a-version-in-one-transaction](write-with-a-version-in-one-transaction.md)
      when the two-call form is shown to hurt.
-7. **Waits with a known end:**
+4. **Waits with a known end:**
    [attribute-list-old-layout-removal](attribute-list-old-layout-removal.md)
    once the deployments that matter report no old-layout list;
    [dynamodb-chain-id-gsi](dynamodb-chain-id-gsi.md) on its WARNING;
@@ -109,10 +94,11 @@ worth adding before the final.
 unpaced range reads, by the owner's decision of 2026-12-05; a consumer's
 report of a failed read reopens it. The head write to the actor's own
 partition stays unpaced too: no run has seen one outlast the SDK's
-retries. The list metadata touch stays unpaced in rc2 (owner, 2026-12-07,
-replacing the same day's "in rc2"): the warning count from the
-consumer's production logs on rc2 decides whether it is paced for 4.1.0
-or later (step 2 of the plan of record).
+retries. The list metadata touch stays unpaced in 4.1.0 (owner,
+2026-12-09): the consumer's production logs showed neither of its
+warnings, and its tables no throttling, on rc1 and rc2, a full working
+day on rc2 included. A consumer's report of the warning in production
+reopens it.
 
 The other rows of section 2 are not scheduled. Sections 3 and 4 move only
 when their named trigger fires; none had on 2026-12-07.
@@ -130,7 +116,7 @@ present.
 | [A write together with a version of what it replaces, in one transaction](write-with-a-version-in-one-transaction.md) | "Edit with history" and "restore" stop being two store calls: no duplicate version after a lost swap, and no property or attribute value overwritten unversioned | Filed 2026-11-27 with the removal of the restore phase from the version-history plan; the removed design is the start. Build it when the two-call form is shown to hurt |
 | [A batch take for version history](versions-batch-take.md) | A bulk delete that keeps its elements recoverable shares its reads instead of paying six to nine store calls per element | Filed 2026-11-27 from a consumer's review. Measured on real DynamoDB 2026-12-07: 500 takes in 150 s, no throttle |
 | [Export and import of an actor's versions](versions-export-import.md) | A per-actor backup carries history without the consumer writing version rows by name | Filed 2026-11-27 from a consumer's review; the 4.1 guide covers the manual way |
-| [DynamoDB throttle pacing: what 4.1 leaves unpaced](dynamodb-throttle-pacing-gaps.md) | A removal or a large attribute list on a throttled table stops needing a repeated call | Filed 2026-12-05 from the version-history plan's iterations 23 to 33; range reads kept unpaced for 4.1.0rc1 by the owner, to revisit on a consumer's report. A consumer runs rc1 in production since 2026-12-06 with history on for its beta testers; no report so far. Its run of rc1 on real DynamoDB on 2026-12-07 failed nowhere; the list metadata touch took 68 throttles and logged 6 missed touches |
+| [DynamoDB throttle pacing: what 4.1 leaves unpaced](dynamodb-throttle-pacing-gaps.md) | A removal or a large attribute list on a throttled table stops needing a repeated call | Filed 2026-12-05 from the version-history plan's iterations 23 to 33; range reads kept unpaced for 4.1.0rc1 by the owner, to revisit on a consumer's report. A consumer runs rc1 in production since 2026-12-06 with history on for its beta testers; no report so far. Its run of rc1 on real DynamoDB on 2026-12-07 failed nowhere; the list metadata touch took 68 throttles and logged 6 missed touches. Its production logs showed no missed touch and its tables no throttling on rc2 up to 2026-12-09, a full working day included; the touch stays unpaced in 4.1.0 (owner, 2026-12-09), to revisit on a report of the warning |
 | [List items: an append that creates nothing, a TTL, retained generations](list-items-conditional-create-ttl-and-retained-bodies.md) | Comments and versioning on lists without application workarounds | Additive; each needs a design (creation path, body-row expiry, a locating field) |
 | [Vouching and adoption follow-ups](marking-and-adoption-followups.md) | Unmarked actors with no sign-in left alone, peers told of a clean, the bridge's vouch bound to its address | Left by the 2026-11-19 plan; each needs a definition or a protocol answer first |
 | [Deleting a client leaves other local actors' connections](client-deletion-leaves-other-actors-connections.md) | Ends the up-to-an-hour of access other actors keep after an SDK client's owner deletes it, and the inert rows it leaves | Found by the 2026-11-04 client-deletion audit (D2); server-local only. Needs a choice between a client check at token validation and a client-to-actors index |

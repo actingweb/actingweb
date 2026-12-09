@@ -16,8 +16,9 @@ v4.1.0: December 9, 2026
    whose separate sections have been merged here. Changes that existed
    only between the release candidates (what rc2 changed in the purge and
    the take that rc1 introduced) are not listed, since no release before
-   4.1.0 had them; the history of each candidate is in the git log for
-   ``CHANGELOG.rst``.
+   4.1.0 had them; what they left of interest to an application is under
+   ADDED, in the version-history entry. Each candidate's own section is in
+   ``CHANGELOG.rst`` at its tag (``v4.1.0rc1``, ``v4.1.0rc2``).
 
 CHANGED
 ~~~~~~~
@@ -108,7 +109,16 @@ ADDED
   kept up on every property write, which ``check_ready()`` requires on every
   PostgreSQL deployment (CHANGED above). Turn versioning on only when
   every process runs 4.1: a 4.0.x process deletes an actor without its
-  versions. See ``docs/migration/v4.1.rst``.
+  versions. See ``docs/migration/v4.1.rst``. Two things to know about the
+  limits (they are what ``v4.1.0rc2`` changed from ``v4.1.0rc1``): with
+  ``max_versions`` set, a take trims only when it brings the item over the
+  limit, so takes that run at the same time and each read fewer versions
+  than the limit all store theirs, and the item can hold more than the
+  limit (two takes at one below it: one more) until its next take, which
+  trims it; and a purge (``actor.versions.purge()``, a bucket delete, an
+  actor delete, ``actingweb-versions purge``) reads its whole scope before
+  its first delete, so one interrupted during that read has deleted
+  nothing, and a repeat reads again.
 - **A version listing can be bounded and paged.** ``all(limit=n)``
   returns the newest ``n`` versions (1 to 1,000) reading about ``n`` head
   rows, whatever the history's length; ``all(limit=n, before=id)`` returns
@@ -185,7 +195,6 @@ FIXED
   on from there. Check the timeout of a request that deletes many
   megabytes: it can now outlast the gateway in front of it and still
   finish. PostgreSQL is unchanged.
-
 - **A programmatic create returned the creator as passed, not as
   stored.** ``ActorInterface.create()`` and ``Actor.create()`` with a
   creator such as ``Ann@Example.COM`` stored ``ann@example.com``, but the

@@ -505,6 +505,7 @@ class Attributes:
         ttl_seconds: int | None = None,
         *,
         strict: bool = False,
+        clear_ttl: bool = False,
     ) -> bool:
         """Conditionally update an attribute only if current data matches old_data.
 
@@ -519,6 +520,9 @@ class Attributes:
                 Unlike ``set_attr`` it never re-creates a row that is gone.
             strict: Raise ``DbError`` on a store fault (4.0). The default is
                 ``False``, unlike the reads' ``strict=True``: see Returns.
+            clear_ttl: Remove the row's storage TTL in the same write (4.2),
+                so a row that was given one is kept. ``ttl_seconds``, when
+                given, wins.
 
         Returns:
             True if update succeeded (current matched old_data), False otherwise.
@@ -544,8 +548,9 @@ class Attributes:
                 chained to the backend's exception. The write may or may not
                 have landed; read the row before repeating it.
             TypeError: also when a custom backend's
-                ``conditional_update_attr`` does not take ``strict``; the
-                message says what to add.
+                ``conditional_update_attr`` does not take ``strict`` (or
+                ``clear_ttl``, when it is asked for); the message says what
+                to add.
         """
         if not self.actor_id or not self.bucket or not name:
             return False
@@ -557,6 +562,18 @@ class Attributes:
         ttl_kwargs: dict[str, Any] = (
             {"ttl_seconds": ttl_seconds} if ttl_seconds is not None else {}
         )
+        if clear_ttl and ttl_seconds is None:
+            accepted = inspect.signature(self.dbprop.conditional_update_attr).parameters
+            if "clear_ttl" not in accepted and not any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values()
+            ):
+                raise TypeError(
+                    f"{type(self.dbprop).__name__}.conditional_update_attr() "
+                    "does not support clear_ttl=True: add a keyword "
+                    "'clear_ttl: bool = False' that removes the row's TTL "
+                    "(see docs/reference/database-backends.rst)"
+                )
+            ttl_kwargs["clear_ttl"] = True
         if strict:
             # Asked before the call, by signature: catching the backend's
             # TypeError would also catch the one strict raises for a value

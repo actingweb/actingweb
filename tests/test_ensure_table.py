@@ -191,3 +191,42 @@ class TestFluentApi:
         assert _ensure.auto_create_enabled() is False
         app.with_dynamodb(auto_create_tables=True)
         assert _ensure.auto_create_enabled() is True
+
+
+class TestTtlWarning:
+    """4.2 (AC-107): creating the attributes table says that TTL is off."""
+
+    def test_creating_the_attributes_table_warns_about_ttl(self, caplog):
+        model = make_fake_model(name="test_attributes", exists=False)
+        with mock.patch.object(_ensure, "_is_attributes_table", return_value=True):
+            with caplog.at_level("WARNING"):
+                _ensure.ensure_table(model)  # type: ignore[arg-type]
+        warnings = [r for r in caplog.records if "ttl_timestamp" in r.message]
+        assert len(warnings) == 1
+        assert "test_attributes" in warnings[0].message
+
+    def test_no_warning_when_the_table_existed(self, caplog):
+        model = make_fake_model(name="test_attributes", exists=True)
+        with mock.patch.object(_ensure, "_is_attributes_table", return_value=True):
+            with caplog.at_level("WARNING"):
+                _ensure.ensure_table(model)  # type: ignore[arg-type]
+        assert not [r for r in caplog.records if "ttl_timestamp" in r.message]
+
+    def test_no_warning_for_another_table(self, caplog):
+        model = make_fake_model(name="test_actors", exists=False)
+        with caplog.at_level("WARNING"):
+            _ensure.ensure_table(model)  # type: ignore[arg-type]
+        assert not [r for r in caplog.records if "ttl_timestamp" in r.message]
+
+    def test_no_warning_when_creation_is_disabled(self, caplog, monkeypatch):
+        monkeypatch.setenv("AWS_DB_AUTO_CREATE_TABLES", "false")
+        model = make_fake_model(name="test_attributes", exists=False)
+        with mock.patch.object(_ensure, "_is_attributes_table", return_value=True):
+            with caplog.at_level("WARNING"):
+                _ensure.ensure_table(model)  # type: ignore[arg-type]
+        assert not [r for r in caplog.records if "ttl_timestamp" in r.message]
+
+    def test_the_real_attribute_model_is_the_attributes_table(self):
+        from actingweb.db.dynamodb.attribute import Attribute
+
+        assert _ensure._is_attributes_table(Attribute)

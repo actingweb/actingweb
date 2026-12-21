@@ -209,6 +209,12 @@ an idempotency key) where a read-then-write would let two requests both win.
   name over with ``conditional_update_attr(name, old_data=<the data you read>,
   new_data=<the new ask>, ttl_seconds=...)``: a compare-and-swap, so only one caller
   replaces a given stale ask.
+- **Keeping a row that has a TTL** (4.2). ``conditional_update_attr(name,
+  old_data=..., new_data=..., clear_ttl=True)`` removes the row's TTL in the same
+  compare-and-swap, for an ask that has been accepted and must now outlive its
+  deadline. ``ttl_seconds``, when given too, wins. A custom backend whose
+  ``conditional_update_attr`` has no ``clear_ttl`` keyword raises ``TypeError``
+  naming it, only when the keyword is asked for.
 - A fault raises ``DbError`` (the integrations answer 503). A missing ``name`` raises
   ``ValueError``.
 - Do not use it on names an untrusted party chooses, in a bucket where an expired row

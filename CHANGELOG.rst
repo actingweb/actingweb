@@ -126,6 +126,21 @@ ADDED
   ``actor_deletion_begun`` hook, start-up logs one WARNING. See
   ``docs/reference/actor-deletion.rst``, "Deferred deletion (4.2)", and
   ``docs/migration/v4.2.rst``, "Deferred deletion".
+- **An attribute's TTL can be removed through the bucket wrapper.** Both
+  backends could clear a row's TTL in a conditional update, but
+  ``Attributes.conditional_update_attr`` did not take the keyword, so an
+  application had to call the backend. It now takes the keyword-only
+  ``clear_ttl`` and passes it on only when set, so a custom backend written
+  before it keeps working for every other call (one that lacks it raises
+  ``TypeError`` naming it when it is asked for). ``ttl_seconds``, given too,
+  wins.
+- **Creating the DynamoDB attributes table now warns that TTL is off.** The
+  library creates the table when it is missing but cannot enable TTL on it,
+  and nothing said so: expired tokens and markers then stayed for ever.
+  **Behavior change:** the start-up that creates the attributes table logs
+  one WARNING naming the table and ``ttl_timestamp``; a table that existed,
+  or a deployment with table creation off, logs nothing new. Check: a log
+  alert on WARNING lines at a first start.
 - **The demo can defer its deletions.** ``DEMO_DEFERRED_DELETION=true`` in
   ``examples/demo`` turns the setting on and finishes each deletion in a
   background thread; its web UI shows the reason of a refused deletion.

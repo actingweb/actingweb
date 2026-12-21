@@ -718,8 +718,8 @@ Changed criteria say so; the feature document has the original wording.
 | AC-103 | 2 | `tests/test_deletion_begin.py::TestBegin::test_a_marker_of_an_earlier_finished_deletion_runs_every_step` | Passing |
 | AC-104 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_park_that_faults_in_the_sign_in_creates_nothing` | Passing |
 | AC-105 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_marker_holds_no_email_after_the_park` and `tests/test_closed_account_auth.py::test_no_answer_names_a_creator` | Passing |
-| AC-106 | 3 | `tests/test_conditional_update_attr.py::test_the_wrapper_clears_a_ttl` | Not run |
-| AC-107 | 3 | `tests/test_ensure_table.py::test_creating_the_attributes_table_warns_about_ttl` (DynamoDB) | Not run |
+| AC-106 | 3 | `tests/test_conditional_update_attr.py::TestClearTtl::test_the_wrapper_clears_a_ttl` | Passing |
+| AC-107 | 3 | `tests/test_ensure_table.py::TestTtlWarning::test_creating_the_attributes_table_warns_about_ttl` (DynamoDB) | Passing |
 
 ## Spec Delta
 
@@ -1637,7 +1637,15 @@ message; not in the inbound report. Checked against the tree at `1253563`:
 - [ ] Run the contract's `### Checks` fast tier verbatim
 - [ ] Full tier, both backends, before the phase's commit
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+Notes (2026-12-21): red first on both items (the wrapper raised
+`TypeError` for `clear_ttl`; the warning test failed on its count once
+`_is_attributes_table` existed as a stub). The warning tests patch
+`_is_attributes_table` around a fake model, and one more test checks that
+the real `Attribute` model is the one it names. The failure scenario's
+custom backend is
+`tests/test_conditional_update_attr.py::TestClearTtl::test_a_backend_without_the_keyword_is_not_passed_it`.
 
 ---
 

@@ -2599,26 +2599,40 @@ class MCPHandler(BaseHandler):
             client_info=self._resolve_live_client_info(actor_id),
         )
 
-    def _race_winner(self, actor_id: str) -> bool:
-        """Whether a concurrent request finished creating ``actor_id``: the
-        row exists, carries its marker, and is not being deleted. An unmarked
-        row is a create whose marker write failed and whose rollback did too;
-        a tombstoned one is mid-deletion."""
+    def _race_winner(self, actor_id: str) -> Any:
+        """The actor a concurrent request finished creating as ``actor_id``,
+        or None: the row exists, carries its marker, is not closed and is
+        not being deleted. An unmarked row is a create whose marker write
+        failed and whose rollback did too; a tombstoned one is mid-deletion.
+        The closed check is repeated on the row read after the tombstone, so
+        a park between the two is not handed out."""
         from ..db.creator_rules import is_parked
         from ..deletion import DeletionStatus, read_tombstone
 
         winner = _load_actor(actor_id, self.config)  # closed: checked
         if not winner.id or winner.store is None or not winner.store.loaded:
-            return False
+            return None
         if is_parked(winner.creator):
-            return False
+            return None
         if not winner.store.auth_method:
-            return False
+            return None
         # Strict (the K rule): an unreadable tombstone store raises DbError,
         # answered 503, rather than counting a possibly mid-deletion row as
         # the winner.
         status, _ = read_tombstone(actor_id, self.config)
-        return status != DeletionStatus.DELETED
+        if status == DeletionStatus.DELETED:
+            return None
+        # Read again after the tombstone: a begin writes its marker and then
+        # parks, so a park after the tombstone read shows only here.
+        fresh = _load_actor(actor_id, self.config)  # closed: checked
+        if (
+            not fresh.id
+            or fresh.store is None
+            or not fresh.store.loaded
+            or is_parked(fresh.creator)
+        ):
+            return None
+        return fresh
 
     def _get_or_create_actor(
         self,
@@ -2693,11 +2707,9 @@ class MCPHandler(BaseHandler):
                         f"Successfully created ActingWeb actor {actor_id} for OAuth2 user {user_email}"
                     )
                     core_actor = _load_actor(actor_id, self.config)  # closed: internal
-                elif self._race_winner(actor_id):
-                    # A concurrent request created it first.
-                    core_actor = _load_actor(actor_id, self.config)  # closed: checked
                 else:
-                    core_actor = None
+                    # A concurrent request created it first, or None.
+                    core_actor = self._race_winner(actor_id)
                 if core_actor is None or not core_actor.id:
                     logger.error(f"Failed to create ActingWeb actor {actor_id}")
                     return None

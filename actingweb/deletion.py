@@ -668,7 +668,9 @@ class DeletionRecord:
     begin_complete: bool
     begun_at: datetime.datetime | None
     finished_at: datetime.datetime | None
-    """None with ``GONE``: a finish is still owed."""
+    """None with ``GONE``: a finish is still owed, or no marker is left
+    (expired 30 days after the finish, or the id never had one; then
+    ``deferred`` is false too)."""
     lease_seconds: int
     """A live claim's remainder in whole seconds; 0 when none."""
 

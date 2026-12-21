@@ -508,7 +508,8 @@ Its limits:
 - **A take that started before the mint** and lands its head after the
   removal ran can be listed without its content (its bodies were at or
   below the cut-off). This race is accepted, as it is for a purge (``all()``
-  shows the version; ``get()`` raises ``VersionNotFound``).
+  shows the version; ``get()`` raises ``VersionNotFound``). Its id is at or
+  below the cut-off, so repeating the removal removes the head too.
 - **A take in flight with nothing stored.** For an item with no version
   and an actor with no floor, the cut-off comes from the minting process's
   clock; a take already in flight on a process whose clock is behind can

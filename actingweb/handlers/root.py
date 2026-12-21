@@ -173,6 +173,15 @@ class RootHandler(base_handler.BaseHandler):
         except DbError:
             raise
         except Exception as e:  # an actor_delete_requested hook's own fault
+            try:
+                _, after = read_tombstone(deleted_actor_id, self.config)
+            except DbError:  # folds DbError: the hook's fault is what is answered
+                after = None
+            if _resumable_unfinished(after):
+                # Not the hook: the deletion had begun (the account may be
+                # closed) when this was raised; the framework's 500, not
+                # "could not be started".
+                raise
             logger.error(
                 f"DELETE of actor {deleted_actor_id} not begun: {type(e).__name__}: {e}"
             )

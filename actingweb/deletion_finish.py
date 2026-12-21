@@ -36,6 +36,7 @@ completes its begin and raises :class:`~actingweb.db.exceptions.DeletionDeferred
 
 from __future__ import annotations
 
+import datetime
 import logging
 import time
 from collections.abc import Callable
@@ -276,7 +277,13 @@ def finish_deletion(
     return revoked
 
 
-def begin(actor: Actor, *, config: Config, hooks: HookRegistry | None) -> None:
+def begin(
+    actor: Actor,
+    *,
+    config: Config,
+    hooks: HookRegistry | None,
+    resume_only: bool = False,
+) -> None:
     """Begin a deferred deletion of ``actor`` (4.2), or complete one begun.
 
     In order: the strict trust, subscription and client reads; the
@@ -292,9 +299,11 @@ def begin(actor: Actor, *, config: Config, hooks: HookRegistry | None) -> None:
     runs no hook a write records as run; a complete begin changes nothing.
     A step after the marker that faults is logged at ERROR and stops begin,
     the claim is released, and this returns normally: the deletion reads as
-    stalled and a repeated begin, a finish or a sign-in completes it. When
-    ``actor_deletion_begun`` raises, begin stays incomplete the same way and
-    a repeated begin calls it again.
+    stalled. A repeated begin, a finish or
+    :func:`complete_stalled_begins` completes it; before the park a sign-in
+    with the address does too, after it nothing that a caller sends reaches
+    the account. When ``actor_deletion_begun`` raises, begin stays
+    incomplete the same way and a repeated begin calls it again.
 
     Raises:
         DeletionRefused: an ``actor_delete_requested`` hook refused.
@@ -304,28 +313,44 @@ def begin(actor: Actor, *, config: Config, hooks: HookRegistry | None) -> None:
             is changed.
         Exception: what an ``actor_delete_requested`` hook raised that is no
             refusal; nothing is changed.
+
+    ``resume_only`` (the stalled-begin sweep): only a deferred, unfinished
+    marker whose begin is not complete is acted on, as the marker reads
+    now; anything else (finished meanwhile, completed by another begin)
+    changes nothing.
     """
+    from .db import get_actor
     from .db.creator_rules import is_parked
 
     actor_id = actor.id or ""
     if not actor_id:
         raise DbError("actor deletion without an id")
     _, data = deletion.read_tombstone(actor_id, config)
+    if resume_only and not (
+        _resumable_unfinished(data)
+        and (data or {}).get("deferred")
+        and not (data or {}).get("begin_complete")
+    ):
+        return
     now = deletion._now().isoformat()
     if _resumable_unfinished(data):
         assert data is not None
         if data.get("deferred") and data.get("begin_complete"):
-            return
-        data = deletion.claim_lease(actor_id, config, data)
-        if not data.get("deferred"):
-            # A wipe begun before (a 4.1 stall, or with the setting off) is
-            # deferred from now on: the application's worker finishes it.
-            data = _update(
-                actor_id,
-                config,
-                data,
-                {"deferred": True, "begun_at": data.get("begun_at") or now},
-            )
+            # Complete: nothing to do while the row, read now (not the
+            # caller's copy from before the park), is parked or gone.
+            row = get_actor(config).get(actor_id=actor_id)
+            if row is None or is_parked(row.get("creator")):
+                return
+        # A wipe begun before (a 4.1 stall, or with the setting off) is
+        # deferred from now on: the application's worker finishes it.
+        data = _claim_and_update(
+            actor_id,
+            config,
+            data,
+            {}
+            if data.get("deferred")
+            else {"deferred": True, "begun_at": data.get("begun_at") or now},
+        )
     elif is_parked(actor.creator):
         # A parked row whose marker was lost or cleared: begun already.
         data = _leased_marker_for_parked(actor_id, config, data, now)
@@ -348,8 +373,7 @@ def begin(actor: Actor, *, config: Config, hooks: HookRegistry | None) -> None:
         else:
             # A marker left by an earlier, finished deletion of this id, or
             # one with no reason: a new deletion, every step again.
-            data = deletion.claim_lease(actor_id, config, data)
-            data = _update(
+            data = _claim_and_update(
                 actor_id,
                 config,
                 data,
@@ -370,18 +394,95 @@ def begin(actor: Actor, *, config: Config, hooks: HookRegistry | None) -> None:
     except DeletionInProgress as e:
         logger.warning(
             f"Deletion of actor {actor_id}: begin stopped at {step[-1]}: the "
-            f"claim was taken over ({e}); another finisher carries on"
+            f"claim was taken over, or a write under it was not confirmed "
+            f"({e})"
         )
+        # A store fault reads as a lost condition too: give the claim back
+        # while it is still this begin's (a no-op when it was taken).
+        deletion.release_lease(actor_id, config, data)
     except DbError as e:  # folds DbError: begin answers success; it reads as stalled
         logger.error(
             f"Deletion of actor {actor_id}: begin stopped at {step[-1]} on a "
-            f"store fault ({e}); a repeated begin, a finish or a sign-in "
-            "completes it"
+            f"store fault ({e}); begin_deletion, finish_deletion or "
+            "complete_stalled_deletions completes it"
         )
         deletion.release_lease(actor_id, config, data)
     except BaseException:
         deletion.release_lease(actor_id, config, data)
         raise
+
+
+def complete_stalled_begins(
+    config: Config, hooks: HookRegistry | None, *, min_age_seconds: float
+) -> list[str]:
+    """Complete each deferred begin that stopped after its marker (4.2):
+    the begin is not complete, no claim is held, the account row is there
+    and it began at least ``min_age_seconds`` ago. Each one is begun again
+    (no hook that can refuse is asked; ``actor_deletion_begun`` runs). The
+    ids whose begin is complete afterwards are returned; one that faults
+    again or is claimed meanwhile is logged and left for a later call.
+
+    Raises:
+        DbError: the markers could not be listed.
+    """
+    from .actor import Actor
+    from .constants import DELETED_ACTORS_BUCKET, DELETED_ACTORS_STORE
+    from .db import get_attribute
+
+    rows = (
+        get_attribute(config).get_bucket(
+            actor_id=DELETED_ACTORS_STORE,
+            bucket=DELETED_ACTORS_BUCKET,
+            strict=True,
+        )
+        or {}
+    )
+    cutoff = deletion._now() - datetime.timedelta(seconds=min_age_seconds)
+    completed: list[str] = []
+    for actor_id in sorted(rows):
+        raw = rows[actor_id].get("data") if isinstance(rows[actor_id], dict) else None
+        data = raw if isinstance(raw, dict) else None
+        if (
+            data is None
+            or not data.get("deferred")
+            or data.get("begin_complete")
+            or not _resumable_unfinished(data)
+            or deletion.lease_remaining(data) > 0
+        ):
+            continue
+        begun = deletion._parse_time(data.get("begun_at"))
+        if begun is None or begun > cutoff:
+            continue
+        try:
+            actor = Actor(actor_id, config=config)  # closed: internal
+            if not actor.id:
+                logger.warning(
+                    f"Deletion of actor {actor_id}: its begin stopped and its "
+                    "row is gone; finish_deletion or `actingweb-deletions "
+                    "resume` removes what is left"
+                )
+                continue
+            begin(actor, config=config, hooks=hooks, resume_only=True)
+            _, after = deletion.read_tombstone(actor_id, config)
+        except (DeletionInProgress, DbError) as e:  # folds DbError: a later call
+            logger.warning(
+                f"Deletion of actor {actor_id}: its stalled begin was not "
+                f"completed ({e}); a later call tries again"
+            )
+            continue
+        except Exception as e:
+            # One account must not stop the sweep for every one after it.
+            logger.error(
+                f"Deletion of actor {actor_id}: completing its stalled begin "
+                f"raised {type(e).__name__}: {e}; a later call tries again",
+                exc_info=True,
+            )
+            continue
+        if after and after.get("begin_complete"):
+            completed.append(actor_id)
+    if completed:
+        logger.info(f"Completed {len(completed)} stalled deferred begin(s)")
+    return completed
 
 
 def finish_by_id(
@@ -430,9 +531,9 @@ def finish_by_id(
             return
         assert data is not None
         data = deletion.claim_lease(actor_id, config, data)
-        if on_lease is not None and data.get("lease_id"):
-            on_lease(str(data["lease_id"]))
         try:
+            if on_lease is not None and data.get("lease_id"):
+                on_lease(str(data["lease_id"]))
             finish_row_gone(actor_id, config, data)
         except BaseException:
             deletion.release_lease(actor_id, config, data)
@@ -448,10 +549,10 @@ def finish_by_id(
         data = deletion.claim_lease(actor_id, config, data)
     else:
         data = _leased_marker_for_parked(actor_id, config, data, now)
-    if on_lease is not None and data.get("lease_id"):
-        on_lease(str(data["lease_id"]))
-    actor = Actor(actor_id, config=config)  # closed: internal
     try:
+        actor = Actor(actor_id, config=config)  # closed: internal
+        if on_lease is not None and data.get("lease_id"):
+            on_lease(str(data["lease_id"]))
         if not actor.id:
             raise DbError("actor read", actor_id)
         swept_now = False
@@ -475,6 +576,9 @@ def finish_by_id(
             )
         if before_wipe is not None:
             before_wipe(actor_id)
+            # The callback may have outlasted the claim: renewed, or stopped
+            # here when another finisher took it meanwhile.
+            deletion.renew_lease(actor_id, config, data.get("lease_id"))
         pre_reads = _pre_read(actor_id, config)
         effective_peers = notify_peers and data.get("notify_peers") is not False
         gone = _wipe(
@@ -558,8 +662,7 @@ def _leased_marker_for_parked(
             client_ids=[],
             extra={**fields, "hook_fired": True},
         )
-    data = deletion.claim_lease(actor_id, config, data)
-    return _update(
+    return _claim_and_update(
         actor_id,
         config,
         data,
@@ -592,7 +695,11 @@ def _complete_begin(
     actor_id = actor.id or ""
     trace = step if step is not None else []
     trace.append("actor_deleted")
+    fired = not data.get("hook_fired")
     data = _fire_deleted(actor, config, hooks, data)
+    if fired:
+        # The application's hook can be slow: the claim is renewed after it.
+        data = _update(actor_id, config, data, deletion.lease_fields())
     trace.append("park")
     data = _park(actor, config, data)
     if not data.get("swept"):
@@ -604,10 +711,19 @@ def _complete_begin(
             [str(c) for c in recorded] if isinstance(recorded, list) else [],
             bump=True,
             spa=True,
-            keep=None,
+            keep=_lease_keeper(actor_id, config, data),
         )
-        data = _update(actor_id, config, data, {"swept": True})
+        data = _update(
+            actor_id,
+            config,
+            _under_lease(actor_id, config, data),
+            {"swept": True, **deletion.lease_fields()},
+        )
     if data.get("begin_complete"):
+        if fire_begun:
+            # A begin that met a complete one (it lost the marker create to
+            # it, or repeated it): its claim goes back.
+            deletion.release_lease(actor_id, config, data)
         return data
     if not fire_begun:
         return _update(actor_id, config, data, {"begin_complete": True})
@@ -615,7 +731,8 @@ def _complete_begin(
     if hooks is not None and not hooks.fire_actor_deletion_begun(_wrap(actor, config)):
         logger.error(
             f"Deletion of actor {actor_id}: an actor_deletion_begun hook failed; "
-            "begin is not complete (a repeated begin calls it again)"
+            "begin is not complete (begin_deletion or complete_stalled_deletions "
+            "calls it again)"
         )
         deletion.release_lease(actor_id, config, data)
         return data
@@ -850,6 +967,35 @@ def _lease_keeper(
         last[0] = time.monotonic()
 
     return keep
+
+
+def _claim_and_update(
+    actor_id: str,
+    config: Config,
+    data: dict[str, Any],
+    changes: dict[str, Any],
+    *,
+    clear_ttl: bool = False,
+) -> dict[str, Any]:
+    """Claim the marker and write ``changes`` under the claim; a fault in
+    that write gives the claim back before it raises."""
+    data = deletion.claim_lease(actor_id, config, data)
+    if not changes and not clear_ttl:
+        return data
+    try:
+        return _update(actor_id, config, data, changes, clear_ttl=clear_ttl)
+    except BaseException:
+        deletion.release_lease(actor_id, config, data)
+        raise
+
+
+def _under_lease(actor_id: str, config: Config, data: dict[str, Any]) -> dict[str, Any]:
+    """The marker read afresh after a step whose keeper may have renewed the
+    claim; ``DeletionInProgress`` when it is no longer this one's."""
+    _, fresh = deletion.read_tombstone(actor_id, config)
+    if fresh is None or fresh.get("lease_id") != data.get("lease_id"):
+        raise DeletionInProgress(actor_id, max(1, deletion.lease_remaining(fresh)))
+    return fresh
 
 
 def _update(

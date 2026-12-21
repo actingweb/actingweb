@@ -569,6 +569,54 @@ class TestIterationOneFindings:
         remaining = get_actor(config).get_by_creator(creator=creator) or []
         assert sorted(r["id"] for r in remaining if r) == [str(winner.id)]
 
+    def test_a_successor_closed_after_its_listing_is_not_signed_into(self, env) -> None:
+        """AC-115: a concurrent sign-in's vouched actor is closed (a deferred
+        deletion's park) between the listing and the load: the sign-in does
+        not land on it."""
+        import actingweb.oauth2 as oauth2_module
+        from actingweb.db.creator_rules import is_parked
+
+        config, auth, _hooks, _events = env
+        creator = uuid_email()
+        create_core_actor(config, creator, auth_method="factory")
+        winner: list[Actor] = []
+        real_sweep = oauth2_module._sweep_factory_actors
+        real_classify = oauth2_module.classify_marker
+
+        def sweep_then_concurrent_sign_in(*args: Any, **kwargs: Any) -> Any:
+            swept = real_sweep(*args, **kwargs)
+            other = Actor(config=config)
+            assert other.create(
+                url="https://test.example.com/",
+                creator=creator,
+                passphrase="",
+                auth_method="google_oauth2",
+            )
+            winner.append(other)
+            return swept
+
+        def classify_then_park(c: Any, rid: str, *rest: Any) -> Any:
+            marker = real_classify(c, rid, *rest)
+            if winner and rid == winner[0].id:
+                Actor(actor_id=rid, config=config)._park_creator()  # closed: internal
+            return marker
+
+        with (
+            patch.object(
+                oauth2_module,
+                "_sweep_factory_actors",
+                side_effect=sweep_then_concurrent_sign_in,
+            ),
+            patch.object(
+                oauth2_module, "classify_marker", side_effect=classify_then_park
+            ),
+        ):
+            adopted = auth.lookup_or_create_actor_by_identifier(creator)
+        assert winner
+        assert adopted is None or (
+            adopted.id != winner[0].id and not is_parked(adopted.creator)
+        )
+
     def test_unique_creator_skips_an_index_entry_whose_row_is_gone(self) -> None:
         from actingweb.db import get_actor
 

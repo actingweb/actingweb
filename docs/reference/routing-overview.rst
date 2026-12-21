@@ -38,7 +38,7 @@ Core Actor Routes
 Web UI Routes (when with_web_ui(True))
 ======================================
 
-- `/<actor_id>/www`: Dashboard
+- `/<actor_id>/www`: Dashboard (`DELETE` deletes the account, as `DELETE /<actor_id>` does; 4.2)
 - `/<actor_id>/www/properties` and `/<actor_id>/www/properties/<name>`
 - `/<actor_id>/www/trust` and `/<actor_id>/www/trust/new`
 - `/<actor_id>/www/init`: Initialization helpers

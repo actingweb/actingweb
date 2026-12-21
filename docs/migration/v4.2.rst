@@ -114,7 +114,8 @@ its tokens and runs ``actor_deletion_begun``. The worker, queued from that
 hook, calls ``ActingWebApp.finish_deletion(actor_id)``, which wipes the
 account and runs ``actor_deleted_complete``. New names:
 ``ActingWebApp.begin_deletion``, ``finish_deletion`` (``progress=``,
-``before_wipe=``) and ``get_deletion_record``,
+``before_wipe=``), ``complete_stalled_deletions`` and
+``get_deletion_record``,
 ``ActorInterface.get_deletion_record`` and ``ActorInterface.closed``,
 ``DeletionRecord``, ``DeletionState``, ``DeletionRefused``,
 ``DeletionDeferred``, ``DeletionNotBegun`` and
@@ -133,6 +134,12 @@ account and runs ``actor_deleted_complete``. New names:
   idempotently. ``finish_deletion`` is idempotent too, and raises
   ``DeletionInProgress`` (``retry_after``) while a begin or another finish
   holds the claim.
+- **Run** ``complete_stalled_deletions()`` **on a schedule.** When the
+  hook raises (the queue is down) or a step after the park faults, the
+  account is closed and the ``DELETE`` was answered, but no worker was
+  started, and nothing a caller sends reaches a closed account again. The
+  call begins each such deletion again once it is ``min_age_seconds``
+  (default 300) old, so the hook runs once more.
 - **Read the email in** ``actor_deleted``. ``actor_deletion_begun``,
   ``before_wipe`` and ``actor_deleted_complete`` see the parked creator.
 - **The one-call finisher does not wipe a deferred deletion.**
@@ -147,7 +154,10 @@ account and runs ``actor_deleted_complete``. New names:
   deletions unless their id is named.
 - **Turning the setting off** with deletions waiting is safe on 4.2:
   ``finish_deletion``, the record and the refusals keep working, and a new
-  ``DELETE`` wipes in the request again.
+  ``DELETE`` wipes in the request again. ``complete_stalled_deletions``
+  raises with the setting off, so run it once before turning the setting
+  off, or finish stalled ones by id (``finish_deletion``, or
+  ``actingweb-deletions resume ACTOR_ID --apply``).
 - **Rolling back to 4.1 with deletions waiting**: finish them first
   (``finish_deletion``, or ``actingweb-deletions resume ACTOR_ID --apply``).
   4.1 does not know a closed account: a peer's trust secret and the

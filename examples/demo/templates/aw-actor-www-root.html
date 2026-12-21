@@ -91,7 +91,7 @@
                 </a>
             </div>
 
-            <div class="flex gap-sm mb-md">
+            <div class="flex gap-sm mb-md btn-row">
                 <a href="{{ url }}/trust" class="btn btn-secondary flex-1">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
@@ -248,12 +248,12 @@
 
                     try {
                         const encodedActorId = encodeURIComponent(actorId);
-                        const response = await fetch(`/${encodedActorId}`, {
+                        const response = await fetch(`/${encodedActorId}/www`, {
                             method: 'DELETE',
                             credentials: 'same-origin'
                         });
 
-                        if (response.ok) {
+                        if (response.status === 204) {
                             this.innerHTML = 'Account deleted';
                             setTimeout(() => { window.location.href = '/'; }, 1000);
                         } else {

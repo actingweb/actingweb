@@ -1,6 +1,8 @@
 ---
-status: active
+status: done
 approved: 2026-12-21 by Greger Wedel
+verified: thoughts/verifications/2026-12-21-deferred-deletion-and-version-cutoff.md
+iterations: thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.iterations.md
 ---
 
 # Implementation Plan: Deletions an application can finish after the answer
@@ -280,6 +282,55 @@ decisions it made.
   creator, and the fakes lacked it. Where: eleven files under `tests/`,
   `tests/test_mcp_trust_cache_key.py`,
   `tests/test_client_registration_trust.py`.
+
+- **AD-17** (2026-12-21, iteration 1, owner) — A begin that stopped after
+  the park (its begun hook raised, its sweep faulted) is completed by a new
+  call, `ActingWebApp.complete_stalled_deletions(*, min_age_seconds=300)`,
+  that the application runs on a schedule. It begins again each deferred
+  deletion that has an incomplete begin, holds no claim, still has its row
+  and began at least `min_age_seconds` ago. Asked of the owner (the
+  verification's Issue 1); options were the call, docs and the report only,
+  or the begun hook fired again by any begin or finish. The owner chose the
+  call. The minimum age keeps the sweep off a begin still in flight and off
+  another test's fresh stall in the shared store. Where:
+  `deletion_finish.complete_stalled_begins`, `tests/test_deletion_claims.py::TestCompleteStalled`.
+- **AD-18** (2026-12-21, iteration 1, owner) — The web UI deletes through
+  `DELETE /<id>/www` (`WwwHandler.delete`, the root `DELETE` behind the web
+  UI's cross-site refusal), not through a changed challenge on
+  `/<id>`. The browser QA's F-001: the browser sends basic credentials only
+  below the page's path. Asked of the owner, who chose the web UI fix. The
+  demo's button calls it. Where: `actingweb/handlers/www.py`,
+  `tests/test_root_delete_refusal.py`.
+- **AD-19** (2026-12-21, iteration 1) — Accepted without a code change:
+  a removal up to a cut-off still removes young body rows that no head
+  names (the verification's Issue 12, from the code review). AC-2 asks for
+  exactly that, so that a faulted take's body at or below the cut-off does
+  not stay. The effect the review named, a take that started before the
+  mint landing its head without content, was already in the guide's limits
+  ("A take that started before the mint"); the guide now adds that a
+  repeated removal removes the head.
+- **AD-20** (2026-12-21, iteration 1) — `actor_deleted_complete` is
+  documented as once per finish and at least once when the store faults
+  on recording the finish (the verification's Issue 10), not changed: on
+  that fault the row is gone and the marker unwritten, and a second write
+  to record an announcement would meet the same fault. The Spec Delta's
+  "at most once" is corrected. Where: `docs/reference/actor-deletion.rst`
+  ("Finish"), `CHANGELOG.rst`.
+- **AD-21** (2026-12-21, iteration 1) — The verification's Issue 8 (a
+  client registered while begin runs outlives the finish) did not
+  reproduce: with the client registered from `actor_delete_requested`,
+  after begin read the ids, the finish removes its index row. The test
+  stays as a guard (AC-112) and nothing changed.
+- **AD-22** (2026-12-21, iteration 1, outside voice) — Kept the MCP
+  bridge's second read after the tombstone check, against the outside
+  voice's finding 9 ("redundant"). A begin writes its marker after that
+  read and parks after the marker, so a park in that gap shows only on the
+  second read. It now also checks that the row loaded. The sweep logs a
+  stalled begin whose row is gone and leaves it to `finish_deletion` or
+  `resume` rather than finishing it (finding 5, the narrower change).
+  Turning the setting off with stalls is documented, not changed (finding
+  7). Where: `handlers/mcp.py`, `deletion_finish.complete_stalled_begins`,
+  `docs/migration/v4.2.rst`.
 
 ## What We're NOT Doing
 
@@ -616,6 +667,47 @@ Changed criteria say so; the feature document has the original wording.
   the attributes table on DynamoDB, it logs one WARNING that TTL is not
   enabled on it and names the attribute to enable it on.
 
+- **AC-108** (added in iteration 1) — A begin that meets a complete
+  begin of the same account (two begins race) leaves no claim held.
+- **AC-109** (added in iteration 1) — A fault in the first write after a
+  begin or a finish takes the claim leaves the claim free.
+- **AC-110** (added in iteration 1) — A begin renews its claim after the
+  application's `actor_deleted` hook; a finish whose claim was taken while
+  `before_wipe` ran stops before the wipe.
+- **AC-111** (added in iteration 1) — A repeated begin on a complete begin
+  whose row is not parked parks it again.
+- **AC-112** (added in iteration 1) — A client registered after begin read
+  the account's client ids is removed by the deletion (held before the
+  iteration; AD-21).
+- **AC-113** (added in iteration 1) — `complete_stalled_deletions` begins
+  again a deferred deletion whose begin stopped at least
+  `min_age_seconds` ago, so `actor_deletion_begun` runs once more, and
+  returns its id; the operator's `resume` names the call for it.
+- **AC-114** (added in iteration 1) — `complete_stalled_deletions` leaves
+  a stall younger than `min_age_seconds` and a complete begin alone, and
+  raises with the setting off.
+- **AC-115** (added in iteration 1) — A sign-in, and the MCP bridge's race
+  check, do not land on an account closed after it was listed or checked.
+- **AC-116** (added in iteration 1) — `create(delete=True)` for an address
+  whose record still names a closed account releases the record and leaves
+  the closed account to its finish.
+- **AC-117** (added in iteration 1) — With the setting on, an exception
+  that is not a store fault and comes after the marker is not answered as
+  "the deletion could not be started"; the refusing hook's own fault still
+  is.
+- **AC-118** (added in iteration 1) — `DELETE /<id>/www` deletes the
+  account as `DELETE /<id>` does and refuses a cross-site request; without
+  a session it answers 401, never a sign-in redirect.
+- **AC-119** (added in iteration 1) — The stalled-begin sweep acts only on
+  a marker that, read when it acts, is still deferred, unfinished and
+  incomplete; a complete begin decides its early return on the row read
+  then, not on the caller's copy.
+- **AC-120** (added in iteration 1) — A write under begin's claim that is
+  not confirmed, and a fault reading the account in a finish, leave the
+  claim free.
+- **AC-121** (added in iteration 1) — One account that raises does not stop
+  the sweep for the accounts after it.
+
 ## Traceability
 
 | AC | Phase | Test | Status |
@@ -720,6 +812,20 @@ Changed criteria say so; the feature document has the original wording.
 | AC-105 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_marker_holds_no_email_after_the_park` and `tests/test_closed_account_auth.py::test_no_answer_names_a_creator` | Passing |
 | AC-106 | 3 | `tests/test_conditional_update_attr.py::TestClearTtl::test_the_wrapper_clears_a_ttl` | Passing |
 | AC-107 | 3 | `tests/test_ensure_table.py::TestTtlWarning::test_creating_the_attributes_table_warns_about_ttl` (DynamoDB) | Passing |
+| AC-108 | it. 1 | `tests/test_deletion_claims.py::TestClaimReleased::test_a_begin_that_meets_a_complete_begin_leaves_no_claim` | Passing |
+| AC-109 | it. 1 | `tests/test_deletion_claims.py::TestClaimReleased::test_a_fault_right_after_the_claim_leaves_no_claim` and `tests/test_deletion_claims.py::TestClaimReleased::test_a_fault_right_after_a_finish_claims_leaves_no_claim` | Passing |
+| AC-110 | it. 1 | `tests/test_deletion_claims.py::TestClaimRenewed` | Passing |
+| AC-111 | it. 1 | `tests/test_deletion_claims.py::TestRepeat::test_a_complete_begin_parks_again_when_the_row_is_not_parked` | Passing |
+| AC-112 | it. 1 | `tests/test_deletion_claims.py::TestClients::test_a_client_registered_while_begin_runs_goes_with_the_account` | Passing (held before; AD-21) |
+| AC-113 | it. 1 | `tests/test_deletion_claims.py::TestCompleteStalled::test_a_stalled_begin_is_completed_and_its_hook_runs_again` and `tests/test_deletions_command.py::TestWaiting::test_resume_skips_deferred_ones_unless_named` | Passing |
+| AC-114 | it. 1 | `tests/test_deletion_claims.py::TestCompleteStalled::test_a_recent_stall_and_a_complete_begin_are_left_alone` and `tests/test_deletion_claims.py::TestCompleteStalled::test_with_the_setting_off_it_raises` | Passing |
+| AC-115 | it. 1 | `tests/test_oauth2_adoption.py::TestIterationOneFindings::test_a_successor_closed_after_its_listing_is_not_signed_into` and `tests/test_deletion_in_progress_answers.py::TestMcpBridge::test_a_race_winner_closed_after_the_check_is_not_handed_out` | Passing |
+| AC-116 | it. 1 | `tests/test_parked_creator.py::TestCreateWithDelete::test_create_with_delete_leaves_a_closed_account_to_its_finish` | Passing |
+| AC-117 | it. 1 | `tests/test_root_delete_refusal.py::test_an_unexpected_fault_after_begin_marked_is_not_answered_as_not_begun` and `tests/test_root_delete_refusal.py::test_a_hook_that_raises_is_still_answered_as_not_begun` | Passing |
+| AC-118 | it. 1 | `tests/test_root_delete_refusal.py::test_the_web_ui_deletes_the_account_below_its_own_path`, `tests/test_root_delete_refusal.py::test_the_web_ui_delete_refuses_a_cross_site_request` and `tests/test_web_ui_basic_challenge.py::test_a_web_ui_delete_without_a_session_is_401_not_a_redirect` | Passing |
+| AC-119 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_the_sweeps_begin_leaves_a_deletion_finished_meanwhile` and `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_a_complete_begin_with_a_stale_copy_takes_no_claim` | Passing |
+| AC-120 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_an_unconfirmed_write_in_begin_leaves_no_claim` and `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_a_fault_loading_the_account_in_a_finish_leaves_no_claim` | Passing |
+| AC-121 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_one_account_that_raises_does_not_stop_the_sweep` | Passing |
 
 ## Spec Delta
 
@@ -787,7 +893,8 @@ Changed criteria say so; the feature document has the original wording.
   AC-25, AC-76, AC-100)
 - **ADDED** (Finishing) — Finish by account id completes a half-begun
   deletion, repeats the token revocation, calls `before_wipe`, wipes,
-  records the finish and runs `actor_deleted_complete` at most once; it
+  records the finish and runs `actor_deleted_complete` once (at least once
+  when the store faults on recording the finish; AD-20); it
   never calls a hook of begin's; it works with the row gone, with the
   marker gone under a parked row, and with the setting off; on a finished
   deletion it writes nothing; on an account that is not being deleted it
@@ -815,6 +922,22 @@ Changed criteria say so; the feature document has the original wording.
 - **ADDED** (The record) — `get_deletion_record` answers live, pending, in
   progress, gone or unknown, by the account row first. (AC-47, AC-70 to
   AC-73, AC-91)
+- **ADDED** (Claims) — A begin or finish that took the claim gives it back
+  when its next write faults and when it meets a complete begin; a begin
+  renews it after `actor_deleted`, and a finish checks it after
+  `before_wipe`. (AC-108 to AC-110; iteration 1)
+- **ADDED** (Stalled begins) — Once the account is parked, a stopped begin
+  is completed only by the application: `complete_stalled_deletions`
+  begins again each deferred deletion with an incomplete begin, no claim,
+  a row, and an age of at least `min_age_seconds`. (AC-113, AC-114;
+  iteration 1, AD-17)
+- **ADDED** (A closed account) — A sign-in's successor and the MCP bridge's
+  race winner are checked for a park after their load; `create(delete=True)`
+  leaves a closed account to its finish. (AC-115, AC-116; iteration 1)
+- **ADDED** (HTTP) — `DELETE /<id>/www` deletes the account as `DELETE
+  /<id>` does and is never redirected to sign-in; an unexpected exception
+  after the marker answers the framework's 500. (AC-117, AC-118; iteration
+  1, AD-18)
 - **DECISION** — The safe sequence turns the setting on in a second deploy,
   after every process (operator commands included) runs 4.2: a 4.1 process
   wipes a waiting deletion in a repeated `DELETE`, a sign-in or the operator

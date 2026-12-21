@@ -23,7 +23,7 @@ from . import actor as actor_module
 from . import config as config_class
 from ._bounded_cache import BoundedDict
 from .constants import ESTABLISHED_VIA_OAUTH2_INTERACTIVE
-from .db.creator_rules import is_exempt, normalise_creator
+from .db.creator_rules import is_exempt, is_parked, normalise_creator
 from .db.exceptions import CreatorTaken, DbError, DeletionDeferred, DeletionInProgress
 from .interface.actor_interface import ActorInterface
 from .oauth2_id_token import JWKSIdTokenValidator
@@ -3039,23 +3039,30 @@ def _adopt_actor(
         marker_class: str | None = None
         successor = actor_module.Actor(config=config)  # closed: internal
         for wanted in ("vouched", "unvouched"):
-            picks = sorted(i for i, c in remaining.items() if c == wanted)
-            if not picks:
-                continue
-            successor = actor_module.Actor(
-                actor_id=picks[0], config=config
-            )  # closed: checked
-            if not (
-                successor.id and successor.store is not None and successor.store.loaded
-            ):
-                logger.error(
-                    f"Adoption of actor {actor_id}: actor {picks[0]} for "
-                    f"{creator!r} remains but could not be read; next sign-in "
-                    "retries"
-                )
-                return None
-            marker_class = wanted
-            break
+            for pick in sorted(i for i, c in remaining.items() if c == wanted):
+                successor = actor_module.Actor(
+                    actor_id=pick, config=config
+                )  # closed: checked
+                if successor.id and is_parked(successor.creator):
+                    # Closed since the listing (a deferred deletion's park):
+                    # it holds the address no longer.
+                    successor = actor_module.Actor(config=config)  # closed: internal
+                    continue
+                if not (
+                    successor.id
+                    and successor.store is not None
+                    and successor.store.loaded
+                ):
+                    logger.error(
+                        f"Adoption of actor {actor_id}: actor {pick} for "
+                        f"{creator!r} remains but could not be read; next "
+                        "sign-in retries"
+                    )
+                    return None
+                marker_class = wanted
+                break
+            if marker_class is not None:
+                break
         if marker_class == "vouched":
             result = successor
             if result.store is not None:

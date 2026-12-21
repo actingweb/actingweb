@@ -1089,8 +1089,14 @@ class FastAPIIntegration(BaseActingWebIntegration):
         @self.fastapi_app.post("/{actor_id}/www/{path:path}")
         @self.fastapi_app.delete("/{actor_id}/www/{path:path}")
         async def app_www(actor_id: str, request: Request, path: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
-            # Check authentication and redirect to Google OAuth2 if needed
-            auth_redirect = await self._check_auth_or_redirect(request)
+            # Check authentication and redirect to Google OAuth2 if needed. A
+            # DELETE (4.2, the web UI's account deletion) comes from a page's
+            # fetch: it is answered by the handler, never redirected.
+            auth_redirect = (
+                None
+                if request.method == "DELETE"
+                else await self._check_auth_or_redirect(request)
+            )
             if auth_redirect:
                 return auth_redirect
             return await self._handle_actor_request(request, actor_id, "www", path=path)

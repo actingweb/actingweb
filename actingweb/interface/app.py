@@ -797,6 +797,35 @@ class ActingWebApp:
         )
         return read_record(actor_id, config)
 
+    def complete_stalled_deletions(self, *, min_age_seconds: float = 300) -> list[str]:
+        """Complete the deferred begins that stopped after their marker
+        (4.2); the account ids whose begin is complete afterwards.
+
+        A begin whose ``actor_deletion_begun`` hook raised, or whose park or
+        token sweep faulted, has closed the account (``DELETE`` answered
+        204, a repeat is refused) but may never have started the worker.
+        This finds each such deletion that began at least
+        ``min_age_seconds`` ago and holds no claim, and begins it again:
+        the steps left run and ``actor_deletion_begun`` runs once more, so
+        the worker is started. No ``actor_delete_requested`` hook is asked.
+        Run it on a schedule (every few minutes is enough). It lists the
+        deletion markers in one read and reads the account of each stalled
+        begin.
+
+        Raises:
+            DeferredDeletionNotConfigured: the setting is off; nothing changed.
+            DbError: the markers could not be listed.
+        """
+        from ..db.exceptions import DeferredDeletionNotConfigured
+        from ..deletion_finish import complete_stalled_begins
+
+        config = self.get_config()
+        if not config.deferred_deletion:
+            raise DeferredDeletionNotConfigured()
+        return complete_stalled_begins(
+            config, self.hooks, min_age_seconds=min_age_seconds
+        )
+
     def get_deletion_record(self, actor_id: str) -> "DeletionRecord":
         """Where the deletion of ``actor_id`` stands (4.2): live, pending, in
         progress, gone or unknown, decided by the account row first. For

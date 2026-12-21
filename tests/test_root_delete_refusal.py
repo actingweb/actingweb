@@ -100,3 +100,108 @@ def test_a_retry_of_a_finished_deletion_asks_nothing(env: Env) -> None:
         finish_deletion(stale, config=env.config, hooks=env.hooks, origin="delete") == 0
     )
     assert asked == []
+
+
+def test_an_unexpected_fault_after_begin_marked_is_not_answered_as_not_begun(
+    env: Env,
+) -> None:
+    """AC-117: with the setting on, an exception that is no store fault and
+    comes after the marker (here from the park) is not answered as "the
+    deletion could not be started"; it propagates to the framework's 500."""
+    from unittest.mock import patch
+
+    env.config.deferred_deletion = True
+    actor = env.actor()
+    with (
+        patch("actingweb.deletion_finish._park", side_effect=RuntimeError("bug")),
+        pytest.raises(RuntimeError, match="bug"),
+    ):
+        _delete(env, actor)
+    assert deletion.read_tombstone(actor.id, env.config)[1] is not None
+
+
+def test_a_hook_that_raises_is_still_answered_as_not_begun(env: Env) -> None:
+    """AC-117, the other side: the refusing hook's own fault answers the
+    fixed 500 and nothing is written."""
+    env.config.deferred_deletion = True
+    actor = env.actor()
+
+    def broken(actor: Any, **kwargs: Any) -> None:
+        raise RuntimeError("hook bug")
+
+    env.hooks.register_lifecycle_hook("actor_delete_requested", broken)
+    web = _delete(env, actor)
+    assert web.response.status_code == 500
+    assert json.loads(web.response.body)["message"] == (
+        "The deletion could not be started"
+    )
+    assert deletion.read_tombstone(actor.id, env.config)[1] is None
+
+
+def _www_delete(
+    env: Env, actor: Any, headers: dict[str, str] | None = None
+) -> AWWebObj:
+    from actingweb.handlers.www import WwwHandler
+
+    token = base64.b64encode(f"{actor.creator}:pw-0123456789".encode()).decode()
+    web = AWWebObj(
+        params={}, headers={"Authorization": f"Basic {token}", **(headers or {})}
+    )
+    WwwHandler(web, env.config, hooks=env.hooks).delete(actor.id, "")
+    return web
+
+
+def test_the_web_ui_deletes_the_account_below_its_own_path(env: Env) -> None:
+    """AC-118: ``DELETE /<id>/www`` deletes the account as ``DELETE /<id>``
+    does (here: begins it, with the setting on), so the web UI's button
+    works where the browser sends its credentials."""
+    from actingweb.db.creator_rules import is_parked
+
+    env.config.deferred_deletion = True
+    env.config.ui = True
+    actor = env.actor()
+    web = _www_delete(env, actor)
+    assert web.response.status_code == 204
+    assert is_parked((get_actor(env.config).get(actor_id=actor.id) or {})["creator"])
+
+
+def test_the_web_ui_delete_refuses_a_cross_site_request(env: Env) -> None:
+    """AC-118: the web UI's mutation rule applies."""
+    env.config.deferred_deletion = True
+    env.config.ui = True
+    actor = env.actor()
+    web = _www_delete(
+        env, actor, {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+    )
+    assert web.response.status_code == 403
+    assert deletion.read_tombstone(actor.id, env.config)[1] is None
+
+
+def test_a_hook_fault_is_answered_when_the_marker_read_faults_too(
+    env: Env,
+) -> None:
+    """AC-117: the marker read after the hook's fault faults as well; the
+    hook's fault is still what is answered."""
+    from unittest.mock import patch
+
+    from actingweb.db.exceptions import DbError
+
+    env.config.deferred_deletion = True
+    actor = env.actor()
+
+    def broken(actor: Any, **kwargs: Any) -> None:
+        raise RuntimeError("hook bug")
+
+    env.hooks.register_lifecycle_hook("actor_delete_requested", broken)
+    real = deletion.read_tombstone
+    calls: list[int] = []
+
+    def second_read_faults(*a: Any, **k: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise DbError("tombstone read")
+        return real(*a, **k)
+
+    with patch.object(deletion, "read_tombstone", side_effect=second_read_faults):
+        web = _delete(env, actor)
+    assert web.response.status_code == 500

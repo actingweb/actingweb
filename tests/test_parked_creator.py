@@ -144,3 +144,38 @@ class TestChangeRefused:
         assert not ActorInterface(actor).modify_creator("someone@example.com")
         assert not actor.modify_creator_unvouched("someone@example.com")
         assert (get_actor(env.config).get(actor_id=actor.id) or {})["creator"] == parked
+
+
+class TestCreateWithDelete:
+    def test_create_with_delete_leaves_a_closed_account_to_its_finish(
+        self, env: Env
+    ) -> None:
+        """AC-116: the creators record still names a closed account (its
+        release faulted in the park); ``create(delete=True)`` for the address
+        does not wipe the closed account outside its finish."""
+        from actingweb.db.exceptions import DbError
+        from tests._adoption_helpers import uuid_email
+
+        email = uuid_email()
+        closed = env.actor(creator=email)
+        with (
+            patch.object(
+                Actor, "_release_creator_record", side_effect=DbError("release")
+            ),
+            pytest.raises(DbError),
+        ):
+            Actor(closed.id, config=env.config)._park_creator()  # closed: internal
+        assert is_parked(
+            (get_actor(env.config).get(actor_id=closed.id) or {})["creator"]
+        )
+        fresh = Actor(config=env.config)
+        assert fresh.create(
+            url="https://test.example.com/",
+            creator=email,
+            passphrase="pw-0123456789",
+            delete=True,
+        )
+        assert fresh.id
+        env.actors.append(fresh.id)
+        assert fresh.id != closed.id
+        assert get_actor(env.config).get(actor_id=closed.id) is not None

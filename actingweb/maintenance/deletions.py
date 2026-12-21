@@ -364,10 +364,14 @@ def cmd_resume(args: argparse.Namespace) -> int:
         )
     ]
     for f in deferred:
+        how = (
+            "the application completes its begin through `complete_stalled_deletions`"
+            if f.state == STALLED
+            else "the application's worker finishes it through `finish_deletion`"
+        )
         print(
-            f"skipping {f.actor_id} ({f.state}; deferred: the application's "
-            "worker finishes it through `finish_deletion`; name the id to "
-            "wipe it without hooks)"
+            f"skipping {f.actor_id} ({f.state}; deferred: {how}; name the id "
+            "to wipe it without hooks)"
         )
     if not args.apply:
         for f in todo:

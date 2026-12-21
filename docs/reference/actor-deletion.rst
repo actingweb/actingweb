@@ -316,12 +316,26 @@ by creator and by indexed property no longer find it, and no subscription
 callback is sent from it. Every 4.2 process refuses a closed account,
 whether the setting is on there or not.
 
-A begin cut off after step 3 leaves the deletion **stalled**: a repeated
-begin, a finish or a sign-in with the address completes it, without asking
-``actor_delete_requested`` again and without running a hook a write
-recorded as run. ``actor_deletion_begun`` that raises leaves the begin
-incomplete the same way, and a repeated begin calls it again: start the
-worker idempotently. Accepted by ``actor_delete_requested`` is not yet
+A begin cut off after step 3 leaves the deletion **stalled**. A repeated
+begin (:meth:`~actingweb.interface.ActingWebApp.begin_deletion`) or a
+finish completes it, without asking ``actor_delete_requested`` again and
+without running a hook a write recorded as run; before the park (step 5) a
+sign-in with the address completes it too. ``actor_deletion_begun`` that
+raises leaves the begin incomplete the same way, and a repeated begin calls
+it again: start the worker idempotently.
+
+Once the account is closed, nothing a caller sends reaches it: a repeated
+``DELETE`` is refused and a sign-in creates a new account. So a begin that
+stopped after the park, for example because the hook that queues the
+worker raised, waits until the application completes it. Call
+:meth:`~actingweb.interface.ActingWebApp.complete_stalled_deletions` on a
+schedule (every few minutes): it begins again each deferred deletion whose
+begin is not complete, that holds no claim and that began at least
+``min_age_seconds`` (default 300) ago, so ``actor_deletion_begun`` runs
+once more, and returns the ids whose begin is complete afterwards.
+``actingweb-deletions report`` lists such deletions as ``stalled``.
+
+Accepted by ``actor_delete_requested`` is not yet
 begun: a hook that records the request should not treat it as done.
 
 Finish
@@ -337,6 +351,13 @@ marker is gone; a finished deletion is left as it is. It raises
 ``DeletionInProgress`` (``retry_after``) while another begin or finish holds
 the claim; the begin that calls ``actor_deletion_begun`` holds it until its
 last write, so a worker that starts at once retries.
+
+``actor_deleted_complete`` runs once per finish. When the store faults on
+recording the finish, the row is already gone and the hook has run; a later
+finish records it and runs the hook again, so on that fault it runs at
+least once. ``before_wipe`` should return within the claim (120 s): when it
+takes longer and another finisher takes the claim meanwhile, this finish
+stops before the wipe with ``DeletionInProgress``.
 
 ``progress`` is called during the wipe at most once a second: on DynamoDB
 inside the paced deletes and between attribute rows, on PostgreSQL between
@@ -392,7 +413,10 @@ it to a caller not authenticated for the account.
      - ``IN_PROGRESS``
      - ``DELETED``
      - ``in progress``
-   * - Row gone (``finished_at`` is ``None`` while a finish is owed)
+   * - Row gone. ``finished_at`` is ``None`` while a finish is owed, and
+       also when no marker is left (30 days after the finish) or the id
+       never had one; ``deferred`` is then false, and a finish returns
+       without a write
      - ``GONE``
      - ``DELETED``
      - ``unfinished`` until recorded

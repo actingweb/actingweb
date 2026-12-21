@@ -87,6 +87,43 @@ class TestMcpBridge:
         ):
             handler._get_or_create_actor(actor_id, {"email": uuid_email()})
 
+    def test_a_race_winner_closed_after_the_check_is_not_handed_out(self) -> None:
+        """AC-115 (4.2, the MCP bridge): the concurrent request's actor is
+        closed between the race check and the load; the bridge does not
+        hand it out."""
+        config = make_mcp_config()
+        handler = make_mcp_handler(cfg=config)
+        actor_id = f"mcp{uuid.uuid4().hex}"
+        real = deletion.read_tombstone
+        calls = {"n": 0}
+
+        def park_after_the_race_check(*args: Any, **kw: Any) -> Any:
+            calls["n"] += 1
+            answer = real(*args, **kw)
+            if calls["n"] == 2:  # _race_winner's read, after its parked check
+                Actor(
+                    actor_id=actor_id, config=config
+                )._park_creator()  # closed: internal
+            return answer
+
+        real_create = Actor.create
+
+        def other_request_wins(self: Actor, *a: Any, **kw: Any) -> bool:
+            assert real_create(Actor(config=config), *a, **kw)
+            return real_create(self, *a, **kw)
+
+        try:
+            with (
+                patch.object(deletion, "read_tombstone", park_after_the_race_check),
+                patch.object(Actor, "create", other_request_wins),
+            ):
+                result = handler._get_or_create_actor(actor_id, {"email": uuid_email()})
+            assert result is None
+        finally:
+            leftover = Actor(actor_id=actor_id, config=config)  # closed: internal
+            if leftover.id:
+                leftover.delete()
+
 
 class TestSignInRoutes:
     """Phase 1 (planned, added at the 2026-11-03 verification): a sign-in

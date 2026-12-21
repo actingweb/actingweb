@@ -460,8 +460,14 @@ class FlaskIntegration(BaseActingWebIntegration):
         )
         def app_www(actor_id: str, path: str = "") -> Response | WerkzeugResponse | str:  # pyright: ignore[reportUnusedFunction]
             # Check authentication and redirect to OAuth2 if needed; with no
-            # provider, the handler's Basic challenge (as on FastAPI).
-            auth_redirect = self._check_authentication_and_redirect(web_ui=True)
+            # provider, the handler's Basic challenge (as on FastAPI). A
+            # DELETE (4.2, the web UI's account deletion) comes from a page's
+            # fetch: it is answered by the handler, never redirected.
+            auth_redirect = (
+                None
+                if request.method == "DELETE"
+                else self._check_authentication_and_redirect(web_ui=True)
+            )
             if auth_redirect:
                 return auth_redirect
             return self._handle_actor_request(actor_id, "www", path=path)

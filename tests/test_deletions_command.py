@@ -469,6 +469,11 @@ class TestWaiting:
         for actor_id in (waiting, half):
             assert f"skipping {actor_id}" in out and "deferred" in out
             assert get_actor(config).get(actor_id=actor_id) is not None
+        # A stalled begin is the application's sweep's to complete (AC-113).
+        half_line = next(line for line in out.splitlines() if half in line)
+        assert "complete_stalled_deletions" in half_line
+        waiting_line = next(line for line in out.splitlines() if waiting in line)
+        assert "finish_deletion" in waiting_line
         code, out = _run(capsys, "resume", waiting, "--apply")
         assert code == 0, out
         assert f"{waiting}: finished" in out and "no application hooks ran" in out

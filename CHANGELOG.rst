@@ -107,7 +107,9 @@ ADDED
   it later, idempotently, and runs ``actor_deleted_complete``; it raises
   ``DeletionNotBegun`` for a live account and ``DeletionInProgress`` while
   another begin or finish holds the claim, and what ``progress`` or
-  ``before_wipe`` raises stops it as raised. ``get_deletion_record`` (and
+  ``before_wipe`` raises stops it as raised; ``actor_deleted_complete``
+  runs once per finish, and again on a later finish when the store faulted
+  on recording the first. ``get_deletion_record`` (and
   ``ActorInterface.get_deletion_record``) returns a ``DeletionRecord``
   (``LIVE``, ``PENDING``, ``IN_PROGRESS``, ``GONE`` or ``UNKNOWN``), for
   in-process use only. A closed account is refused on every path, with 403
@@ -116,7 +118,14 @@ ADDED
   trust secrets, trust requests, open methods, ``/meta`` and anonymous
   webhooks; lookups by creator and by indexed property do not find it, and
   it sends no subscription callbacks. A begin cut off part-way is completed
-  by a repeated begin, a finish or a sign-in with the address; the one-call
+  by a repeated begin or a finish, and before the account is closed by a
+  sign-in with the address too. Once it is closed, a begin that stopped
+  (``actor_deletion_begun`` raised, the token sweep faulted) is completed
+  only by the application: ``complete_stalled_deletions(min_age_seconds=300)``,
+  run on a schedule, begins each such deletion again so the hook runs once
+  more, and returns the ids it completed. An unexpected exception after
+  the deletion was marked answers the framework's 500, not "the deletion
+  could not be started". The one-call
   finisher behind sign-ins and replacements completes it and raises
   ``DeletionDeferred`` instead of wiping. ``actingweb-deletions report``
   lists such deletions as ``waiting`` (``--max-wait SECONDS`` flags old
@@ -141,9 +150,18 @@ ADDED
   one WARNING naming the table and ``ttl_timestamp``; a table that existed,
   or a deployment with table creation off, logs nothing new. Check: a log
   alert on WARNING lines at a first start.
+- **The web UI can delete its account below its own path.** A browser
+  signed in to ``/<actor_id>/www`` with basic auth sends its credentials
+  only below that path, and ``DELETE /<actor_id>`` answered 401 with a
+  Bearer challenge, so a page's delete button failed. ``DELETE
+  /<actor_id>/www`` now deletes the account as ``DELETE /<actor_id>`` does
+  (the same authentication, hooks and answers; with deferred deletion, a
+  begin), and refuses a cross-site request like every web UI mutation.
+  Check: a custom ``www`` page that deletes the account can call it.
 - **The demo can defer its deletions.** ``DEMO_DEFERRED_DELETION=true`` in
   ``examples/demo`` turns the setting on and finishes each deletion in a
-  background thread; its web UI shows the reason of a refused deletion.
+  background thread; its web UI deletes through ``DELETE /<id>/www`` and
+  shows the reason of a refused deletion.
 
 v4.1.0: December 9, 2026
 ------------------------

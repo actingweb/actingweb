@@ -771,8 +771,9 @@ class HookRegistry:
         """Run the ``actor_deletion_begun`` hooks (4.2); whether every one
         returned. Unlike the other lifecycle hooks a failure is reported:
         an exception (a ``DbError`` too) is logged and the next hook still
-        runs, and the begin is left incomplete so a repeated begin calls the
-        hooks again."""
+        runs, and the begin is left incomplete so a repeated begin
+        (``begin_deletion``, ``complete_stalled_deletions``) calls the hooks
+        again."""
         ok = True
         for hook in self._lifecycle_hooks.get(
             LifecycleEvent.ACTOR_DELETION_BEGUN.value, []

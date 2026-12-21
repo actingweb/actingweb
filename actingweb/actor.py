@@ -1171,7 +1171,11 @@ class Actor:
                     victim = Actor(
                         actor_id=victim_id, config=self.config
                     )  # closed: checked
-                    if victim.id:
+                    if victim.id and is_parked(victim.creator):
+                        # A closed account whose record outlived its park:
+                        # the record goes; the account waits for its finish.
+                        victim._release_creator_record(self.creator)
+                    elif victim.id:
                         victim.delete()
             # Actors left with the default creator are moved to their stored
             # email by ``actingweb-unique-creators resolve

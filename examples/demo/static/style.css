@@ -1027,6 +1027,13 @@ pre code {
     flex-basis: 100%;
     order: 3;
   }
+  /* A row of buttons wraps instead of running past the card. */
+  .btn-row {
+    flex-wrap: wrap;
+  }
+  .btn-row > .btn {
+    flex: 1 1 auto;
+  }
 }
 
 /* A preview never reorders the text around it (bidi overrides stay inside). */

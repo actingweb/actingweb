@@ -49,10 +49,11 @@ pytestmark = pytest.mark.integration
 dynamodb_only = pytest.mark.skipif(BACKEND != "dynamodb", reason="DynamoDB call counts")
 BUCKET = "notes"
 # A take at a limit of 2 that trims one inline version, counted on 4.1.0rc1
-# (AC-19 of thoughts/plans/2026-12-07-4-1-0rc2-fixes.md).
+# (AC-19 of thoughts/plans/2026-12-07-4-1-0rc2-fixes.md), plus the floor
+# read of 4.2 (AC-69 of thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md).
 AT_LIMIT_COST = {
     "DeleteItem": 1,
-    "GetItem": 2,
+    "GetItem": 3,
     "PutItem": 2,
     "Query": 2,
     "UpdateItem": 1,
@@ -1312,6 +1313,38 @@ class TestHooks:
 # --- Cost ---------------------------------------------------------------------
 
 
+def test_a_take_reads_the_floor_once(config: Any, actor: Any) -> None:
+    """AC-69 (thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md),
+    both backends: one read of the floor row per take, also when the mint
+    loop goes round again."""
+    cls = type(get_property(config))
+    real_get = cls.get
+    real_create = cls.create_if_not_exists
+    floor_reads: list[int] = []
+    lost: list[int] = []
+
+    def counting_get(self: Any, *a: Any, **k: Any) -> Any:
+        if k.get("name") == "v/f/floor":
+            floor_reads.append(1)
+        return real_get(self, *a, **k)
+
+    def lose_first_head(self: Any, *a: Any, **k: Any) -> Any:
+        if "/h/" in str(k.get("name")) and not lost:
+            lost.append(1)
+            return False
+        return real_create(self, *a, **k)
+
+    store = VersionStore(aid(actor), config)
+    with patch.object(cls, "get", counting_get):
+        store.property("p").take("a")
+        assert floor_reads == [1]
+        floor_reads.clear()
+        with patch.object(cls, "create_if_not_exists", lose_first_head):
+            store.property("p").take("b")
+    assert lost == [1] and floor_reads == [1]
+    assert [v.content for v in store.property("p")] == ["b", "a"]
+
+
 @dynamodb_only
 class TestCost:
     def test_take_cost_per_kind(
@@ -1336,12 +1369,13 @@ class TestCost:
         counts.clear()
         store.list_element("k").take("v")
         element = dict(counts)
-        assert first == {"GetItem": 3, "PutItem": 2, "Query": 1, "UpdateItem": 1}
-        assert later == {"GetItem": 2, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+        # 4.2: each take reads the actor's floor row once (AC-69).
+        assert first == {"GetItem": 4, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+        assert later == {"GetItem": 3, "PutItem": 2, "Query": 1, "UpdateItem": 1}
         assert attribute_later == later
         # Passed content skips the value read; an element take reads the
         # marker once more instead (the pending-rename check).
-        assert passed == {"GetItem": 1, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+        assert passed == {"GetItem": 2, "PutItem": 2, "Query": 1, "UpdateItem": 1}
         assert element == later
 
     def test_take_cost_under_a_configured_limit(
@@ -1369,7 +1403,7 @@ class TestCost:
             counts.clear()
             store.list_element("k").take("v")
             element = dict(counts)
-            expected = {"GetItem": 2, "PutItem": 2, "Query": 1, "UpdateItem": 1}
+            expected = {"GetItem": 3, "PutItem": 2, "Query": 1, "UpdateItem": 1}
             assert prop == expected
             assert attribute == expected
             assert element == expected

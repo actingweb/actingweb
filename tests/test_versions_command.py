@@ -131,3 +131,54 @@ def test_ids_file_comments_and_orphan_report_ids(
     assert f"{gone_id}: gone, removed 3 versions" in out
     assert "#" not in out.split("store:")[-1].split("\n", 1)[1]
     assert _rows(config, gone_id) == {}
+
+
+def test_the_floor_row_is_not_counted_and_is_purged(
+    config: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AC-68 (thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md):
+    the floor is printed apart from the version rows and is no orphan; a
+    floor-only partition of a gone actor makes the dry run exit 1 and
+    ``--apply`` removes it; ``purge_bucket`` leaves it."""
+    actor = new_actor(config)
+    actor_id = aid(actor)
+    store = VersionStore(actor_id, config)
+    store.attribute("notes", "a").take("v")
+    store.property("p").take("v")
+    store.property("p").mint_cutoff()
+    code, out = _run(capsys, "report", "--actor", actor_id)
+    assert code == 0
+    assert "\tbytes\torphan_bodies\tfloor\n" in out
+    assert f"{actor_id}\tlive\t2\t2\t6\t0\t1" in out
+    store.purge_bucket("notes")
+    assert "v/f/floor" in _rows(config, actor_id)
+    store.property("p").remove_all()
+    handle = actor.handle
+    assert handle is not None and handle.delete()  # the row only: the floor left
+    assert set(_rows(config, actor_id)) == {"v/f/floor"}
+    code, out = _run(capsys, "purge", "--actor", actor_id)
+    assert code == 1 and "the floor row" in out
+    code, out = _run(capsys, "purge", "--actor", actor_id, "--apply")
+    assert code == 0
+    assert _rows(config, actor_id) == {}
+
+
+def test_a_live_purge_keeps_the_floor(
+    config: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Phase 1 outside voice: ``purge --live`` keeps a live actor's cut-off
+    floor, so a later mint cannot make an older cut-off valid again."""
+    actor = new_actor(config)
+    actor_id = aid(actor)
+    try:
+        store = VersionStore(actor_id, config)
+        store.property("p").take("v")
+        store.property("p").mint_cutoff()
+        code, out = _run(capsys, "purge", "--actor", actor_id, "--live")
+        assert code == 1 and "the floor row" not in out
+        code, _out = _run(capsys, "purge", "--actor", actor_id, "--live", "--apply")
+        assert code == 0
+        assert set(_rows(config, actor_id)) == {"v/f/floor"}
+    finally:
+        actor.delete()
+    assert _rows(config, actor_id) == {}

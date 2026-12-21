@@ -52,6 +52,18 @@ before it is planned.
 after the tag that changes the library. Nothing here is scheduled for a
 patch; what follows is the minor after 4.1.
 
+**Owner's pick, 2026-12-20:** the minor after 4.1 is
+`features/2026-12-20-deferred-deletion-and-version-cutoff.md`: a
+consumer's inbound report (deferred account deletion, version removal up
+to a cut-off; triaged in
+`research/2026-12-20-deferred-deletion-and-version-cutoff.md`; planned in
+`plans/2026-12-21-deferred-deletion-and-version-cutoff.md`) together with
+[deletion-cleanup-across-processes](deletion-cleanup-across-processes.md).
+The attribute rows of step 2 and `take_many` were picked with it on
+2026-12-20 and taken out again on 2026-12-21: the consumer's worker runs
+for minutes and needs neither, so both stay candidates below. The other
+candidates of step 2 were not weighed.
+
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves

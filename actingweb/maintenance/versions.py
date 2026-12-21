@@ -5,7 +5,8 @@ Version history lives in each actor's hidden partition ``{actor_id}$ver``
 off and never needs the application's builder:
 
 - ``report [--actor ID]``: per actor, its items, versions, content bytes and
-  orphan body rows (rows a take that faulted left). Without ``--actor`` every
+  orphan body rows (rows a take that faulted left), and whether it has a
+  cut-off floor row (4.2, printed apart: it is no version). Without ``--actor`` every
   actor with a version partition is listed (one scan of the properties
   table).
 - ``purge (--actor ID | --ids-file F) [--live] [--apply]``: remove every
@@ -75,13 +76,13 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     config = make_config()
     ids = [_actor_id(args.actor)] if args.actor else version_actor_ids(config.database)
-    print("actor\tstate\titems\tversions\tbytes\torphan_bodies")
+    print("actor\tstate\titems\tversions\tbytes\torphan_bodies\tfloor")
     for actor_id in ids:
         counts = VersionStore(actor_id, config).report()
         state = "live" if _live(config, actor_id) else "gone"
         print(
             f"{actor_id}\t{state}\t{counts['items']}\t{counts['versions']}\t"
-            f"{counts['bytes']}\t{counts['orphan_bodies']}"
+            f"{counts['bytes']}\t{counts['orphan_bodies']}\t{counts['floor']}"
         )
     if not ids:
         print("No actor has versions.")
@@ -123,14 +124,24 @@ def cmd_purge(args: argparse.Namespace) -> int:
         state = "live" if live else "gone"
         if not args.apply:
             counts = store.report()
+            # A live actor keeps its floor (4.2): only a gone one loses it.
+            gone_floor = bool(counts["floor"]) and not live
+            floor = ", and the floor row" if gone_floor else ""
             print(
                 f"{actor_id}: {state}, would remove {counts['versions']} versions "
-                f"of {counts['items']} items ({counts['orphan_bodies']} orphan bodies)"
+                f"of {counts['items']} items ({counts['orphan_bodies']} orphan "
+                f"bodies){floor}"
             )
-            if counts["versions"] or counts["items"] or counts["orphan_bodies"]:
+            if (
+                counts["versions"]
+                or counts["items"]
+                or counts["orphan_bodies"]
+                or gone_floor
+            ):
                 status = 1
             continue
-        removed = store.purge()
+        # A live actor keeps its cut-off floor (4.2); a gone one loses it.
+        removed = store.purge(keep_floor=live)
         print(f"{actor_id}: {state}, removed {removed} versions")
     return status
 

@@ -543,7 +543,9 @@ Versions live in a hidden partition of the properties table,
 ``{actor_id}$ver``, for attributes and list elements too: one marker row
 per item (``vn/<scope>``), one head row per version (``v/<scope>/h/<id>``,
 with the content when it is at most 4 KB) and, for larger content, body
-rows of 350,000 bytes (``v/<scope>/c/<id>/<nnnn>``). The store uses only
+rows of 350,000 bytes (``v/<scope>/c/<id>/<nnnn>``), and since 4.2 one
+cut-off floor row per actor that mints a cut-off (``v/f/floor``). The store
+uses only
 ``get``, ``set``, ``get_range``, ``get_last_in_range``, ``batch_delete`` and
 the three conditional property writes, so a custom backend needs no new
 method. ``get_range`` and ``get_last_in_range`` must compare names in byte

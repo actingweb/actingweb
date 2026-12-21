@@ -1,0 +1,83 @@
+==========================
+Migrating to ActingWeb 4.2
+==========================
+
+.. warning::
+
+   This guide shows the API **as it was** during this migration. See
+   :doc:`../guides/index` for the current API.
+
+Start here
+==========
+
+4.2 lets an application finish two kinds of removal after it has answered
+the request: version history up to a cut-off, and (opt-in) an account
+deletion. **An application that uses neither upgrades with no step**: no
+data is moved, no operator command is needed and no new index is built.
+Every 4.1 call behaves as before, with the exceptions listed under "What
+applies without opting in".
+
+1. **Deploy 4.2 to every process first** (operator commands included).
+2. **Then start minting cut-offs** (`Version cut-offs`_). The two-deploy
+   order is the safe sequence; a single deploy that also mints accepts the
+   window it describes.
+
+What applies without opting in
+==============================
+
+- **Every version take reads one more row.** A take reads the actor's
+  cut-off floor (``v/f/floor`` in the version partition) once before it
+  mints its id: one point read more per take, on both backends (on
+  DynamoDB a later take is now 3 ``GetItem``, 2 ``PutItem``, 1 ``Query``
+  and 1 ``UpdateItem``). An actor that never minted a cut-off has no floor
+  row, and the read finds nothing.
+- **A take can fail on that read.** A fault reading the floor, or a floor
+  row that cannot be parsed, makes the take raise ``DbError`` and store
+  nothing, where 4.1 would have stored the version. A floor row that cannot
+  be parsed fails every take of the actor until it is repaired or removed
+  (``actingweb-versions purge``).
+- **actingweb-versions report** prints one more column, ``floor`` (1 when
+  the actor has a floor row). A partition of a gone actor that holds only
+  the floor row makes ``purge`` without ``--apply`` exit 1, and ``--apply``
+  removes it.
+- **actingweb.pacing.progress_hook**: an exception the hook raises that is
+  no ``DbError`` now leaves the block as the exception raised. It reached
+  the caller as a ``DbError`` before (the backends folded it).
+
+Version cut-offs
+================
+
+``mint_cutoff()`` on an item, and ``mint_list_elements_cutoff(prefix)`` or
+``mint_attribute_list_elements_cutoff(bucket, prefix)`` on the store, return
+a cut-off; ``remove_all(up_to=)``, ``remove_list_elements(prefix,
+up_to=)`` and ``remove_attribute_list_elements(bucket, prefix, up_to=)``
+remove the versions at or below it and keep the ones above
+(:doc:`../guides/version-history`, "Removing up to a cut-off"). Without
+``up_to`` the removals behave as in 4.1.
+
+- **Every process runs 4.2 before the first mint** (the safe sequence). A
+  4.1 take reads no floor: a 4.1 process whose clock is behind can take a
+  version at or below a cut-off, and a removal up to that cut-off then
+  removes it. A single deploy that brings 4.2 and the first mints together
+  accepts that window for as long as 4.1 processes still run. Nothing
+  stored enforces either order.
+- **Rolling back to 4.1** leaves each minting actor's floor row in its
+  version partition. 4.1 ignores it: a 4.1 take does not read it, a 4.1
+  purge of the actor (and the actor's delete) removes it, and a 4.1
+  ``actingweb-versions report`` counts it as one orphan body. A cut-off
+  stored with a job is no use on 4.1, which has no ``up_to``.
+- **Errors.** ``remove_all(up_to=)`` raises ``ValueError`` for a value no
+  mint returned (above the floor, or no floor) and, for an element key
+  being renamed, ``VersionRenamePending``. A mint raises
+  ``VersioningError`` for a gone actor or a stored id more than a day ahead
+  of its clock, ``DbContention`` when the floor kept changing, and
+  ``VersioningNotConfigured`` with versioning off, as the other version
+  calls do (``VersionStore.purge``, ``purge_bucket``, ``purge_buckets`` and
+  ``report`` work with versioning off).
+- **A purge of a live actor keeps the floor.** ``VersionStore.purge()``
+  gains the keyword-only ``keep_floor``; a sign-in's adoption and
+  ``actingweb-versions purge --live`` pass it, the account wipe does not.
+  ``purge()`` called as in 4.1 still removes every row.
+- **A custom database backend** needs no new method: the floor uses the
+  property backend's ``get``, ``create_if_not_exists`` and
+  ``set_if_value_equals``.

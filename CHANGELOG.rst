@@ -5,6 +5,71 @@ CHANGELOG
 Unreleased
 ----------
 
+.. note::
+
+   **4.2 is a minor release with a migration guide:**
+   ``docs/migration/v4.2.rst`` **("Start here").** An application that
+   mints no cut-off and does not turn on deferred deletion upgrades with no
+   step.
+
+CHANGED
+~~~~~~~
+
+- **Every version take makes one more point read, and can fail on it.** A
+  take now reads the actor's cut-off floor once before it mints its id
+  (ADDED below), so that a take that starts after a cut-off was minted is
+  above it whatever the process clock. **Behavior change:** a take costs
+  one more point read on both backends (on DynamoDB a later take is 3
+  ``GetItem``, 2 ``PutItem``, 1 ``Query`` and 1 ``UpdateItem``), and a fault
+  on that read, or a floor row that cannot be parsed, makes the take raise
+  ``DbError`` and store nothing. An actor that never minted a cut-off has
+  no floor row. Check: code that budgets a take's reads, or counts store
+  calls in a test.
+- **A progress hook's own exception now leaves its block as raised.**
+  ``actingweb.pacing.progress_hook``: an exception the hook raises that is
+  no ``DbError`` stopped the call and reached the caller folded into a
+  ``DbError``. **Behavior change:** it leaves the ``with`` block as the
+  exception the hook raised, also when code inside the block caught the
+  ``DbError``; a ``DbError`` the hook raises (``DeletionInProgress``)
+  passes as before. Another exception the block raises that does not come
+  from the stop (a store fault, ``KeyboardInterrupt``) leaves it as itself,
+  and once the hook has raised, later reports in the block raise again
+  without calling it. Check: a hook that raises its own exception and a
+  caller that caught ``DbError`` to see it.
+- **actingweb-versions report prints a floor column.** One more column,
+  ``floor``, is 1 when the actor has a cut-off floor row, which is not
+  counted as a version or an orphan body. **Behavior change:** a partition
+  of a gone actor that holds only the floor row makes ``purge`` without
+  ``--apply`` exit 1; ``--apply`` removes it. ``purge --live`` keeps a live
+  actor's floor. Check: scripts that parse the report's columns.
+
+ADDED
+~~~~~
+
+- **Version history can be removed up to a cut-off, so a job removes only
+  what was there when the request came.** ``mint_cutoff()`` on an item's
+  versions returns a value at or above every version stored now, also when
+  the listing lags what is stored; ``remove_all(up_to=cutoff)`` then removes
+  every version at or below it, pinned ones and young orphan body rows
+  included, keeps and lists the ones above, and can be stopped and
+  repeated at any delay. ``mint_list_elements_cutoff(prefix)`` and
+  ``mint_attribute_list_elements_cutoff(bucket, prefix)`` mint one cut-off
+  for every key with a prefix, and ``remove_list_elements`` and
+  ``remove_attribute_list_elements`` take the same ``up_to``. A take that
+  starts after the mint returned gets an id above the cut-off whatever its
+  process clock, through a floor row per actor that a mint raises and every
+  take reads, on a deployment where every process runs 4.2. A cut-off above
+  the floor, or given when no floor exists, raises ``ValueError`` and
+  removes nothing; a mint refuses a gone actor and a stored id more than a
+  day ahead of its clock (``VersioningError``), and can raise
+  ``DbContention``. Without ``up_to`` the removals behave as in 4.1. See
+  ``docs/guides/version-history.rst``, "Removing up to a cut-off", for the
+  limits (a take that started before the mint, a key renamed in between,
+  only a wipe removes the floor) and the costs. ``VersionStore.purge()``
+  takes the keyword-only ``keep_floor``, which a sign-in's adoption of an
+  actor passes, so a cut-off minted before stays valid; ``purge()`` called
+  as in 4.1 removes every row.
+
 v4.1.0: December 9, 2026
 ------------------------
 

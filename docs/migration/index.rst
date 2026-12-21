@@ -19,6 +19,7 @@ Contents
 .. toctree::
    :maxdepth: 2
 
+   v4.2
    v4.1
    v4.0
    v3.15
@@ -32,6 +33,14 @@ Contents
 
 Version Migrations
 ==================
+
+**v4.2 Migration**
+   Guide for upgrading from 4.1 to ActingWeb 4.2, a minor release that lets
+   an application finish a removal after it has answered: version history
+   up to a cut-off (``mint_cutoff()``, ``remove_all(up_to=)``) and, opt-in,
+   an account deletion. An application that uses neither upgrades with no
+   step; every version take reads one more row. The guide gives the safe
+   order of deploys and what a rollback to 4.1 leaves.
 
 **v4.1 Migration**
    Guide for upgrading from 4.0 to ActingWeb 4.1, a minor release that adds

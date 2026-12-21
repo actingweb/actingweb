@@ -1244,7 +1244,7 @@ class Actor:
                     if not actor_id.startswith("_") and "$" not in actor_id:
                         from .versions import VersionStore
 
-                        VersionStore(actor_id, self.config).purge()
+                        VersionStore(actor_id, self.config).purge(keep_floor=True)
                 deletion.clear_actor_tombstone(self.id, self.config, strict=True)
             except DbError:
                 logger.error(

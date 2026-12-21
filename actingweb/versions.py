@@ -16,6 +16,7 @@ bytes each::
     vn/<scope>                 marker
     v/<scope>/h/<id>           head
     v/<scope>/c/<id>/<nnnn>    content body
+    v/f/floor                  the actor's floor (4.2): every take mints above it
 
 ``<scope>`` is ``p/<name>``, ``l/<key>``, ``b/<bucket>/a/<name>`` or
 ``b/<bucket>/e/<key>``. A name part has ``%``, ``/`` and ``~`` escaped; a part
@@ -43,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from . import pacing
 from .constants import LIBRARY_BUCKET_PREFIXES
 from .db.exceptions import DbContention, DbError
 from .property_list_span import (
@@ -108,6 +110,16 @@ PURGE_CHUNK = 1000
 _ROW_OVERHEAD_BYTES = 1024
 
 _HASHED_PART_RE = re.compile(r"^~[0-9a-f]{64}\Z")
+
+# The actor's floor (4.2): one row per actor, written by a cut-off mint
+# only. Every take reads it once and mints above it, so a take that starts
+# after a mint returned is above the cut-off whatever its process clock.
+# The name is inside ``v/``..``v0``, which a whole-actor purge (4.1's too)
+# deletes, and outside every item scope (``p/``, ``l/``, ``b/``).
+FLOOR_NAME = "v/f/floor"
+# A mint refuses a stored id this far ahead of its clock: such an id would
+# make every later take of the actor mint from it.
+CUTOFF_AHEAD_MAX_MS = 86_400_000
 
 
 class _Current:
@@ -515,6 +527,25 @@ def parse_marker(raw: str) -> Marker:
     )
 
 
+def encode_floor(version_id: str) -> str:
+    return _dumps({"floor": version_id})
+
+
+def parse_floor(raw: str) -> str:
+    """The floor row's version id.
+
+    Raises:
+        ValueError: not a floor row.
+    """
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or not isinstance(obj.get("floor"), str):
+        raise ValueError("not a version floor row")
+    floor = obj["floor"]
+    if not GEN_RE.match(floor):
+        raise ValueError("not a version floor row")
+    return floor
+
+
 def _newest_of(head: Head, version_id: str) -> dict[str, Any]:
     return {"id": version_id, "ts": head.ts, "meta": head.meta}
 
@@ -843,32 +874,221 @@ class VersionStore:
                 found.add(marker.item[0])
         return sorted(found)
 
-    def remove_list_elements(self, prefix: str) -> int:
+    def remove_list_elements(self, prefix: str, *, up_to: str | None = None) -> int:
         """Remove every property-list element history whose key starts with
-        ``prefix``; return how many versions went."""
-        return self._remove_by_prefix("l", (), prefix)
+        ``prefix``; return how many versions went. With ``up_to`` (a value
+        ``mint_list_elements_cutoff`` returned), only the versions at or
+        below it, as ``remove_all(up_to=)`` does per key.
 
-    def remove_attribute_list_elements(self, bucket: str, prefix: str) -> int:
+        Raises:
+            ValueError: an empty prefix, or ``up_to`` that is no cut-off
+                (malformed, above the actor's floor, or no floor minted).
+            VersionRenamePending: a key under the prefix is being renamed;
+                the keys before it are done.
+        """
+        return self._remove_by_prefix("l", (), prefix, up_to)
+
+    def remove_attribute_list_elements(
+        self, bucket: str, prefix: str, *, up_to: str | None = None
+    ) -> int:
         """Remove every element history of ``bucket`` whose key starts with
-        ``prefix``; return how many versions went."""
+        ``prefix``; return how many versions went. ``up_to`` as for
+        ``remove_list_elements``."""
         bucket = self._check_bucket(bucket)
-        return self._remove_by_prefix("e", (bucket,), prefix)
+        return self._remove_by_prefix("e", (bucket,), prefix, up_to)
 
-    def _remove_by_prefix(self, kind: str, outer: tuple[str, ...], prefix: str) -> int:
+    def _remove_by_prefix(
+        self,
+        kind: str,
+        outer: tuple[str, ...],
+        prefix: str,
+        up_to: str | None = None,
+    ) -> int:
         if not isinstance(prefix, str) or not prefix:
             raise ValueError("A removal by prefix needs a non-empty prefix")
         scope_prefix = "l/" if kind == "l" else f"b/{escape_part(outer[0])}/e/"
+        if up_to is not None:
+            self._settings()
+            up_to = self._check_cutoff(up_to)  # once for the whole prefix
         removed = 0
-        for _row, marker in self._markers(scope_prefix, prefix):
+        # In key order on both backends, so a stop (a pending rename, a
+        # caller's progress hook) leaves the keys before it done.
+        for _row, marker in sorted(
+            self._markers(scope_prefix, prefix), key=lambda pair: pair[0]
+        ):
             names = tuple(marker.item)
-            removed += ElementVersions(self, kind, names).remove_all()
+            history = ElementVersions(self, kind, names)
+            if up_to is None:
+                removed += history.remove_all()
+            else:
+                removed += history._remove_checked_cutoff(up_to)
+            pacing.report_progress()
         return removed
+
+    # -- cut-offs (4.2) --
+
+    def mint_list_elements_cutoff(self, prefix: str) -> str:
+        """A cut-off for every property-list element history whose key
+        starts with ``prefix``: at or above every version stored under those
+        keys now, and below every version a take that starts after this
+        call returns gets, whatever its process clock (a take reads the
+        floor this raises). One read per key.
+
+        Raises:
+            ValueError: an empty prefix.
+            VersioningError: the actor is gone, or a stored id is more than
+                a day ahead of the clock.
+            DbContention: the floor kept changing (five lost compares);
+                nothing is returned, repeat the call.
+            DbError: a store fault; no cut-off is returned.
+        """
+        return self._mint_by_prefix("l", (), prefix)
+
+    def mint_attribute_list_elements_cutoff(self, bucket: str, prefix: str) -> str:
+        """As ``mint_list_elements_cutoff``, for the element histories of
+        ``bucket``'s attribute lists."""
+        bucket = self._check_bucket(bucket)
+        return self._mint_by_prefix("e", (bucket,), prefix)
+
+    def _mint_by_prefix(self, kind: str, outer: tuple[str, ...], prefix: str) -> str:
+        if not isinstance(prefix, str) or not prefix:
+            raise ValueError("A cut-off by prefix needs a non-empty prefix")
+        scope_prefix = "l/" if kind == "l" else f"b/{escape_part(outer[0])}/e/"
+        markers = self._markers(scope_prefix, prefix)
+        db = self._db()
+        partition = self._partition()
+        found: list[tuple[tuple[str, ...], str | None]] = []
+        for _row, marker in markers:
+            history = ElementVersions(self, kind, tuple(marker.item))
+            found.append((history.item, history._newest_valid_id(db, partition)))
+        return self._mint(found)
+
+    def _mint(self, found: list[tuple[tuple[str, ...], str | None]]) -> str:
+        """The cut-off for the newest ids ``found`` (per item), with the
+        floor raised to it."""
+        from .db import get_actor
+
+        if get_actor(self._config).get(actor_id=self._actor_id) is None:
+            raise VersioningError(
+                f"Actor {self._actor_id} is gone: no cut-off is minted for it"
+            )
+        highest: str | None = None
+        now = _now_ms()
+        for item, vid in found:
+            if vid is None:
+                continue
+            if int(vid[:13]) - now > CUTOFF_AHEAD_MAX_MS:
+                raise VersioningError(
+                    f"Version {vid} of {item!r} is more than a day ahead of "
+                    f"this process's clock; no cut-off is minted above it",
+                    item=item,
+                )
+            if highest is None or vid > highest:
+                highest = vid
+        return self._raise_floor(highest)
+
+    def _read_floor(self) -> str | None:
+        """The actor's floor, read through a fresh backend handle (a
+        repeated read on one DynamoDB handle is not consistent); ``None``
+        when no cut-off was minted.
+
+        Raises:
+            DbError: a read fault, or a floor row that does not parse.
+        """
+        partition = self._partition()
+        raw = self._db().get(actor_id=partition, name=FLOOR_NAME)
+        if raw is None:
+            return None
+        try:
+            return parse_floor(raw)
+        except ValueError:
+            logger.error(
+                "The version floor of actor %s does not parse; every take of "
+                "the actor fails until the row is repaired or removed "
+                "(actingweb-versions purge)",
+                self._actor_id,
+            )
+            raise DbError(
+                "version floor read (unparseable floor row)", self._actor_id
+            ) from None
+
+    def _raise_floor(self, value: str | None) -> str:
+        """Raise the floor to ``value`` (never lower it) and return the
+        cut-off: ``value``, or with nothing stored the current floor or an
+        id from the clock. The write does not wait for a throttled table."""
+        partition = self._partition()
+        with pacing.impatient():
+            for attempt in range(CONTENTION_TRIES):
+                if attempt:
+                    _contention_pause()
+                db = self._db()
+                raw = db.get(actor_id=partition, name=FLOOR_NAME)
+                current: str | None = None
+                if raw is not None:
+                    try:
+                        current = parse_floor(raw)
+                    except ValueError:
+                        raise DbError(
+                            "version floor read (unparseable floor row)",
+                            self._actor_id,
+                        ) from None
+                target = value
+                if target is None:
+                    target = current if current is not None else new_gen()
+                if current is not None and current >= target:
+                    return target
+                encoded = encode_floor(target)
+                if raw is None:
+                    ok = db.create_if_not_exists(
+                        actor_id=partition, name=FLOOR_NAME, value=encoded
+                    )
+                else:
+                    ok = db.set_if_value_equals(
+                        actor_id=partition,
+                        name=FLOOR_NAME,
+                        expected=raw,
+                        value=encoded,
+                    )
+                if ok:
+                    return target
+        raise DbContention("version cut-off mint", self._actor_id)
+
+    def _check_cutoff(self, up_to: Any) -> str:
+        """``up_to`` as a cut-off: a version id at or below the floor.
+
+        Raises:
+            ValueError: malformed, no floor minted, or above the floor.
+        """
+        if isinstance(up_to, bool) or not isinstance(up_to, str):
+            raise ValueError("up_to is a cut-off a mint returned (a str)")
+        if not GEN_RE.match(up_to):
+            raise ValueError(
+                f"{up_to!r} is not a cut-off: pass a value a cut-off mint returned"
+            )
+        floor = self._read_floor()
+        if floor is None:
+            raise ValueError(
+                f"No cut-off was minted for actor {self._actor_id} (it has no "
+                f"floor row, or a purge removed it): mint one, then remove up "
+                f"to it"
+            )
+        if up_to > floor:
+            raise ValueError(
+                f"{up_to!r} is above the actor's floor: it is no cut-off a "
+                f"mint returned; mint again"
+            )
+        return up_to
 
     # -- erasure --
 
-    def purge(self) -> int:
+    def purge(self, *, keep_floor: bool = False) -> int:
         """Remove every version of the actor, with versioning on or off;
-        return how many versions went. The scope's rows are read once and
+        return how many versions went. ``keep_floor=True`` (4.2) leaves the
+        cut-off floor (``v/f/floor``): a purge of a live actor keeps it, so a
+        cut-off minted before the purge stays below every later take and a
+        later mint cannot make an older cut-off valid over takes made while
+        no floor was stored. A floor row that does not parse is removed
+        anyway (it stops every take). The account wipe removes it. The scope's rows are read once and
         deleted across items in chunks, every head before any body row, the
         item markers last, then what a racing take wrote is swept: an
         interrupted purge keeps the marker of every item that still has rows
@@ -884,7 +1104,23 @@ class VersionStore:
             or "$" in self._actor_id
         ):
             return 0
-        return self._purge_scope("")
+        keep = None
+        if keep_floor and self._floor_parses():
+            keep = frozenset({FLOOR_NAME})
+        return self._purge_scope("", keep=keep)
+
+    def _floor_parses(self) -> bool:
+        """Whether the floor row exists and parses: a purge keeps only such a
+        floor, so ``purge --live`` repairs an unparseable one (which stops
+        every take). A read fault raises ``DbError``."""
+        raw = self._db().get(actor_id=ver_partition(self._actor_id), name=FLOOR_NAME)
+        if raw is None:
+            return False
+        try:
+            parse_floor(raw)
+        except ValueError:
+            return False
+        return True
 
     def purge_bucket(self, bucket: str) -> int:
         """Remove every version of ``bucket``'s attributes and its lists'
@@ -911,7 +1147,9 @@ class VersionStore:
             return 0
         return self._purge_scope("b/")
 
-    def _purge_scope(self, scope_prefix: str) -> int:
+    def _purge_scope(
+        self, scope_prefix: str, keep: frozenset[str] | None = None
+    ) -> int:
         partition = ver_partition(self._actor_id)
         db = self._db()
         marker_base = marker_name(scope_prefix) if scope_prefix else "vn/"
@@ -935,6 +1173,10 @@ class VersionStore:
             if not markers
             else None
         )
+        if keep and rows_base_probe:
+            rows_base_probe = {
+                n: v for n, v in rows_base_probe.items() if n not in keep
+            }
         if not markers and not rows_base_probe:
             return 0  # the common case: two range reads, nothing to do
         from .db import get_actor
@@ -961,6 +1203,8 @@ class VersionStore:
                 keys_only=True,
             )
         ) or {}
+        if keep:
+            rows = {n: v for n, v in rows.items() if n not in keep}
         removed = sum(1 for n in rows if _is_head(n))
         _delete_rows_heads_first(db, partition, rows)
         _delete_in_chunks(db, partition, sorted(markers))
@@ -975,6 +1219,8 @@ class VersionStore:
                 )
                 or {}
             )
+            if keep:
+                left = {n: v for n, v in left.items() if n not in keep}
             if left:
                 removed += sum(1 for n in left if _is_head(n))
                 _delete_rows_heads_first(db, partition, left)
@@ -983,9 +1229,10 @@ class VersionStore:
     def report(self) -> dict[str, int]:
         """Rows of the actor's version partition, counted without reading a
         body: ``items`` (markers), ``versions`` (heads), ``bytes`` (content
-        bytes the heads record), ``orphan_bodies`` (body rows no head names).
+        bytes the heads record), ``orphan_bodies`` (body rows no head names)
+        and ``floor`` (1 when a cut-off mint wrote the actor's floor row).
         Works with versioning on or off."""
-        result = {"items": 0, "versions": 0, "bytes": 0, "orphan_bodies": 0}
+        result = {"items": 0, "versions": 0, "bytes": 0, "orphan_bodies": 0, "floor": 0}
         if (
             not self._actor_id
             or self._actor_id.startswith("_")
@@ -1006,6 +1253,9 @@ class VersionStore:
         heads: dict[str, str] = {}
         bodies: list[str] = []
         for name in rows:
+            if name == FLOOR_NAME:
+                result["floor"] = 1
+                continue
             scope, sep, rest = name[2:].rpartition("/h/")
             if sep and GEN_RE.match(rest):
                 heads[f"{scope}/{rest}"] = name
@@ -1081,6 +1331,54 @@ class _History:
         tails = [n[len(prefix) :] for n in rows if n.startswith(prefix)]
         last = max(tails) if tails else None
         return last, sum(1 for t in tails if GEN_RE.match(t))
+
+    def _newest_valid_id(self, db: Any, partition: str) -> str | None:
+        """The newest stored version id of the item: one read (as a take
+        makes), or, when the last head name is malformed, one keys-only read
+        of the item's head names and the highest valid id among them. Head
+        values are not read: a head whose value does not parse still holds
+        its id (a mint must be at or above it)."""
+        prefix = head_prefix(self._scope)
+        name = db.get_last_in_range(
+            actor_id=partition, lower=prefix, upper=upper_of(prefix)
+        )
+        if name is None:
+            return None
+        tail = name[len(prefix) :]
+        if GEN_RE.match(tail):
+            return tail
+        names = (
+            db.get_range(
+                actor_id=partition,
+                lower=prefix,
+                upper=upper_of(prefix),
+                keys_only=True,
+            )
+            or {}
+        )
+        valid = [n[len(prefix) :] for n in names if GEN_RE.match(n[len(prefix) :])]
+        return max(valid) if valid else None
+
+    def mint_cutoff(self) -> str:
+        """A cut-off for this item (4.2): a value at or above every version
+        stored now (also when the listed newest lags what is stored), and
+        below the id of every take that starts after this call returns,
+        whatever its process clock. Store it with the job that removes the
+        history, then ``remove_all(up_to=cutoff)``.
+
+        Holds on a fleet where every process runs 4.2: a 4.1 take reads no
+        floor. With nothing stored, the cut-off is the actor's floor or an
+        id from the clock.
+
+        Raises:
+            VersioningNotConfigured: versioning is off.
+            VersioningError: the actor is gone, or a stored id is more than
+                a day ahead of the clock.
+            DbContention: the floor kept changing (five lost compares).
+            DbError: a store fault; no cut-off is returned.
+        """
+        _settings, db, partition = self._ready()
+        return self._store._mint([(self._names, self._newest_valid_id(db, partition))])
 
     def _newest_heads(
         self, db: Any, partition: str, count: int, before: str | None = None
@@ -1269,6 +1567,9 @@ class _History:
             limit = settings.max_versions
         ts = _datetime_to_ms(timestamp) if timestamp is not None else _now_ms()
         self._refuse_pending_rename(db, partition)
+        # Once per take, before anything is written: a fault or a row that
+        # does not parse raises and stores nothing (4.2).
+        floor = self._store._read_floor()
         head = Head(
             item=list(self._names),
             ts=ts,
@@ -1320,6 +1621,8 @@ class _History:
                 # One read of the head names tells both the id to mint above
                 # and whether this take brings the item over its limit.
                 newest, held = self._last_and_count(db, partition)
+            if floor is not None and (newest is None or newest < floor):
+                newest = floor
             version_id = next_id_above(newest, new_gen())
             for name, part in zip(
                 body_names(self._scope, version_id, len(parts)), parts, strict=True
@@ -1636,13 +1939,56 @@ class _History:
             self._delete_version(db, partition, version_id, found[1])
         self._upkeep(db, partition)
 
-    def remove_all(self) -> int:
+    def remove_all(self, *, up_to: str | None = None) -> int:
         """Remove every version of the item (pinned ones too) and leave its
         current value; return how many versions went. Body rows no head
-        names go too. The marker goes last, conditionally, so a take that
-        landed meanwhile stays listed."""
+        names go too once they are 15 minutes old (a take in flight). The
+        marker goes last, conditionally, so a take that landed meanwhile
+        stays listed.
+
+        With ``up_to`` (4.2; a value ``mint_cutoff`` returned): only the
+        versions whose id is at or below it, pinned ones too, and every
+        body row at or below it whatever its age; the versions above stay,
+        the marker names the newest of them or goes when none remains, and
+        only the rows at or below are read. Heads go before bodies, so a
+        removal cut short lists no version without its content and a repeat
+        finishes.
+
+        Raises:
+            ValueError: ``up_to`` is no cut-off: malformed, above the
+                actor's floor, or no cut-off was minted for the actor.
+        """
         _settings, db, partition = self._ready()
-        return self._remove_all(db, partition)
+        if up_to is None:
+            return self._remove_all(db, partition)
+        up_to = self._store._check_cutoff(up_to)
+        return self._remove_up_to(db, partition, up_to)
+
+    def _remove_up_to(self, db: Any, partition: str, up_to: str) -> int:
+        """Every row of the item at or below ``up_to`` (checked), by id."""
+        hp = head_prefix(self._scope)
+        heads = (
+            db.get_range(
+                actor_id=partition,
+                lower=hp,
+                upper=head_name(self._scope, up_to),
+                keys_only=True,
+            )
+            or {}
+        )
+        bodies = (
+            db.get_range(
+                actor_id=partition,
+                lower=f"v/{self._scope}/c/",
+                upper=upper_of(body_prefix(self._scope, up_to)),
+                keys_only=True,
+            )
+            or {}
+        )
+        removed = sum(1 for n in heads if GEN_RE.match(n[len(hp) :]))
+        _delete_rows_heads_first(db, partition, [*heads, *bodies])
+        self._sync_marker(db, partition)
+        return removed
 
     def _remove_all(self, db: Any, partition: str) -> int:
         raw = db.get(actor_id=partition, name=self._marker_name())
@@ -1923,16 +2269,27 @@ class ElementVersions(_History):
         self._refuse_pending_rename(db, partition)
         super()._set_pin(version_id, pinned)
 
-    def remove_all(self) -> int:
-        """As ``ItemVersions.remove_all``.
+    def remove_all(self, *, up_to: str | None = None) -> int:
+        """As ``ItemVersions.remove_all``, ``up_to`` included.
 
         Raises:
             VersionRenamePending: the key's history is being renamed; finish
                 the rename (repeat it), then remove under the new key.
+            ValueError: ``up_to`` is no cut-off.
         """
         _settings, db, partition = self._ready()
+        if up_to is not None:
+            up_to = self._store._check_cutoff(up_to)
         self._refuse_pending_rename(db, partition)
-        return self._remove_all(db, partition)
+        if up_to is None:
+            return self._remove_all(db, partition)
+        return self._remove_up_to(db, partition, up_to)
+
+    def _remove_checked_cutoff(self, up_to: str) -> int:
+        """A removal by prefix: ``up_to`` was checked once for the call."""
+        _settings, db, partition = self._ready()
+        self._refuse_pending_rename(db, partition)
+        return self._remove_up_to(db, partition, up_to)
 
     def _refuse_pending_rename(self, db: Any, partition: str) -> None:
         raw = db.get(actor_id=partition, name=self._marker_name())

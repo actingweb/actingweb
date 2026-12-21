@@ -3109,7 +3109,9 @@ def _adopt_actor(
         try:
             from .versions import VersionStore
 
-            VersionStore(actor_id, config).purge()
+            # The floor stays (4.2): the actor lives on, and a cut-off a
+            # job holds must not become valid again over later takes.
+            VersionStore(actor_id, config).purge(keep_floor=True)
         except DbError as e:  # folds DbError: left unvouched; retried
             logger.error(
                 f"Adoption of actor {actor_id}: its version history could not "

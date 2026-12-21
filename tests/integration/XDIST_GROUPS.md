@@ -66,6 +66,7 @@ Tests with technical isolation needs to prevent conflicts.
 | Group | Reason | Files |
 |-------|--------|-------|
 | `attribute_patching` | Both patch `actingweb.attribute.Attributes` | ../test_callback_processor.py, ../test_remote_storage.py |
+| `stalled_sweep` | `complete_stalled_deletions` lists the shared tombstone bucket and acts on any old stall in it | ../test_deletion_claims.py |
 
 ### Test Class Groups (Auto-Generated)
 Groups automatically created from test class names to ensure class-level isolation.

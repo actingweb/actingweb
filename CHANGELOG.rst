@@ -36,9 +36,12 @@ CHANGED
   and once the hook has raised, later reports in the block raise again
   without calling it. Check: a hook that raises its own exception and a
   caller that caught ``DbError`` to see it.
-- **actingweb-versions report prints a floor column.** One more column,
-  ``floor``, is 1 when the actor has a cut-off floor row, which is not
-  counted as a version or an orphan body. **Behavior change:** a partition
+- **actingweb-versions report prints a floor column, and**
+  **VersionStore.report() returns a floor key.** One more column and one
+  more key, ``floor``, is 1 when the actor has a cut-off floor row (0
+  otherwise, also after the actor is deleted), which is not counted as a
+  version or an orphan body. **Behavior change:** code that compares the
+  whole ``report()`` dict with an expected one sees the extra key. A partition
   of a gone actor that holds only the floor row makes ``purge`` without
   ``--apply`` exit 1; ``--apply`` removes it. ``purge --live`` keeps a live
   actor's floor. Check: scripts that parse the report's columns.

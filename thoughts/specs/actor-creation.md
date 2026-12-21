@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-07 by thoughts/plans/2026-12-07-4-1-0rc2-fixes.md
+**Last changed:** 2026-12-21 by thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md
 **ID prefix:** ACR
 
 ## Summary
@@ -32,6 +32,9 @@ factory default, vouching and adoption.
   sees the same, with `unique_creator` on and off. `POST /` normalised
   before creating and is unchanged. [plan+test]
   `tests/test_create_returns_stored_creator.py`, `tests/integration/test_create_returns_stored_creator_unique.py` (plans/2026-12-07-4-1-0rc2-fixes.md, AC-14 to AC-17)
+- **ACR-9** — A creator of the parked form is refused from every
+  caller-facing write, as other reserved values are. [plan+test]
+  `tests/test_closed_account_lookups.py::test_the_parked_value_is_refused_before_any_read`, `tests/integration/test_closed_account_release.py::test_no_lookup_by_the_parked_value` (plans/2026-12-21-deferred-deletion-and-version-cutoff.md, AC-41)
 
 ## Vouching
 

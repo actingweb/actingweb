@@ -150,6 +150,13 @@ def test_the_floor_row_is_not_counted_and_is_purged(
     assert code == 0
     assert "\tbytes\torphan_bodies\tfloor\n" in out
     assert f"{actor_id}\tlive\t2\t2\t6\t0\t1" in out
+    assert store.report() == {
+        "items": 2,
+        "versions": 2,
+        "bytes": 6,
+        "orphan_bodies": 0,
+        "floor": 1,
+    }
     store.purge_bucket("notes")
     assert "v/f/floor" in _rows(config, actor_id)
     store.property("p").remove_all()
@@ -161,6 +168,7 @@ def test_the_floor_row_is_not_counted_and_is_purged(
     code, out = _run(capsys, "purge", "--actor", actor_id, "--apply")
     assert code == 0
     assert _rows(config, actor_id) == {}
+    assert store.report()["floor"] == 0
 
 
 def test_a_live_purge_keeps_the_floor(

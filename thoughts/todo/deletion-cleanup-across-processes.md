@@ -5,6 +5,12 @@
 items 7 and 10). Checked against `master` at `bee0eb5`. Additive: a
 minor.
 
+**Update 2026-12-21:** the deletion record half is delivered by
+`plans/2026-12-21-deferred-deletion-and-version-cutoff.md`
+(`get_deletion_record`). Open: the tombstone field the first hook writes
+for the second; that plan's spec records "no value passes from
+`actor_deleted` to `actor_deleted_complete`" as a decision for now.
+
 ## The two hooks share nothing durable
 
 `actor_deleted` runs once: `finish_deletion` sets `hook_fired` on the

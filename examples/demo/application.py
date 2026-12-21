@@ -194,13 +194,15 @@ if DEMO_DEFERRED_DELETION:
     aw_app.with_deferred_deletion()
 
     def _finish_in_background(actor_id: str) -> None:
-        for _ in range(30):
+        # The begin holds the claim until its last write, which follows this
+        # hook: the first tries meet it, so retry every second for a while.
+        for _ in range(120):
             try:
                 aw_app.finish_deletion(actor_id)
                 LOG.info(f"Deferred deletion of {actor_id} finished")
                 return
             except DeletionInProgress as e:
-                time.sleep(min(e.retry_after, 10))
+                time.sleep(min(e.retry_after, 1))
             except Exception as e:  # the demo's finisher: logged; report finds it
                 LOG.error(f"Deferred deletion of {actor_id} failed: {e}")
                 return

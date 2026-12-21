@@ -220,6 +220,9 @@ class TestClients:
         )
 
 
+# Every sweep lists the one tombstone bucket the tests share: a sweep on
+# another worker would complete this test's stall first.
+@pytest.mark.xdist_group(name="stalled_sweep")
 class TestCompleteStalled:
     """AC-113 and AC-114: ``ActingWebApp.complete_stalled_deletions``."""
 
@@ -351,6 +354,7 @@ class TestSnapshotsAndFaults:
             finish_by_id(actor_id, config=env.config, hooks=env.hooks)
         assert deletion.lease_remaining(_marker(env, actor_id)) == 0
 
+    @pytest.mark.xdist_group(name="stalled_sweep")
     def test_one_account_that_raises_does_not_stop_the_sweep(self, env: Env) -> None:
         """AC-121"""
         app = TestCompleteStalled()._app(env)

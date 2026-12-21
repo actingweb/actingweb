@@ -1,7 +1,8 @@
 ---
 status: done
 approved: 2026-12-21 by Greger Wedel
-verified: thoughts/verifications/2026-12-21-deferred-deletion-and-version-cutoff.md
+verified: thoughts/verifications/2026-12-21-deferred-deletion-and-version-cutoff-2.md
+spec_merged: 2026-12-21
 iterations: thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.iterations.md
 ---
 
@@ -925,12 +926,16 @@ Changed criteria say so; the feature document has the original wording.
 - **ADDED** (Claims) — A begin or finish that took the claim gives it back
   when its next write faults and when it meets a complete begin; a begin
   renews it after `actor_deleted`, and a finish checks it after
-  `before_wipe`. (AC-108 to AC-110; iteration 1)
+  `before_wipe`; a write under begin's claim that is not confirmed, and a
+  fault reading the account in a finish, leave it free. (AC-108 to AC-110,
+  AC-120; iteration 1)
 - **ADDED** (Stalled begins) — Once the account is parked, a stopped begin
   is completed only by the application: `complete_stalled_deletions`
   begins again each deferred deletion with an incomplete begin, no claim,
-  a row, and an age of at least `min_age_seconds`. (AC-113, AC-114;
-  iteration 1, AD-17)
+  a row, and an age of at least `min_age_seconds`, as the marker reads
+  when it acts on it; one account that raises does not stop it for the
+  rest, and one whose row is gone is logged for `finish_deletion` or
+  `resume`. (AC-113, AC-114, AC-119, AC-121; iteration 1, AD-17, AD-22)
 - **ADDED** (A closed account) — A sign-in's successor and the MCP bridge's
   race winner are checked for a park after their load; `create(delete=True)`
   leaves a closed account to its finish. (AC-115, AC-116; iteration 1)

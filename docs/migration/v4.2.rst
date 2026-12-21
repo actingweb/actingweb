@@ -38,7 +38,9 @@ What applies without opting in
   be parsed fails every take of the actor until it is repaired or removed
   (``actingweb-versions purge``).
 - **actingweb-versions report** prints one more column, ``floor`` (1 when
-  the actor has a floor row). A partition of a gone actor that holds only
+  the actor has a floor row), and ``VersionStore.report()`` returns it as
+  one more key: a test that compares the whole dict needs ``"floor": 0``
+  added. A partition of a gone actor that holds only
   the floor row makes ``purge`` without ``--apply`` exit 1, and ``--apply``
   removes it.
 - **actingweb.pacing.progress_hook**: an exception the hook raises that is

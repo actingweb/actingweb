@@ -115,7 +115,9 @@ class TrustTypeRegistry:
                 and getattr(self._system_actor, "id", None) == ACTINGWEB_SYSTEM_ACTOR
             ):
                 return self._system_actor
-            sys_actor = actor_module.Actor(ACTINGWEB_SYSTEM_ACTOR, config=self.config)
+            sys_actor = actor_module.Actor(
+                ACTINGWEB_SYSTEM_ACTOR, config=self.config
+            )  # closed: internal
             if not getattr(sys_actor, "id", None):
                 # Create if missing
                 base_root = getattr(self.config, "root", "") or "http://localhost/"
@@ -142,7 +144,7 @@ class TrustTypeRegistry:
                         # Another worker may have created it since the check.
                         sys_actor = actor_module.Actor(
                             ACTINGWEB_SYSTEM_ACTOR, config=self.config
-                        )
+                        )  # closed: internal
                         if not sys_actor.actor:
                             return None
                 except ClientError as e:

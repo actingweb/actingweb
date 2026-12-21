@@ -1170,9 +1170,16 @@ class ActingWebOAuth2Server:
     def _complete(self, actor_obj: Any, record: dict[str, Any]) -> dict[str, Any]:
         """The trust at the approved type, then the code: no code when the
         trust could not be written (4.0; it was issued anyway)."""
+        from ..db.creator_rules import is_parked
         from ..interface.actor_interface import ActorInterface
         from ..oauth2 import create_oauth2_trust_relationship
 
+        if is_parked(getattr(actor_obj, "creator", None)):
+            # A closed account (4.2): no trust and no code.
+            logger.info(f"Authorization for closed actor {actor_obj.id} denied")
+            return self._denied(
+                str(record.get("redirect_uri") or ""), record.get("original_state")
+            )
         client_id = str(record["client_id"])
         if not record.get("code_challenge") and pkce_required(self.config):
             warn_missing_challenge(client_id, "code creation")
@@ -1251,9 +1258,12 @@ class ActingWebOAuth2Server:
             session_generation.STAMP_FIELD
         ) != record.get("session_generation"):
             return self._denied(redirect_uri, record.get("original_state"))
-        actor_obj = actor_module.Actor(config=self.config)
+        from ..db.creator_rules import is_parked
+
+        actor_obj = actor_module.Actor(config=self.config)  # closed: checked
         actor_obj.get(actor_id=str(record["actor_id"]))
-        if not actor_obj.id:
+        if not actor_obj.id or is_parked(actor_obj.creator):
+            # Gone, or closed since the page was shown (4.2).
             return self._denied(redirect_uri, record.get("original_state"))
         # The level the page showed is the one granted: the hook may still
         # decline (or answer differently, which declines), never change it.

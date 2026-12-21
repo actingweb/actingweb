@@ -2,6 +2,7 @@ import json
 import logging
 from typing import Any
 
+from actingweb.db.creator_rules import is_parked
 from actingweb.db.exceptions import DbError
 
 from .connection import get_connection
@@ -101,8 +102,9 @@ def claim_in_transaction(
 def owner_holds_in_transaction(
     cur: Any, owner: str, property_name: str, value: str
 ) -> bool:
-    """Whether ``owner`` (an existing actor) holds ``value`` in
-    ``property_name`` now; waits for an in-flight write of that row.
+    """Whether ``owner`` (an existing actor that is not closed, 4.2) holds
+    ``value`` in ``property_name`` now; waits for an in-flight write of that
+    row. A parked account holds nothing: its creator never changes back.
 
     The row is locked by its key only and the value compared after the
     lock: under READ COMMITTED a ``WHERE`` on the value is evaluated against
@@ -111,14 +113,14 @@ def owner_holds_in_transaction(
     would be missed."""
     cur.execute(
         """
-        SELECT p.value FROM properties p JOIN actors a ON a.id = p.id
+        SELECT p.value, a.creator FROM properties p JOIN actors a ON a.id = p.id
         WHERE p.id = %s AND p.name = %s
         FOR SHARE OF p
         """,
         (owner, property_name),
     )
     row = cur.fetchone()
-    return row is not None and row[0] == value
+    return row is not None and row[0] == value and not is_parked(row[1])
 
 
 CONFIGURED_KIND = "configured"

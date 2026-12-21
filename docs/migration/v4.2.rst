@@ -18,9 +18,10 @@ Every 4.1 call behaves as before, with the exceptions listed under "What
 applies without opting in".
 
 1. **Deploy 4.2 to every process first** (operator commands included).
-2. **Then start minting cut-offs** (`Version cut-offs`_). The two-deploy
-   order is the safe sequence; a single deploy that also mints accepts the
-   window it describes.
+2. **Then start minting cut-offs** (`Version cut-offs`_), **and turn on
+   deferred deletion** (`Deferred deletion`_) if you want it. The two-deploy
+   order is the safe sequence for both; a single deploy that does either
+   accepts the window its section describes.
 
 What applies without opting in
 ==============================
@@ -43,6 +44,24 @@ What applies without opting in
 - **actingweb.pacing.progress_hook**: an exception the hook raises that is
   no ``DbError`` now leaves the block as the exception raised. It reached
   the caller as a ``DbError`` before (the backends folded it).
+- **An HTTP** ``DELETE /<id>`` **asks** ``actor_delete_requested`` **first.**
+  A new hook (4.2); an application that registers none sees no change. One
+  that registers it can refuse the deletion (403 ``deletion_refused``) with
+  the setting on or off, and a hook that raises anything else answers 500
+  with nothing changed.
+- **A closed account is refused** by every 4.2 process, setting or not
+  (`Deferred deletion`_). None exists until some process turns the setting
+  on. A creator of the reserved form ``#closed-<32 hex>`` is refused by the
+  factory and the trustee route.
+- **actingweb-deletions** prints a ``begun_at=`` column for a deferred
+  deletion and lists ``waiting`` ones; without deferred deletions its output
+  is as in 4.1. ``actingweb-unique-creators report`` lists closed accounts
+  as ``closed``.
+- **A DynamoDB account wipe reports progress between attribute rows.** The
+  two per-row delete loops a wipe reaches call the progress hook after each
+  row, and a ``DbError`` raised inside them (a lost lease's
+  ``DeletionInProgress``, a throttle) leaves as raised instead of being
+  wrapped in another ``DbError``.
 
 Version cut-offs
 ================
@@ -81,3 +100,57 @@ remove the versions at or below it and keep the ones above
 - **A custom database backend** needs no new method: the floor uses the
   property backend's ``get``, ``create_if_not_exists`` and
   ``set_if_value_equals``.
+
+Deferred deletion
+=================
+
+``with_deferred_deletion()`` (off by default) splits an account's deletion
+into a quick **begin**, in the request, and a **finish** the application's
+worker runs later (:ref:`deferred-deletion`). The begin asks
+``actor_delete_requested``, marks the deletion, runs ``actor_deleted``,
+closes the account (creator renamed to a reserved value, passphrase
+rotated, email released so the address can sign up again at once), revokes
+its tokens and runs ``actor_deletion_begun``. The worker, queued from that
+hook, calls ``ActingWebApp.finish_deletion(actor_id)``, which wipes the
+account and runs ``actor_deleted_complete``. New names:
+``ActingWebApp.begin_deletion``, ``finish_deletion`` (``progress=``,
+``before_wipe=``) and ``get_deletion_record``,
+``ActorInterface.get_deletion_record`` and ``ActorInterface.closed``,
+``DeletionRecord``, ``DeletionState``, ``DeletionRefused``,
+``DeletionDeferred``, ``DeletionNotBegun`` and
+``DeferredDeletionNotConfigured``, all importable from
+``actingweb.interface``.
+
+- **Two deploys are the safe sequence**: 4.2 everywhere with the setting
+  off, then the setting on. A 4.1 process ignores a deferred deletion and
+  wipes it when it meets one (a repeated ``DELETE``, a sign-in, the
+  operator command), without the application's ``before_wipe``. One deploy
+  that brings 4.2 and the setting together accepts that window for as long
+  as 4.1 processes remain. Nothing stored enforces either order.
+- **Register an** ``actor_deletion_begun`` **hook.** Without one no worker
+  is started, and start-up logs one WARNING. The hook can be called more
+  than once for one account (a repeated begin after a failure): queue
+  idempotently. ``finish_deletion`` is idempotent too, and raises
+  ``DeletionInProgress`` (``retry_after``) while a begin or another finish
+  holds the claim.
+- **Read the email in** ``actor_deleted``. ``actor_deletion_begun``,
+  ``before_wipe`` and ``actor_deleted_complete`` see the parked creator.
+- **The one-call finisher does not wipe a deferred deletion.**
+  ``actingweb.deletion_finish.finish_deletion(actor, ...)``, and the
+  sign-in and replacement paths that use it, complete its begin and raise
+  ``DeletionDeferred``; code that called it directly on such an account
+  catches that (it is a ``DbError``).
+- **A client** that repeats a ``DELETE`` after a 204 gets 401 or 403: the
+  account is closed. Treat it as "the deletion began".
+- **Monitoring**: ``actingweb-deletions report --max-wait SECONDS`` exits 1
+  for an account the worker left waiting longer; ``resume`` skips deferred
+  deletions unless their id is named.
+- **Turning the setting off** with deletions waiting is safe on 4.2:
+  ``finish_deletion``, the record and the refusals keep working, and a new
+  ``DELETE`` wipes in the request again.
+- **Rolling back to 4.1 with deletions waiting**: finish them first
+  (``finish_deletion``, or ``actingweb-deletions resume ACTOR_ID --apply``).
+  4.1 does not know a closed account: a peer's trust secret and the
+  token-only paths answer for it again, and 4.1's operator command lists it
+  as ``stalled`` and its ``resume`` wipes it without hooks.
+

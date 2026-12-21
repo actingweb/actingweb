@@ -421,6 +421,10 @@ for a throttled table the same way, each for up to the same budget, so
 a take of large content can take minutes on a table that is throttling. An
 actor delete that stops stays unfinished and is finished by a repeated
 delete or by ``actingweb-deletions resume`` (:doc:`database-maintenance`).
+With ``with_deferred_deletion()`` (4.2) a repeated ``DELETE`` does not
+finish it (the account is closed and refuses it): the application's worker
+does, through ``finish_deletion``, outside the request
+(:ref:`deferred-deletion`).
 Plan for the time where accounts hold tens of megabytes of versions: a
 request that removes them can outlast a gateway's limit and still finish, so
 answer before the delete has finished, or delete in a job.

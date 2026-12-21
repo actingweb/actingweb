@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import builtins
 import contextlib
 import datetime
 import json
@@ -46,9 +47,11 @@ from .access_table import is_reserved_relationship
 from .db.creator_rules import (
     dup_value,
     is_exempt,
+    is_parked,
     is_refused_from_callers,
     is_reserved,
     normalise_creator,
+    parked_value,
 )
 from .db.exceptions import CreatorTaken, DbError
 from .subscription import wire_timestamp
@@ -902,6 +905,19 @@ class Actor:
             self.passphrase = None
             return
         self.get(actor_id=actor_id)
+        if self.id and is_parked(self.creator):
+            # A closed account is never found by a lookup (4.2).
+            self._unload()
+
+    def _unload(self) -> None:
+        """Forget a loaded row: the lookup that read it does not return it."""
+        self.id = None
+        self.creator = None
+        self.passphrase = None
+        self.actor = None
+        self.store = None
+        self.property = None
+        self.property_lists = None
 
     def get_from_creator(self, creator: str | None = None) -> bool:
         """Initialise an actor by matching on creator/email.
@@ -943,6 +959,9 @@ class Actor:
             return False
 
         lookup_creator = normalise_creator(creator)
+        if is_parked(lookup_creator):
+            # A parked value reaches no account (4.2), before any read.
+            return False
         db = get_actor(self.config)
         if self.config.unique_creator and not is_exempt(lookup_creator):
             # Enforced: one holder, read consistently from the creators
@@ -1003,6 +1022,10 @@ class Actor:
                 self.creator_ids = []
                 return False
             self.get(actor_id=ids[0])
+            if self.id and is_parked(self.creator):
+                # Parked since the check: a closed account (4.2).
+                self._unload()
+                self.creator_ids = []
             return bool(self.id)
 
         logger.warning(f"Multiple actors share creator {lookup_creator!r}: {ids}")
@@ -1038,6 +1061,9 @@ class Actor:
         # passed over for the next one, as the per-row loop did before 4.0.
         for _rank, candidate_id in sorted(ranked):
             self.get(actor_id=candidate_id)
+            if self.id and is_parked(self.creator):
+                self._unload()  # parked since the ranking (4.2)
+                continue
             if self.id:
                 break
         if not self.id:
@@ -1142,7 +1168,9 @@ class Actor:
                     ids = [holder] if holder else []
                 for victim_id in ids:
                     # The constructor loads it; delete() acts on a loaded row.
-                    victim = Actor(actor_id=victim_id, config=self.config)
+                    victim = Actor(
+                        actor_id=victim_id, config=self.config
+                    )  # closed: checked
                     if victim.id:
                         victim.delete()
             # Actors left with the default creator are moved to their stored
@@ -1498,6 +1526,80 @@ class Actor:
         )
         return True
 
+    @builtins.property  # this module's ``property`` is actingweb.property
+    def closed(self) -> bool:
+        """Whether the account is closed: its deletion began and its creator
+        is parked (4.2). Read from the loaded row, without a store read."""
+        return is_parked(self.creator)
+
+    def _park_creator(self) -> None:
+        """Park the account (4.2, a deferred deletion's begin): rename its
+        creator to a new parked value and rotate its passphrase, in one
+        write, under a config copy with uniqueness off (as
+        :meth:`_evict_for_handback`: a parked value is never recorded), then
+        release the old creator's record where one exists. Every path that
+        authenticates refuses the account from the rename on, and its
+        address is free. This object then holds the row as stored.
+
+        A row already parked is only reloaded. Writes no deletion marker
+        (the finisher records the park). Raises ``DbError`` on a fault, and
+        when the row is gone or its creator changed since the read.
+        """
+        import copy
+        import secrets
+
+        if not self.config or not self.id:
+            raise DbError("actor park", self.id)
+        plain = copy.copy(self.config)
+        plain.unique_creator = False
+        plain.force_email_prop_as_creator = False
+        handle = get_actor(plain)
+        row = handle.get(actor_id=self.id)
+        if not row:
+            raise DbError("actor park", self.id)
+        old = row.get("creator")
+        if not is_parked(old):
+            if not handle.modify(
+                creator=parked_value(),
+                passphrase=secrets.token_urlsafe(32).encode("utf-8"),
+            ):
+                # The stored creator changed since the read.
+                raise DbError("actor park", self.id)
+            if isinstance(old, str):
+                self._release_creator_record(old)
+        self.actor = None
+        self.handle = get_actor(self.config)
+        self.get(actor_id=self.id)
+
+    def _creator_record_exists_for(self, creator: str) -> bool:
+        """Whether a park of ``creator`` has a creators record to release
+        afterwards: DynamoDB with uniqueness on, a creator that is not
+        exempt, and a record naming this actor. Raises ``DbError``."""
+        if (
+            not self.config
+            or not self.id
+            or self.config.database != "dynamodb"
+            or not self.config.unique_creator
+            or is_exempt(creator)
+        ):
+            return False
+        return get_actor(self.config).get_creator_holder(creator) == self.id
+
+    def _release_creator_record(self, creator: str) -> None:
+        """Release ``creator``'s creators record if it still names this
+        actor and the row no longer holds it (idempotent). Raises
+        ``DbError``."""
+        if (
+            not self.config
+            or not self.id
+            or not self.config.unique_creator
+            or is_exempt(creator)
+        ):
+            return
+        get_actor(self.config).release_stale_creator(
+            normalise_creator(creator), self.id
+        )
+
     def modify_creator_unvouched(self, creator: str) -> bool:
         """Change the creator to an address nobody proved, and unvouch.
 
@@ -1519,6 +1621,11 @@ class Actor:
         """
         from actingweb.oauth2 import REPLACE_AUTH_METHODS
 
+        if self.closed:
+            logger.warning(
+                f"Actor {self.id}: closed (deletion begun); creator not changed"
+            )
+            return False
         store = self.store
         if not store or not store.loaded or not self.config:
             logger.error(f"Actor {self.id}: _internal unreadable; creator not changed")
@@ -1605,6 +1712,12 @@ class Actor:
         """
         if not self.handle or not (creator or passphrase):
             logger.debug("Attempted modify of actor with no handle or no param changed")
+            return False
+        if creator and self.closed:
+            # A parked creator stays until the finish (4.2).
+            logger.warning(
+                f"Actor {self.id}: closed (deletion begun); creator not changed"
+            )
             return False
         if creator:  # None or "" stays "no change"; the helper maps None to ""
             creator = normalise_creator(creator)
@@ -4088,6 +4201,8 @@ class Actor:
         filter applied and its body built, or None when nothing is sent
         (granularity ``none``, no trust, an OAuth2 client's row, filtered to
         nothing)."""
+        if is_parked(self.creator):
+            return None  # closed (4.2): nothing is sent
         if not peerid or not diff or not sub or not blob:
             logger.warning("Missing parameters in callbackSubscription")
             return None
@@ -4673,6 +4788,8 @@ class Actor:
         Returns:
             The number of resync callbacks sent
         """
+        if is_parked(self.creator):
+            return 0  # closed (4.2): nothing is sent
         if not self.config or not self.id:
             return 0
         try:
@@ -4847,6 +4964,8 @@ class Actor:
         Returns:
             Number of callbacks sent successfully
         """
+        if is_parked(self.creator):
+            return 0  # closed (4.2): nothing is sent
         if subs is None:
             subs = self.get_subscriptions(
                 target=target, subtarget=None, callback=False, strict=True
@@ -5023,6 +5142,8 @@ class Actor:
             OAuth2 client's trust row (nothing is pushed to it), a resync
             marker was stored as its next diff (``resync_marker``)
         """
+        if is_parked(self.creator):
+            return False  # closed (4.2): nothing is sent
         from datetime import UTC, datetime
 
         peer_id = subscription.get("peerid", "")
@@ -5374,6 +5495,8 @@ class Actor:
         elsewhere after the first read gets diffs from a new instance, not
         from this one. See :meth:`get_subscriptions`.
         """
+        if is_parked(self.creator):
+            return  # closed (4.2): no diff registered, nothing sent
         if blob is None or not target:
             return
 

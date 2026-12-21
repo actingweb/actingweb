@@ -317,6 +317,7 @@ def test_a_refused_remote_subscription_is_logged(caplog) -> None:
     from unittest import mock
 
     me = Actor.__new__(Actor)
+    me.creator = None
     me.id = "sub1"
     me.config = mock.Mock()
     rows = [{"peerid": "pub1", "baseuri": "https://pub/pub1", "secret": "s"}]

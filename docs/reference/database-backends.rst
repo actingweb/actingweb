@@ -679,6 +679,15 @@ than ``trustee``, ``creator`` and the empty string (the rules are in
   of autogenerate. ``ix_actors_creator`` stays: a parameterised
   ``creator = %s`` cannot use the partial index.
 
+A closed account (4.2, a deferred deletion begun) has the creator
+``#closed-<32 hex>``: a new random value per park, so it never collides, and
+on DynamoDB no record is written for it (the park runs with uniqueness off,
+as a hand-back does, then releases the old creator's record). On PostgreSQL
+the parked value sits in ``ux_actors_creator`` like any other creator. The
+factory and the trustee route refuse a creator of that form, and
+``actingweb-unique-creators report`` lists closed accounts as ``closed``,
+not as collisions.
+
 Both implement ``replace_creator_holder`` (the sign-in's atomic swap from a
 ``factory`` actor to its successor), ``get_creator_holder`` (the
 consistent lookup of the one holder) and ``release_stale_creator`` (the

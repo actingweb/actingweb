@@ -840,10 +840,20 @@ class MCPClientRegistry:
             client_id, source="oauth2_client", client_id=client_id
         )
         try:
-            core_actor = actor_module.Actor(actor_id, config=self.config)
+            from ..db.creator_rules import is_parked
+
+            core_actor = actor_module.Actor(
+                actor_id, config=self.config
+            )  # closed: checked
             if not core_actor.actor:
                 logger.error(
                     f"Cannot create trust relationship for OAuth2 client {client_id} - actor {actor_id} not found"
+                )
+                raise ClientRegistrationError("actor not found")
+            if is_parked(core_actor.creator):
+                # Closed (4.2): no client trust is written for it.
+                logger.info(
+                    f"No trust for OAuth2 client {client_id}: actor {actor_id} is closed"
                 )
                 raise ClientRegistrationError("actor not found")
 
@@ -941,8 +951,10 @@ class MCPClientRegistry:
             from .. import actor as actor_module
             from ..interface.actor_interface import ActorInterface
 
-            # Load the actor
-            core_actor = actor_module.Actor(actor_id, config=self.config)
+            # Load the actor. A closed one's trusts go with its finish.
+            core_actor = actor_module.Actor(
+                actor_id, config=self.config
+            )  # closed: internal
             if not core_actor.actor:
                 logger.error(
                     f"Cannot delete trust relationship - actor {actor_id} not found"

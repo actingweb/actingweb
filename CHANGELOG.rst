@@ -42,6 +42,30 @@ CHANGED
   of a gone actor that holds only the floor row makes ``purge`` without
   ``--apply`` exit 1; ``--apply`` removes it. ``purge --live`` keeps a live
   actor's floor. Check: scripts that parse the report's columns.
+- **An HTTP DELETE of an account asks a new hook first, which can refuse
+  it.** An application could not stop a ``DELETE /<id>`` it had reasons to
+  keep (open invoices, a legal hold): the deletion hooks were
+  fire-and-forget. ``actor_delete_requested`` (ADDED below) is asked before
+  every HTTP ``DELETE``, with ``with_deferred_deletion()`` on or off.
+  **Behavior change:** none for an application that registers no such
+  hook. One that does gets 403 with the code ``deletion_refused`` (and the
+  hook's reason, when it gave one) for a refusal, and 500 with a fixed text
+  and nothing changed for a hook that raises anything else. Check: a hook
+  registered under that name for another purpose.
+- **A DynamoDB account wipe reports progress between attribute rows, and
+  passes a lost lease as raised.** The two per-row delete loops an account
+  wipe reaches folded a ``DbError`` raised inside them into a new
+  ``DbError``, and reported no progress, so a long wipe of attribute
+  buckets could not renew its claim. **Behavior change:** they call the
+  progress hook after each row, and a ``DbError`` raised inside them
+  (``DeletionInProgress``, a throttle) leaves as raised. Check: code that
+  matched the message of the folded error.
+- **The operator commands label closed accounts.** ``actingweb-deletions``
+  prints ``begun_at=`` for a deferred deletion and lists one whose begin is
+  complete as ``waiting``; ``actingweb-unique-creators report`` lists
+  closed accounts as ``closed`` and adds ``closed=N`` to its summary line.
+  **Behavior change:** none without deferred deletions. Check: scripts that
+  parse either output.
 
 ADDED
 ~~~~~
@@ -69,6 +93,42 @@ ADDED
   takes the keyword-only ``keep_floor``, which a sign-in's adoption of an
   actor passes, so a cut-off minted before stays valid; ``purge()`` called
   as in 4.1 removes every row.
+- **An account's deletion can be begun in the request and finished by the
+  application's worker** (``with_deferred_deletion()``, off by default). A
+  wipe of a large account could outlast a gateway's response limit, and the
+  user's address stayed taken until it finished. With the setting on, HTTP
+  ``DELETE /<id>`` and ``ActingWebApp.begin_deletion(actor_id)`` ask
+  ``actor_delete_requested``, mark the deletion, run ``actor_deleted``,
+  **close** the account (its creator renamed to a reserved
+  ``#closed-<32 hex>`` value, its passphrase rotated, its email free for a
+  new sign-up at once, its OAuth2, SPA and MCP tokens revoked), run the new
+  ``actor_deletion_begun`` hook and answer 204; nothing is wiped.
+  ``ActingWebApp.finish_deletion(actor_id, progress=, before_wipe=)`` wipes
+  it later, idempotently, and runs ``actor_deleted_complete``; it raises
+  ``DeletionNotBegun`` for a live account and ``DeletionInProgress`` while
+  another begin or finish holds the claim, and what ``progress`` or
+  ``before_wipe`` raises stops it as raised. ``get_deletion_record`` (and
+  ``ActorInterface.get_deletion_record``) returns a ``DeletionRecord``
+  (``LIVE``, ``PENDING``, ``IN_PROGRESS``, ``GONE`` or ``UNKNOWN``), for
+  in-process use only. A closed account is refused on every path, with 403
+  and nothing stored, by every 4.2 process whatever its setting: Basic
+  auth, OAuth2 and SPA tokens, MCP tokens (cached ones included), peer
+  trust secrets, trust requests, open methods, ``/meta`` and anonymous
+  webhooks; lookups by creator and by indexed property do not find it, and
+  it sends no subscription callbacks. A begin cut off part-way is completed
+  by a repeated begin, a finish or a sign-in with the address; the one-call
+  finisher behind sign-ins and replacements completes it and raises
+  ``DeletionDeferred`` instead of wiping. ``actingweb-deletions report``
+  lists such deletions as ``waiting`` (``--max-wait SECONDS`` flags old
+  ones), and ``resume`` skips them unless the id is named. Deploy 4.2
+  everywhere before turning the setting on: a 4.1 process wipes a waiting
+  deletion without the application's worker. With the setting on and no
+  ``actor_deletion_begun`` hook, start-up logs one WARNING. See
+  ``docs/reference/actor-deletion.rst``, "Deferred deletion (4.2)", and
+  ``docs/migration/v4.2.rst``, "Deferred deletion".
+- **The demo can defer its deletions.** ``DEMO_DEFERRED_DELETION=true`` in
+  ``examples/demo`` turns the setting on and finishes each deletion in a
+  background thread; its web UI shows the reason of a refused deletion.
 
 v4.1.0: December 9, 2026
 ------------------------

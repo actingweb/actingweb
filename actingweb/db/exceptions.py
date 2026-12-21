@@ -166,3 +166,62 @@ def require_json(value: object, what: str) -> None:
         json.dumps(value, allow_nan=False)
     except (TypeError, ValueError) as e:
         raise UnserialisableValue(what, e) from e
+
+
+class DeletionDeferred(DbError):
+    """The one-call finisher met a deferred account deletion that is not
+    finished (4.2, ``with_deferred_deletion()``).
+
+    It completed what the deletion's begin left (the account is closed and
+    its address free) and wiped nothing: the application finishes it with
+    ``ActingWebApp.finish_deletion``. A sign-in that meets it goes on as if
+    no account was found. It subclasses ``DbError`` so code that fails
+    closed stops here too; test for it before ``DbError``, as
+    :class:`DeletionInProgress`.
+    """
+
+    def __init__(self, actor_id: str | None = None) -> None:
+        Exception.__init__(
+            self,
+            f"deletion of actor {actor_id} is deferred"
+            if actor_id
+            else "an actor deletion is deferred",
+        )
+        self.actor_id = actor_id
+
+
+class DeletionRefused(Exception):
+    """An ``actor_delete_requested`` hook refused the deletion (4.2).
+
+    Raise it from the hook, with a ``reason`` the caller may be shown, or
+    return ``False``. Nothing was written. Over HTTP a ``DELETE /<id>``
+    answers 403 with the code ``deletion_refused``. Not a ``DbError``.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason or "deletion refused")
+        self.reason = reason
+
+
+class DeferredDeletionNotConfigured(Exception):
+    """``ActingWebApp.begin_deletion`` was called with the setting off
+    (4.2): call ``with_deferred_deletion()`` first. Nothing was written.
+    Not a ``DbError``."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "begin_deletion needs with_deferred_deletion(); nothing was written"
+        )
+
+
+class DeletionNotBegun(Exception):
+    """``finish_deletion`` was called for an account that is live and not
+    being deleted (4.2). Nothing was removed. Not a ``DbError``."""
+
+    def __init__(self, actor_id: str | None = None) -> None:
+        super().__init__(
+            f"actor {actor_id} is not being deleted"
+            if actor_id
+            else "the actor is not being deleted"
+        )
+        self.actor_id = actor_id

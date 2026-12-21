@@ -211,6 +211,10 @@ class Config:
         self.devtest = True
         # Will enforce unique creator field across all actors
         self.unique_creator = True
+        # An HTTP DELETE /<id> begins a deferred deletion instead of wiping
+        # (4.2, with_deferred_deletion()): the account closes and its
+        # address is freed at once; the application finishes it.
+        self.deferred_deletion = False
         # Whether the actor factory (``POST /``) accepts requests: see the
         # ``open_factory`` property. None = not set; the factory is then
         # closed when a sign-in provider was configured (4.0).

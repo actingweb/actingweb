@@ -400,6 +400,7 @@ class TestVerification4Covered:
         from actingweb.actor import Actor
 
         actor = object.__new__(Actor)
+        actor.creator = None
         actor.id = ACTOR
         actor.config = MagicMock()
         actor.subs_list = None
@@ -439,6 +440,7 @@ class TestVerification4Covered:
         from actingweb.subscription_config import SubscriptionProcessingConfig
 
         actor = object.__new__(Actor)
+        actor.creator = None
         actor.id = ACTOR
         actor.config = MagicMock()
         actor.config._subscription_config = (

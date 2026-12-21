@@ -181,7 +181,7 @@ def _load_actor(actor_id: str, config: Any) -> Any:
     """
     from .. import actor as actor_module
 
-    core_actor = actor_module.Actor(config=config)
+    core_actor = actor_module.Actor(config=config)  # closed: internal
     core_actor.get(actor_id=actor_id)
     return core_actor
 
@@ -2604,10 +2604,13 @@ class MCPHandler(BaseHandler):
         row exists, carries its marker, and is not being deleted. An unmarked
         row is a create whose marker write failed and whose rollback did too;
         a tombstoned one is mid-deletion."""
+        from ..db.creator_rules import is_parked
         from ..deletion import DeletionStatus, read_tombstone
 
-        winner = _load_actor(actor_id, self.config)
+        winner = _load_actor(actor_id, self.config)  # closed: checked
         if not winner.id or winner.store is None or not winner.store.loaded:
+            return False
+        if is_parked(winner.creator):
             return False
         if not winner.store.auth_method:
             return False
@@ -2627,9 +2630,17 @@ class MCPHandler(BaseHandler):
         row is missing (only after the token was validated against storage).
         """
         from .. import actor as actor_module
+        from ..db.creator_rules import is_parked
 
-        core_actor = _load_actor(actor_id, self.config)
+        core_actor = _load_actor(actor_id, self.config)  # closed: checked
 
+        if is_parked(core_actor.creator):
+            # Closed (4.2): answered as a token that is not valid, cached or
+            # not, and never the bridge create below.
+            logger.debug(
+                f"MCP token for actor {actor_id} refused (closed: deletion begun)"
+            )
+            return None
         # Check the row exists in storage, not just that a store was built
         if core_actor.actor and len(core_actor.actor) > 0:
             logger.debug(f"Successfully loaded core actor {actor_id} from storage")
@@ -2661,7 +2672,7 @@ class MCPHandler(BaseHandler):
                     "user_email", f"oauth2-user-{actor_id}@unknown.domain"
                 )
 
-                new_actor = actor_module.Actor(config=self.config)
+                new_actor = actor_module.Actor(config=self.config)  # closed: internal
                 actor_url = f"{self.config.proto}{self.config.fqdn}/{actor_id}"
                 try:
                     created_actor = new_actor.create(
@@ -2681,10 +2692,10 @@ class MCPHandler(BaseHandler):
                     logger.info(
                         f"Successfully created ActingWeb actor {actor_id} for OAuth2 user {user_email}"
                     )
-                    core_actor = _load_actor(actor_id, self.config)
+                    core_actor = _load_actor(actor_id, self.config)  # closed: internal
                 elif self._race_winner(actor_id):
                     # A concurrent request created it first.
-                    core_actor = _load_actor(actor_id, self.config)
+                    core_actor = _load_actor(actor_id, self.config)  # closed: checked
                 else:
                     core_actor = None
                 if core_actor is None or not core_actor.id:

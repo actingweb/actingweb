@@ -250,6 +250,14 @@ class BaseHandler:
                 self.response.set_status(404, "Actor not found")
             return AuthResult(None, auth_obj, self.response)
 
+        if getattr(auth_obj, "closed", False) is True:
+            # A closed account (4.2): 403 whatever was presented, nothing
+            # (a path the access rows open included). Not 404: a peer that
+            # reads 404 drops its trust.
+            if self.response:
+                self.response.set_status(403, "Forbidden")
+            return AuthResult(auth_obj.actor, auth_obj, self.response)
+
         # Set response if needed
         if add_response and self.response:
             auth.add_auth_response(appreq=self, auth_obj=auth_obj)

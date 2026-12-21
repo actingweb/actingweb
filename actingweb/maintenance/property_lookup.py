@@ -532,23 +532,26 @@ def _put_lookup_row(
         return None
 
 
-def _actor_exists(actor_id: str, stats: BackfillStats | None = None) -> bool:
-    """Whether the actor row exists; a read fault counts as existing so the
-    row is processed (and a write fault reported) rather than skipped. A dry
-    run, which writes nothing, passes ``stats`` so the fault is counted."""
+def _actor_state(actor_id: str, stats: BackfillStats | None = None) -> str:
+    """``"gone"``, ``"closed"`` (its creator is parked, 4.2: a deletion
+    began, and it holds no lookup row) or ``"live"``. A read fault counts as
+    live so the row is processed (and a write fault reported) rather than
+    skipped. A dry run, which writes nothing, passes ``stats`` so the fault
+    is counted."""
     from pynamodb.exceptions import DoesNotExist
 
+    from actingweb.db.creator_rules import is_parked
     from actingweb.db.dynamodb.actor import Actor
 
     try:
-        Actor.get(actor_id)
+        row = Actor.get(actor_id)
     except DoesNotExist:
-        return False
+        return "gone"
     except Exception:  # folds DbError: reported
         if stats is not None:
             stats.fault()
-        return True
-    return True
+        return "live"
+    return "closed" if is_parked(row.creator) else "live"
 
 
 def _run_segment(
@@ -591,10 +594,14 @@ def _run_segment(
             value = str(item.value)  # verbatim, exactly as stored
             actor_id = str(item.id)
             limiter.wait()
-            if not _actor_exists(actor_id, None if apply else stats):
+            state = _actor_state(actor_id, None if apply else stats)
+            if state == "gone":
                 # An orphaned property row (its actor is gone) would take the
                 # lookup row of a user who signs up again with the same value.
                 stats.bump("orphans")
+                continue
+            if state == "closed":
+                # A closed account's value is free for a new account (4.2).
                 continue
             if not apply:
                 # Predict what --apply would do: a row another actor holds,
@@ -775,7 +782,7 @@ def backfill_postgresql(
                     cur.execute(
                         "SELECT count(*), count(*) FILTER "
                         "(WHERE octet_length(p.value) > %s) FROM properties p "
-                        "JOIN actors a ON a.id = p.id "
+                        "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                         "LEFT JOIN property_lookup l ON l.property_name = p.name "
                         "AND l.value = p.value "
                         "WHERE p.name = ANY(%s) AND l.property_name IS NULL",
@@ -788,7 +795,7 @@ def backfill_postgresql(
                     # --apply gives the row to one, the rest collide.
                     cur.execute(
                         "SELECT p.name, array_agg(p.id ORDER BY p.id) "
-                        "FROM properties p JOIN actors a ON a.id = p.id "
+                        "FROM properties p JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                         "LEFT JOIN property_lookup l ON l.property_name = p.name "
                         "AND l.value = p.value "
                         "WHERE p.name = ANY(%s) AND l.property_name IS NULL "
@@ -812,7 +819,7 @@ def backfill_postgresql(
                                 "INSERT INTO property_lookup "
                                 "(property_name, value, actor_id) "
                                 "SELECT p.name, p.value, p.id FROM properties p "
-                                "JOIN actors a ON a.id = p.id "
+                                "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                                 "WHERE p.name = ANY(%s) AND p.id > %s "
                                 "AND p.id <= %s ON CONFLICT DO NOTHING",
                                 (names, after, upto),
@@ -830,12 +837,12 @@ def backfill_postgresql(
                 # stale holder was taken over (or reported) just above.
                 cur.execute(
                     "SELECT p.name, p.id, l.actor_id FROM properties p "
-                    "JOIN actors a ON a.id = p.id "
+                    "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                     "JOIN property_lookup l ON l.property_name = p.name "
                     "AND l.value = p.value "
                     "WHERE p.name = ANY(%s) AND l.actor_id <> p.id "
                     "AND EXISTS (SELECT 1 FROM properties h "
-                    "JOIN actors ha ON ha.id = h.id WHERE h.id = l.actor_id "
+                    "JOIN actors ha ON ha.id = h.id AND COALESCE(ha.creator, '') !~ '^#closed-[0-9a-f]{32}$' WHERE h.id = l.actor_id "
                     "AND h.name = l.property_name AND h.value = l.value)",
                     (names,),
                 )
@@ -879,10 +886,10 @@ def _pg_stale_rows(conn: Any, names: list[str]) -> list[Any]:
             "SELECT l.property_name, l.value, l.actor_id, "
             "array_agg(p.id ORDER BY p.id) FROM property_lookup l "
             "JOIN properties p ON p.name = l.property_name AND p.value = l.value "
-            "JOIN actors a ON a.id = p.id "
+            "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
             "WHERE l.property_name = ANY(%s) AND p.id <> l.actor_id "
             "AND NOT EXISTS (SELECT 1 FROM properties h "
-            "JOIN actors ha ON ha.id = h.id WHERE h.id = l.actor_id "
+            "JOIN actors ha ON ha.id = h.id AND COALESCE(ha.creator, '') !~ '^#closed-[0-9a-f]{32}$' WHERE h.id = l.actor_id "
             "AND h.name = l.property_name AND h.value = l.value) "
             "GROUP BY l.property_name, l.value, l.actor_id",
             (names,),
@@ -928,7 +935,7 @@ def _pg_take_over_one(
                 # its property row (by key) and re-check, so a holder that
                 # moved on since the listing is not given the row.
                 cur.execute(
-                    "SELECT p.value FROM properties p JOIN actors a ON a.id = p.id "
+                    "SELECT p.value FROM properties p JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                     "WHERE p.id = %s AND p.name = %s FOR SHARE OF p",
                     (new_owner, name),
                 )
@@ -979,7 +986,7 @@ def _pg_insert_rows_one_by_one(
     with conn.cursor() as cur:
         cur.execute(
             "SELECT p.name, p.id, octet_length(p.value) FROM properties p "
-            "JOIN actors a ON a.id = p.id "
+            "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
             "WHERE p.name = ANY(%s) AND p.id > %s AND p.id <= %s ORDER BY p.id",
             (names, after, upto),
         )
@@ -990,7 +997,7 @@ def _pg_insert_rows_one_by_one(
                 cur.execute(
                     "INSERT INTO property_lookup (property_name, value, actor_id) "
                     "SELECT p.name, p.value, p.id FROM properties p "
-                    "JOIN actors a ON a.id = p.id "
+                    "JOIN actors a ON a.id = p.id AND COALESCE(a.creator, '') !~ '^#closed-[0-9a-f]{32}$' "
                     "WHERE p.id = %s AND p.name = %s ON CONFLICT DO NOTHING",
                     (actor_id, name),
                 )

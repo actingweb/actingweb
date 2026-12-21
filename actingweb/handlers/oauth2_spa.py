@@ -1724,15 +1724,20 @@ class OAuth2SPAHandler(BaseHandler):
 
         # Load and validate actor
         from ..actor import Actor
+        from ..db.creator_rules import is_parked
 
-        actor = Actor(actor_id, config=self.config)
+        actor = Actor(actor_id, config=self.config)  # closed: checked
 
         if not actor.id:
             logger.debug(f"Passphrase grant failed: actor {actor_id} not found")
             return self._json_error(404, "Actor not found", "not_found")
 
-        # Validate passphrase
-        if not actor.passphrase or not secret_equals(passphrase, actor.passphrase):
+        # Validate passphrase; a closed account (4.2) answers as a wrong one
+        if (
+            is_parked(actor.creator)
+            or not actor.passphrase
+            or not secret_equals(passphrase, actor.passphrase)
+        ):
             logger.debug(
                 f"Passphrase grant failed: invalid passphrase for actor {actor_id}"
             )
@@ -2072,10 +2077,13 @@ class OAuth2SPAHandler(BaseHandler):
         """
         try:
             from .. import actor as actor_module
+            from ..db.creator_rules import is_parked
 
-            actor = actor_module.Actor(actor_id=actor_id, config=self.config)
-            if not actor.id or not actor.store:
-                return
+            actor = actor_module.Actor(
+                actor_id=actor_id, config=self.config
+            )  # closed: checked
+            if not actor.id or not actor.store or is_parked(actor.creator):
+                return  # a closed account's tokens go with its finish (4.2)
 
             if actor.store.oauth_token:
                 # Clear all credential fields written on login (oauth_session.py).

@@ -227,8 +227,8 @@ class RootFactoryHandler(base_handler.BaseHandler):
             return
 
         if not is_json and creator:
-            existing_actor = actor.Actor(config=self.config)
-            if existing_actor.get_from_creator(creator):
+            existing_actor = actor.Actor(config=self.config)  # closed: internal
+            if existing_actor.get_from_creator(creator):  # closed: checked
                 # Sign in to reach it: the redirect names no actor id, so the
                 # form does not tell a caller which id an address has.
                 login_url = f"{self.config.root.rstrip('/')}/login"
@@ -239,7 +239,7 @@ class RootFactoryHandler(base_handler.BaseHandler):
                 return
 
         # Create actor using enhanced method with hooks and trustee_root
-        myself = actor.Actor(config=self.config)
+        myself = actor.Actor(config=self.config)  # closed: internal
         try:
             created = myself.create(
                 url=self.request.url or "",

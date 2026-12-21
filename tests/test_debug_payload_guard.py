@@ -37,6 +37,7 @@ def debug_off() -> Any:
 
 def test_a_sync_subscription_callback_does_not_summarise(debug_off: Any) -> None:
     me = actor_module.Actor.__new__(actor_module.Actor)
+    me.creator = None
     me.id = "pub1"
     me.config = mock.Mock(sync_subscription_callbacks=True, root="https://me/")
     trust_rel = {"peerid": "sub1", "baseuri": "https://peer/sub1", "secret": "s"}

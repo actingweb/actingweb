@@ -151,6 +151,17 @@ undelivered resync is sent again on the next resume. Set the budget under the
 limit, not as a tuning knob: lower, it cuts deliveries that would have
 succeeded.
 
+**Account deletion behind a response limit** (4.2). The wipe of a large
+account can outlast the gateway: 4.1's ``DELETE /<id>`` then stops
+part-way, and a repeated ``DELETE`` or the operator command finished it.
+``with_deferred_deletion()`` makes the request quick: it closes the account
+and frees its email, and a worker the ``actor_deletion_begun`` hook queues
+calls ``finish_deletion`` outside the request (a queue consumer, a scheduled
+function), with ``progress`` to renew its own claim on the message. Deploy
+4.2 everywhere first, then turn the setting on in a second deploy; one
+deploy that does both lets a 4.1 process still running wipe a waiting
+deletion without the worker's ``before_wipe``. See :ref:`deferred-deletion`.
+
 **List items behind a response limit.** The same gateway usually caps the
 response size too (6 MB is a common figure). A property-list item is stored
 JSON-encoded, and a JSON response encodes it again: every quote and
@@ -362,7 +373,9 @@ Then:
 
 - ``actingweb-verify-property-lists --attributes`` (attribute lists still
   in the old layout, and conflicts);
-- ``actingweb-deletions report`` (deletions that stopped part-way);
+- ``actingweb-deletions report`` (deletions that stopped part-way; with
+  deferred deletion on, ``--max-wait`` also flags accounts the worker has
+  left waiting too long);
 - ``actingweb-peer-state report``, then ``prune --apply``, then replace the
   application's running processes: they keep the permissions they cached
   until they are restarted. Where there is no process to restart (a

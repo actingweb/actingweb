@@ -132,18 +132,61 @@ class RootHandler(base_handler.BaseHandler):
         # actor_deleted again; one that arrives while another request is
         # still wiping answers 503 with Retry-After (DeletionInProgress). An
         # unreadable tombstone store answers 503 too.
-        from ..deletion_finish import finish_deletion
+        #
+        # With with_deferred_deletion() (4.2), or on a marker an earlier
+        # begin wrote, the DELETE begins the deletion instead: the account is
+        # closed, its address released and its tokens revoked, and the
+        # application's worker wipes it (finish_deletion). Either way the
+        # application's actor_delete_requested hooks are asked first, after
+        # the strict reads and before anything is written: a refusal answers
+        # 403 deletion_refused, any other exception from them a fixed 500.
+        from ..db.exceptions import DeletionRefused
+        from ..deletion import read_tombstone
+        from ..deletion_finish import _resumable_unfinished, begin, finish_deletion
+        from ..interface.integrations._errors import (
+            deletion_hook_failed_answer,
+            deletion_refused_answer,
+        )
 
-        if (
-            finish_deletion(
-                myself,
-                config=self.config,
-                hooks=self.hooks,
-                origin="delete",
+        deferred = bool(getattr(self.config, "deferred_deletion", False))
+        if not deferred:
+            _, marker = read_tombstone(deleted_actor_id, self.config)
+            deferred = _resumable_unfinished(marker) and bool(
+                (marker or {}).get("deferred")
             )
-            is None
-        ):
-            raise DbError("actor row delete", deleted_actor_id)
+        try:
+            if deferred:
+                begin(myself, config=self.config, hooks=self.hooks)
+            elif (
+                finish_deletion(
+                    myself,
+                    config=self.config,
+                    hooks=self.hooks,
+                    origin="delete",
+                )
+                is None
+            ):
+                raise DbError("actor row delete", deleted_actor_id)
+        except DeletionRefused as e:
+            self._answer(*deletion_refused_answer(e.reason))
+            return
+        except DbError:
+            raise
+        except Exception as e:  # an actor_delete_requested hook's own fault
+            logger.error(
+                f"DELETE of actor {deleted_actor_id} not begun: {type(e).__name__}: {e}"
+            )
+            self._answer(*deletion_hook_failed_answer())
+            return
 
         self.response.set_status(204)
         return
+
+    def _answer(
+        self, status: int, headers: dict[str, str], body: dict[str, str]
+    ) -> None:
+        self.response.set_status(status)
+        for key, value in headers.items():
+            self.response.headers[key] = value
+        self.response.headers["Content-Type"] = "application/json"
+        self.response.write(json.dumps(body))

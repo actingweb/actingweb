@@ -254,7 +254,8 @@
                         });
 
                         if (response.ok) {
-                            window.location.href = '/';
+                            this.innerHTML = 'Account deleted';
+                            setTimeout(() => { window.location.href = '/'; }, 1000);
                         } else {
                             const text = await response.text();
                             let errorMessage = response.statusText;
@@ -262,6 +263,9 @@
                                 const json = JSON.parse(text);
                                 if (json.error) errorMessage = json.error;
                                 if (json.message) errorMessage = json.message;
+                                // A refusal by the application (403
+                                // deletion_refused, ActingWeb 4.2) may say why.
+                                if (json.reason) errorMessage += `: ${json.reason}`;
                             } catch (e) {
                                 if (text && text.length > 0) {
                                     // Truncate long error messages but always show something

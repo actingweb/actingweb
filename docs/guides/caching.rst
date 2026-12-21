@@ -70,7 +70,10 @@ changes no entry. ``actingweb.mcp.cached_token_actor_id(token, config)``
 answers by the same rule which actor the entry belongs to (or ``None``), for
 a guard that must check the account, a suspension say, when the token store
 says "invalid" or cannot be read and the handler would still serve the token
-from its cache.
+from its cache. A closed account (4.2, a deferred deletion begun) is
+refused after the actor loads, so a cached token of it is answered 403; the
+helpers still report it cached, as they do not read the actor row: check
+``ActorInterface.closed`` or the deletion record when the guard must know.
 
 Cache Key Strategy
 -------------------

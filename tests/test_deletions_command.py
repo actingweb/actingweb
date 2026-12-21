@@ -402,3 +402,101 @@ class TestALiveLeaseIsInProgress:
         with patch.object(deletion, "mark_finished", return_value=True):
             code, out = _run(capsys, "resume", stalled, "--apply")
         assert f"{stalled}: failed" in out and code != 0
+
+
+class TestWaiting:
+    """4.2, deferred deletion: AC-54, AC-55, AC-84, AC-90."""
+
+    @staticmethod
+    def _begun(config: Any, *, complete: bool = True) -> str:
+        from actingweb.deletion_finish import begin
+        from actingweb.interface.hooks import HookRegistry
+
+        actor = create_core_actor(config, uuid_email())
+        if complete:
+            begin(actor, config=config, hooks=HookRegistry())
+        else:
+            with patch("actingweb.deletion_finish._park", side_effect=DbError("x")):
+                begin(actor, config=config, hooks=HookRegistry())
+        return aid(actor)
+
+    @staticmethod
+    def _only(ids: set[str]) -> Any:
+        real = command.scan
+        return patch.object(
+            command,
+            "scan",
+            lambda config, only=None: [
+                f for f in real(config, only) if f.actor_id in ids
+            ],
+        )
+
+    def test_a_begun_deletion_is_waiting_and_not_an_error(
+        self, config: Any, capsys: Any
+    ) -> None:
+        """AC-54"""
+        actor_id = self._begun(config)
+        code, out = _run(capsys, "report", actor_id)
+        assert code == 0
+        assert f"{actor_id}\twaiting" in out and "begun_at=" in out
+
+    def test_a_half_begun_deferred_deletion_is_stalled(
+        self, config: Any, capsys: Any
+    ) -> None:
+        actor_id = self._begun(config, complete=False)
+        code, out = _run(capsys, "report", actor_id)
+        assert code == 1 and f"{actor_id}\tstalled" in out and "begun_at=" in out
+
+    def test_max_wait_makes_an_old_one_an_error(self, config: Any, capsys: Any) -> None:
+        """AC-84"""
+        actor_id = self._begun(config)
+        code, out = _run(capsys, "report", actor_id, "--max-wait", "0")
+        assert code == 1 and "waiting longer than 0 s" in out
+        code, _ = _run(capsys, "report", actor_id, "--max-wait", "3600")
+        assert code == 0
+
+    def test_resume_skips_deferred_ones_unless_named(
+        self, config: Any, capsys: Any
+    ) -> None:
+        """AC-55"""
+        from actingweb.db import get_actor
+
+        waiting = self._begun(config)
+        half = self._begun(config, complete=False)
+        with self._only({waiting, half}):
+            code, out = _run(capsys, "resume", "--apply")
+        assert code == 0
+        for actor_id in (waiting, half):
+            assert f"skipping {actor_id}" in out and "deferred" in out
+            assert get_actor(config).get(actor_id=actor_id) is not None
+        code, out = _run(capsys, "resume", waiting, "--apply")
+        assert code == 0, out
+        assert f"{waiting}: finished" in out and "no application hooks ran" in out
+        assert get_actor(config).get(actor_id=waiting) is None
+        code, out = _run(capsys, "resume", half, "--apply")
+        assert code == 0, out
+        assert get_actor(config).get(actor_id=half) is None
+
+    def test_a_dry_run_skips_them_too(self, config: Any, capsys: Any) -> None:
+        waiting = self._begun(config)
+        with self._only({waiting}):
+            code, out = _run(capsys, "resume")
+        assert code == 0 and f"skipping {waiting}" in out
+
+    def test_clear_refuses_a_deferred_marker(self, config: Any, capsys: Any) -> None:
+        """AC-90"""
+        actor_id = self._begun(config)
+        code, out = _run(capsys, "clear", actor_id, "--apply")
+        assert code == 1 and "deferred deletion" in out
+        assert deletion.read_tombstone(actor_id, config)[1] is not None
+
+    def test_clear_refuses_a_parked_row(self, config: Any, capsys: Any) -> None:
+        """AC-90"""
+        actor = create_core_actor(config, uuid_email())
+        actor._park_creator()
+        deletion.mark_actor_deleted(aid(actor), config)
+        code, out = _run(capsys, "clear", aid(actor), "--apply")
+        assert code == 1 and "closed account" in out
+        assert deletion.read_tombstone(aid(actor), config)[1] is not None
+        actor.delete()
+        deletion.clear_actor_tombstone(aid(actor), config)

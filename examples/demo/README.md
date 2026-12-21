@@ -90,6 +90,19 @@ Delete the actor afterwards with `curl -X DELETE -u qa@example.test:<passphrase>
 localhost:5055/<id>`, or drop the `demoqa` tables with the container
 (`docker compose -f docker-compose.test.yml down -v`).
 
+## Deferred deletion
+
+`DEMO_DEFERRED_DELETION=true` turns on `with_deferred_deletion()` (ActingWeb
+4.2). `DELETE /<id>` (the web UI's delete button) then closes the account
+at once: its email is free for a new sign-up, and every credential of the
+old account is refused. The wipe runs a moment later in a background thread
+that the app's `actor_deletion_begun` hook starts; it calls
+`finish_deletion` and retries while the begin still holds its claim. A real
+deployment puts the id on a queue instead. If the app stops before the wipe,
+`actingweb-deletions report` lists the account as `waiting`; name its id
+in `actingweb-deletions resume <id> --apply` to wipe it without the app's
+hooks.
+
 ## Webhooks from third parties
 
 `sms_webhook` and `payment_webhook` (`shared_hooks/app/callback_hooks.py`)

@@ -47,6 +47,7 @@ from pynamodb.constants import PAY_PER_REQUEST_BILLING_MODE
 from pynamodb.exceptions import DoesNotExist, PutError
 from pynamodb.models import Model
 
+from actingweb.db.creator_rules import is_parked
 from actingweb.db.dynamodb._ensure import ensure_table
 from actingweb.db.exceptions import DbError
 
@@ -190,9 +191,10 @@ def record_configured(names: list[str]) -> None:
 
 def owner_holds(owner: str, property_name: str, value: str) -> bool:
     """Whether ``owner`` still holds ``value`` in ``property_name``: its
-    property row holds the value and its actor row exists (consistent
-    reads; an orphaned property row of a deleted actor holds nothing, as on
-    PostgreSQL). Raises ``DbError`` on a fault."""
+    property row holds the value and its actor row exists and is not
+    closed (consistent reads; an orphaned property row of a deleted actor
+    holds nothing, as on PostgreSQL, and neither does a parked account's,
+    4.2). Raises ``DbError`` on a fault."""
     from actingweb.db.dynamodb.property import Property
 
     try:
@@ -203,19 +205,24 @@ def owner_holds(owner: str, property_name: str, value: str) -> bool:
         raise DbError("property lookup owner read", owner) from e
     if not row.value or str(row.value) != value:
         return False
-    return _actor_exists(owner)
+    actor = _actor_row(owner)
+    return actor is not None and not is_parked(actor.creator)
 
 
-def _actor_exists(actor_id: str) -> bool:
+def _actor_row(actor_id: str) -> Any:
+    """The actor row, read consistently; None when it is gone."""
     from actingweb.db.dynamodb.actor import Actor
 
     try:
-        Actor.get(actor_id, consistent_read=True)
+        return Actor.get(actor_id, consistent_read=True)
     except DoesNotExist:
-        return False
+        return None
     except Exception as e:
         raise DbError("property lookup owner read", actor_id) from e
-    return True
+
+
+def _actor_exists(actor_id: str) -> bool:
+    return _actor_row(actor_id) is not None
 
 
 def take_over(
@@ -243,13 +250,27 @@ def take_over(
 
     ensure_table(PropertyLookupV2)
     key = compute_lookup_key(property_name, value)
-    # A transaction ANDs its conditions, so "the property moved or the actor
-    # is gone" is decided by a read, and only that fact is checked.
-    owner_gone = not _actor_exists(owner)
+    # A transaction ANDs its conditions, so "the property moved, the actor
+    # is gone or it is closed" is decided by a read, and only that fact is
+    # checked. A parked creator never changes back (4.2): the account is
+    # closed until its row is removed.
+    owner_row = _actor_row(owner)
+    owner_gone = owner_row is None
+    parked = (
+        str(owner_row.creator)
+        if owner_row is not None and is_parked(owner_row.creator)
+        else None
+    )
 
     def build(t: Any) -> None:
         if owner_gone:
             t.condition_check(Actor, owner, condition=Actor.id.does_not_exist())
+        elif parked is not None:
+            t.condition_check(
+                Actor,
+                owner,
+                condition=(Actor.creator == parked) | Actor.id.does_not_exist(),
+            )
         else:
             t.condition_check(
                 Property,

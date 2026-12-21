@@ -26,6 +26,7 @@ TRUST = {
 
 def _actor() -> actor_module.Actor:
     me = actor_module.Actor.__new__(actor_module.Actor)
+    me.creator = None
     me.id = "me1"
     me.config = mock.Mock()
     me.last_response_code = 0

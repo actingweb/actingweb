@@ -107,6 +107,7 @@ def test_create_verified_trust_refuses_a_bad_id() -> None:
     from actingweb.actor import Actor
 
     actor = Actor.__new__(Actor)
+    actor.creator = None
     actor.id = "a1"
     actor.config = _config()
     assert (
@@ -414,6 +415,7 @@ def test_reciprocal_trust_refuses_an_invalid_url() -> None:
     from actingweb.actor import Actor
 
     actor = Actor.__new__(Actor)
+    actor.creator = None
     actor.id = "a1"
     actor.config = _config()
     with mock.patch.object(Actor, "get_peer_info") as fetched:

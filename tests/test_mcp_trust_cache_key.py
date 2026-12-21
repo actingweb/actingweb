@@ -70,11 +70,13 @@ class FakeCoreActor:
         self.actor = (
             {"id": actor_id, "creator": "user@example.com"} if actor_id else None
         )
+        self.creator = "user@example.com" if actor_id else None
 
     def get(self, actor_id=None):
         """What ``_load_actor`` calls: every actor id has a row."""
         self.id = actor_id or self.id
         self.actor = {"id": self.id, "creator": "user@example.com"}
+        self.creator = "user@example.com"
         return self.actor
 
 

@@ -940,3 +940,74 @@ class TestDeleteClientForADeletedActor:
             trust_module.Trusts(actor_id=aid(owner), config=config).fetch()
             == trusts_before
         )
+
+
+class TestDeferred:
+    """AC-93 (4.2): the one-call finisher never wipes a deferred, unfinished
+    deletion. It completes the begin, so the address is free for a sign-in,
+    and raises ``DeletionDeferred``."""
+
+    @pytest.fixture(params=[False, True], ids=["unique-off", "unique-on"])
+    def denv(self, request: pytest.FixtureRequest) -> Any:
+        from tests._deletion_helpers import env_for
+
+        yield from env_for(request)
+
+    @pytest.mark.parametrize("origin", ["sign_in", "replacement", "operator"])
+    def test_a_half_begun_deletion_is_completed_not_wiped(
+        self, denv: Any, origin: str
+    ) -> None:
+        from actingweb.db import get_actor
+        from actingweb.db.creator_rules import is_parked
+        from actingweb.db.exceptions import DeletionDeferred
+        from actingweb.deletion_finish import begin
+
+        actor = denv.actor()
+        assert actor.property is not None
+        actor.property["note"] = "kept"
+        with patch("actingweb.deletion_finish._park", side_effect=DbError("stop")):
+            begin(actor, config=denv.config, hooks=denv.hooks)
+        denv.record("actor_deletion_begun")
+        denv.record("actor_deleted_complete")
+        with pytest.raises(DeletionDeferred):
+            finish_deletion(
+                Actor(aid(actor), config=denv.config),  # closed: internal
+                config=denv.config,
+                hooks=denv.hooks,
+                origin=origin,
+            )
+        row = get_actor(denv.config).get(actor_id=aid(actor))
+        assert row is not None and is_parked(row["creator"])
+        _, data = deletion.read_tombstone(aid(actor), denv.config)
+        assert data and data.get("begin_complete") and not data.get("finished_at")
+        assert deletion.lease_remaining(data) == 0
+        assert denv.events("actor_deletion_begun") == [aid(actor)]
+        assert denv.events("actor_deleted_complete") == []
+        kept = Actor(aid(actor), config=denv.config)  # closed: internal
+        assert kept.property is not None and kept.property["note"] == "kept"
+
+    def test_a_complete_begin_is_left_alone(self, denv: Any) -> None:
+        from actingweb.db import get_actor
+        from actingweb.db.exceptions import DeletionDeferred
+        from actingweb.deletion_finish import begin
+
+        actor = denv.actor()
+        begin(actor, config=denv.config, hooks=denv.hooks)
+        _, before = deletion.read_tombstone(aid(actor), denv.config)
+        with pytest.raises(DeletionDeferred):
+            finish_deletion(
+                Actor(aid(actor), config=denv.config),  # closed: internal
+                config=denv.config,
+                hooks=None,
+                origin="operator",
+            )
+        assert get_actor(denv.config).get(actor_id=aid(actor)) is not None
+        _, after = deletion.read_tombstone(aid(actor), denv.config)
+        assert after and after.get("begin_complete") and not after.get("finished_at")
+        assert {
+            k: v for k, v in after.items() if k not in ("claimed_until", "lease_id")
+        } == {
+            k: v
+            for k, v in (before or {}).items()
+            if k not in ("claimed_until", "lease_id")
+        }

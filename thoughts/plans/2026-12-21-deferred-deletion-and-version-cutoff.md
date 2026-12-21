@@ -184,6 +184,102 @@ decisions it made.
   is a race or a use the guide can name, and fixing them needs a per-key
   mint epoch the plan did not ask for. Where:
   `docs/guides/version-history.rst`, "Removing up to a cut-off".
+- **AD-6** (2026-12-21, phase 2) — The refusal criteria AC-43, AC-58 to
+  AC-61 and AC-99 are tested through the handlers in process
+  (`AWWebObj`) on real rows, both backends and uniqueness on and off, in
+  `tests/test_closed_account_refusals.py`, instead of over HTTP with
+  `wire_pair` in `tests/integration/`. Why: the park is in process either
+  way (the wire apps have the setting off), the integrations pass a
+  handler's status through unchanged, and an access row that opens a
+  method (AC-99) is added to the test's own config, which the wire apps'
+  shared config does not allow. The HTTP layer is covered by
+  `tests/integration/test_deferred_deletion_http.py`. Instead of: the
+  wire-pair file the Traceability named. Where: that test file.
+- **AD-7** (2026-12-21, phase 2) — Every refusal of a closed account
+  tests `is_parked(creator)` on the row the path already loaded (in `Auth`
+  the result is kept as `closed`, which the handlers read with `is True`, so
+  a test double's attribute is never taken for a refusal), not a marker
+  read. Why: the park is the one write that closes the account, it is on
+  the row every path loads, and a marker read per request would cost one
+  point read on every authenticated call. Instead of: reading the deletion
+  marker. Where: `actingweb/auth.py`, `actingweb/handlers/base_handler.py`,
+  `actingweb/handlers/trust.py`, `actingweb/handlers/callbacks.py`.
+- **AD-8** (2026-12-21, phase 2) — An OAuth2 consent for a closed account
+  is denied in `_complete` too (not only at the authorise form), and the
+  OAuth callback treats a state that names a closed actor as one whose
+  actor is not found. Why: a consent paused before the begin is completed
+  after it, and the callback would otherwise mint a session for the parked
+  row. Instead of: the authorise form alone. Where:
+  `actingweb/oauth2_server/oauth2_server.py`,
+  `actingweb/handlers/oauth2_callback.py`,
+  `tests/test_closed_account_auth.py::test_a_consent_for_a_parked_account_is_denied`.
+- **AD-9** (2026-12-21, phase 2) — The one-call finisher, when it completes
+  a half-done deferred begin, also fires `actor_deletion_begun`, and a
+  non-deferred stalled marker that meets `begin` is made deferred from then
+  on. Why: without the hook no worker is ever queued for a begin a sign-in
+  completed; and a 4.1 stall that a 4.2 begin meets would otherwise be
+  finished by no one. Instead of: leaving the hook to the next begin.
+  Where: `actingweb/deletion_finish.py`,
+  `tests/test_deletion_finish.py::TestDeferred`,
+  `tests/test_deletion_begin.py`.
+- **AD-10** (2026-12-21, phase 2) — The `# closed:` markers mean: `checked`,
+  the load is followed by a closed check on that path; `internal`, the
+  library's own load by id that must see a closed account (the finisher,
+  the hooks' wrapper, the operator command, a test). The AST guard
+  (`tests/test_closed_account_paths_guard.py`) fails on an `Actor(...)` load
+  or a creator lookup in `actingweb/` that carries neither. Why: the plan's
+  "a test per path and the AST guard" needed a rule the guard can check.
+  Where: that guard test.
+- **AD-11** (2026-12-21, phase 2, environment) — The deferred HTTP test app
+  runs on port 5755, outside every worker's ten-port block from 5555, not
+  on the plan's 5565, which is worker 1's block. Where:
+  `tests/integration/conftest.py` (`BASE_DEFERRED_PORT`).
+- **AD-12** (2026-12-21, phase 2) — `DeletionRefused` raised for a hook's
+  `False` carries the reason `""`, so the 403 has no `reason` field. Why:
+  the plan says the reason is sent "only when a `DeletionRefused` gave
+  one"; `False` gives none. Where: `actingweb/interface/hooks.py`,
+  `tests/test_deletion_begin.py::TestRefuse::test_false_refuses_as_a_refusal_does`.
+- **AD-13** (2026-12-21, phase 2) — With the setting off, `DELETE /<id>`
+  still reads the marker first, and begins (does not wipe) when the marker
+  says `deferred`. Why: a deletion begun while the setting was on must not
+  be wiped in a request after it was turned off (AC-77, AC-92). The
+  setting-off `DELETE` (AC-24, AC-100) is tested through the handler with
+  Basic auth (`tests/test_root_delete_refusal.py`), since the shared wire
+  apps cannot register a refusing hook per test. Where:
+  `actingweb/handlers/root.py`.
+- **AD-14** (2026-12-21, phase 2, deviation from red-before-green) — Code
+  in this phase was drafted before parts of its tests (the begin/finish
+  core and the record came from a draft written while the plan was
+  reviewed). The red evidence for those tests is a **mutation** run: each
+  behaviour was disabled in turn (the refusal, the park, the sweep, the
+  begun-hook report, the claim release, `before_wipe`, the second sweep,
+  progress chaining, the row-gone resume, the INFO line, the expired-marker
+  purge, the record's states, the operator command's new states as a
+  whole, the release of the creator record, the sign-in's catch of
+  `DeletionDeferred`), its tests were run and seen failing, and the file
+  restored. One record mutation was equivalent (no test can tell it).
+  Where code came after its test (the refusal handlers, the lookups, the
+  attribute loops, root `DELETE`, the sign-in), the test was run against
+  the HEAD file instead.
+- **AD-15** (2026-12-21, phase 2) — Test placements that differ from the
+  plan's list: the backfill and report of a parked owner are in
+  `tests/test_property_lookup_closed_owner.py`, not
+  `tests/test_property_lookup_command.py`; the uniqueness report's closed
+  label is `tests/integration/test_unique_creators_record.py::test_report_labels_a_closed_account`,
+  not `tests/test_unique_creators_command.py`; AC-34 and AC-35 are in
+  `tests/test_closed_account_auth.py::TestSignInAfterBegin`, not the
+  integration sign-in file; the deferred HTTP tests run on FastAPI only (the
+  Flask integration answers through the same `root.py` handler and the
+  shared `_errors.py` answer). The Traceability table names the tests as
+  they are. Why: each sits with the fixture it needs. Where: the
+  Traceability table.
+- **AD-16** (2026-12-21, phase 2) — Existing unit tests whose fakes stand
+  in for an actor (`Actor.__new__` objects, `FakeCoreActor`, `_Actor`)
+  gain a `creator` attribute, which every real `Actor` has from
+  `__init__`. No assertion changed. Why: the closed checks read the
+  creator, and the fakes lacked it. Where: eleven files under `tests/`,
+  `tests/test_mcp_trust_cache_key.py`,
+  `tests/test_client_registration_trust.py`.
 
 ## What We're NOT Doing
 
@@ -536,92 +632,92 @@ Changed criteria say so; the feature document has the original wording.
 | AC-10 | 1 | `tests/test_versions_cutoff.py::TestMint::test_a_key_cutoff_covers_a_head_the_marker_lags` | Passing |
 | AC-11 | 1 | `tests/test_versions_cutoff.py::TestMint::test_a_prefix_cutoff_covers_every_key` | Passing |
 | AC-12 | 1 | `tests/test_versions_cutoff.py::TestMint::test_a_take_on_a_slow_clock_is_above` | Passing |
-| AC-13 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_a_refusing_hook_changes_nothing` | Not run |
-| AC-14 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_a_faulted_strict_read_writes_nothing` | Not run |
-| AC-15 | 2 | `tests/test_deletion_begin.py::TestBegin::test_status_is_deleted` | Not run |
-| AC-16 | 2 | `tests/integration/test_deferred_deletion_http.py::test_tokens_are_refused_after_begin` | Not run |
-| AC-17 | 2 | `tests/test_deletion_begin.py::TestBegin::test_data_reads_by_id_before_finish` | Not run |
-| AC-18 | 2 | `tests/integration/test_deferred_deletion_http.py::test_a_fault_after_the_marker_answers_204` | Not run |
-| AC-19 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_a_repeat_completes_each_step_left` (one case per step) | Not run |
-| AC-20 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_actor_deleted_is_not_fired_again` | Not run |
-| AC-21 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_begin_complete_hook_runs` | Not run |
-| AC-22 | 2 | `tests/test_deletion_begin.py::TestBegin::test_finish_right_after_begin_is_not_in_progress` | Not run |
-| AC-23 | 2 | `tests/integration/test_deferred_deletion_http.py::test_delete_answers_before_the_wipe` | Not run |
-| AC-24 | 2 | `tests/integration/test_deletion_resume_http.py` (existing, unchanged) and `tests/integration/test_deferred_deletion_http.py::test_a_setting_off_delete_wipes_in_the_request` | Not run |
-| AC-25 | 2 | `tests/test_deletion_finish.py` (existing, unchanged; its private patch points kept) | Not run |
-| AC-26 | 2 | `tests/test_deletion_finish_by_id.py::test_finish_completes_a_half_begun_deletion_first` | Not run |
-| AC-27 | 2 | `tests/integration/test_deferred_deletion_http.py::test_nothing_remains_after_finish` | Not run |
-| AC-28 | 2 | `tests/test_deletion_finish_by_id.py::test_the_complete_hook_runs` | Not run |
-| AC-29 | 2 | `tests/test_deletion_finish_by_id.py::test_the_callers_progress_hook_is_called` | Not run |
-| AC-30 | 2 | `tests/test_deletion_finish_by_id.py::test_a_stopped_finish_is_continued` | Not run |
-| AC-31 | 2 | `tests/test_deletion_finish_by_id.py::test_finish_after_the_row_is_gone` | Not run |
-| AC-32 | 2 | `tests/test_deletion_finish_by_id.py::test_a_finished_deletion_writes_nothing` | Not run |
-| AC-33 | 2 | `tests/integration/test_closed_account_sign_in.py::test_oauth_sign_in_does_not_reach_it` | Not run |
-| AC-34 | 2 | `tests/integration/test_closed_account_sign_in.py::test_password_sign_in_does_not_reach_it` | Not run |
-| AC-35 | 2 | `tests/integration/test_closed_account_sign_in.py::test_email_code_does_not_reach_it` | Not run |
-| AC-36 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_refresh_is_refused` (a pin: holds today) | Not run |
-| AC-37 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_new_account_by_sign_in_and_by_the_factory` | Not run |
-| AC-38 | 2 | `tests/integration/test_closed_account_sign_in.py::test_the_new_account_signs_in` | Not run |
-| AC-39 | 2 | `tests/test_property_lookup_closed_owner.py::test_the_new_account_is_found_by_its_email` | Not run |
-| AC-40 | 2 | `tests/integration/test_closed_account_release.py::test_a_repeat_completes_an_interrupted_release` (DynamoDB with uniqueness on: the only shape with a second step) | Not run |
-| AC-41 | 2 | `tests/integration/test_closed_account_release.py::test_no_lookup_by_the_parked_value` (every lookup call, uniqueness on and off) | Not run |
-| AC-42 | 2 | `tests/test_parked_creator.py::test_the_form_holds_no_email_and_no_id` | Not run |
-| AC-43 | 2 | `tests/integration/test_closed_account_refusals.py::test_a_trust_secret_is_refused` | Not run |
-| AC-44 | 2 | `tests/test_closed_account_auth.py::test_basic_is_refused_with_either_username` | Not run |
-| AC-45 | 2 | `tests/test_mcp_per_request_actor.py::test_a_cached_token_is_refused_for_a_parked_account` | Not run |
-| AC-47 | 2 | `tests/test_deletion_record.py::test_pending_and_gone_are_told_apart` | Not run |
-| AC-54 | 2 | `tests/test_deletions_command.py::TestWaiting::test_report_lists_waiting_and_exits_0` | Not run |
-| AC-55 | 2 | `tests/test_deletions_command.py::TestWaiting::test_resume_skips_unless_named` | Not run |
-| AC-56 | 2 | `tests/integration/test_deferred_deletion_http.py::test_a_repeated_delete_is_refused` | Not run |
-| AC-57 | 2 | `tests/integration/test_closed_account_sign_in.py::test_sign_in_completes_a_half_begun_deletion` | Not run |
-| AC-58 | 2 | `tests/integration/test_closed_account_refusals.py::test_a_trust_request_is_refused` | Not run |
-| AC-59 | 2 | `tests/integration/test_closed_account_refusals.py::test_an_anonymous_webhook_is_refused` | Not run |
-| AC-60 | 2 | `tests/integration/test_closed_account_refusals.py::test_meta_is_refused` | Not run |
-| AC-61 | 2 | `tests/integration/test_closed_account_refusals.py::test_a_write_sends_no_callback` | Not run |
-| AC-62 | 2 | `tests/test_closed_account_auth.py::test_the_trustee_bearer_is_refused` | Not run |
-| AC-63 | 2 | `tests/test_closed_account_auth.py::test_a_dup_creator_is_not_refused` | Not run |
-| AC-64 | 2 | `tests/integration/test_closed_account_release.py::test_an_exempt_creator_is_parked` | Not run |
+| AC-13 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_a_hook_exception_refuses_and_changes_nothing` | Passing |
+| AC-14 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_a_strict_read_fault_writes_nothing` | Passing |
+| AC-15 | 2 | `tests/test_deletion_begin.py::TestBegin::test_begin_marks_parks_and_wipes_nothing` | Passing |
+| AC-16 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_accounts_mcp_and_spa_tokens_are_revoked` | Passing |
+| AC-17 | 2 | `tests/test_deletion_begin.py::TestBegin::test_begin_marks_parks_and_wipes_nothing` | Passing |
+| AC-18 | 2 | `tests/test_deletion_begin.py::TestBegin::test_a_fault_after_the_marker_answers_success` | Passing |
+| AC-19 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_a_repeat_completes_without_the_refusing_hook` | Passing |
+| AC-20 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_actor_deleted_runs_once` | Passing |
+| AC-21 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_begun_hook_sees_the_account_closed` | Passing |
+| AC-22 | 2 | `tests/test_deletion_begin.py::TestBegin::test_a_finish_right_after_begin_is_not_in_progress` | Passing |
+| AC-23 | 2 | `tests/integration/test_deferred_deletion_http.py::test_delete_begins_and_wipes_nothing` | Passing |
+| AC-24 | 2 | `tests/integration/test_deletion_resume_http.py` (existing, unchanged) and `tests/test_root_delete_refusal.py::test_delete_wipes_in_the_request` | Passing |
+| AC-25 | 2 | `tests/test_deletion_finish.py` (existing tests unchanged; `TestDeferred` appended) | Passing |
+| AC-26 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_a_half_begun_deletion_is_completed_first` | Passing |
+| AC-27 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_nothing_remains_and_complete_has_run` | Passing |
+| AC-28 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_nothing_remains_and_complete_has_run` | Passing |
+| AC-29 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_progress_is_called_during_the_wipe` | Passing |
+| AC-30 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_a_stop_from_progress_is_raised_and_a_later_finish_completes` | Passing |
+| AC-31 | 2 | `tests/test_deletion_finish_by_id.py::TestById::test_a_gone_row_with_an_unfinished_marker_is_completed` | Passing |
+| AC-32 | 2 | `tests/test_deletion_finish_by_id.py::TestById::test_a_finished_deletion_writes_nothing` | Passing |
+| AC-33 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_sign_in_after_begin_creates_a_new_account` | Passing |
+| AC-34 | 2 | `tests/test_closed_account_auth.py::TestSignInAfterBegin` and `tests/test_closed_account_auth.py::TestSignInAfterBegin::test_a_password_sign_in_does_not_reach_it` | Passing |
+| AC-35 | 2 | `tests/test_closed_account_auth.py::TestSignInAfterBegin` and `tests/test_closed_account_auth.py::TestSignInAfterBegin::test_an_email_code_does_not_reach_it` | Passing |
+| AC-36 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_sign_in_after_begin_creates_a_new_account` | Passing |
+| AC-37 | 2 | `tests/integration/test_closed_account_release.py::test_the_factory_creates_a_new_account_after_begin` and `tests/integration/test_closed_account_sign_in.py::test_a_sign_in_after_begin_creates_a_new_account` | Passing |
+| AC-38 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_sign_in_after_begin_creates_a_new_account` | Passing |
+| AC-39 | 2 | `tests/test_property_lookup_closed_owner.py::test_the_new_account_is_found_by_its_email` | Passing |
+| AC-40 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_a_stop_after_the_releasing_write_is_completed` and `tests/integration/test_closed_account_release.py::test_an_interrupted_release_is_completed_by_a_repeat` | Passing |
+| AC-41 | 2 | `tests/test_closed_account_lookups.py::test_the_parked_value_is_refused_before_any_read` and `tests/integration/test_closed_account_release.py::test_no_lookup_by_the_parked_value` | Passing |
+| AC-42 | 2 | `tests/test_parked_creator.py::TestPark::test_two_parks_give_different_values_without_email_or_id` | Passing |
+| AC-43 | 2 | `tests/test_closed_account_refusals.py::test_a_trust_secret_is_refused` | Passing |
+| AC-44 | 2 | `tests/test_closed_account_auth.py::TestBasic::test_basic_is_refused_with_either_username` | Passing |
+| AC-45 | 2 | `tests/test_mcp_per_request_actor.py::test_a_cached_token_is_refused_for_a_parked_account` | Passing |
+| AC-47 | 2 | `tests/test_deletion_record.py::TestStates::test_pending_then_gone` | Passing |
+| AC-54 | 2 | `tests/test_deletions_command.py::TestWaiting::test_a_begun_deletion_is_waiting_and_not_an_error` | Passing |
+| AC-55 | 2 | `tests/test_deletions_command.py::TestWaiting::test_resume_skips_deferred_ones_unless_named` | Passing |
+| AC-56 | 2 | `tests/integration/test_deferred_deletion_http.py::test_delete_begins_and_wipes_nothing` | Passing |
+| AC-57 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_half_begun_deletion_is_completed_by_the_sign_in` | Passing |
+| AC-58 | 2 | `tests/test_closed_account_refusals.py::test_a_trust_request_is_refused` | Passing |
+| AC-59 | 2 | `tests/test_closed_account_refusals.py::test_an_anonymous_webhook_is_refused` | Passing |
+| AC-60 | 2 | `tests/test_closed_account_refusals.py::test_meta_is_refused` | Passing |
+| AC-61 | 2 | `tests/test_closed_account_refusals.py::test_a_write_sends_no_callback` | Passing |
+| AC-62 | 2 | `tests/test_closed_account_auth.py::TestBearer::test_the_trustee_bearer_is_refused` | Passing |
+| AC-63 | 2 | `tests/test_closed_account_auth.py::TestBasic::test_a_dup_creator_is_not_refused` | Passing |
+| AC-64 | 2 | `tests/test_parked_creator.py::TestPark::test_an_exempt_creator_is_parked` and `tests/integration/test_closed_account_release.py::test_an_exempt_creator_is_parked_and_refused` | Passing |
 | AC-65 | 1 | `tests/test_versions_cutoff.py::TestPrefix::test_removal_by_prefix_up_to_a_cutoff` | Passing |
 | AC-66 | 1 | `tests/test_versions_cutoff.py::TestMint::test_a_key_made_after_a_prefix_mint_is_above` | Passing |
 | AC-67 | 1 | `tests/test_versions_cutoff.py::TestMint::test_a_mint_with_nothing_stored` | Passing |
 | AC-68 | 1 | `tests/test_versions_command.py::test_the_floor_row_is_not_counted_and_is_purged` | Passing |
 | AC-69 | 1 | `tests/test_versions_store.py::TestCost` (`test_take_cost_per_kind`, `test_take_cost_under_a_configured_limit`, `test_take_cost_at_the_limit`, updated) and `tests/test_versions_store.py::test_a_take_reads_the_floor_once` (both backends) | Passing |
-| AC-70 | 2 | `tests/test_deletion_record.py::test_a_gone_row_is_gone_whatever_the_marker` (four cases) | Not run |
-| AC-71 | 2 | `tests/test_deletion_record.py::test_a_stray_marker_on_a_live_account_is_live` | Not run |
-| AC-72 | 2 | `tests/test_deletion_record.py::test_the_fields_and_what_is_left_out` | Not run |
-| AC-73 | 2 | `tests/test_deletion_record.py::test_an_unreadable_marker_store_is_unknown` | Not run |
-| AC-74 | 2 | `tests/test_deletion_finish_by_id.py::test_the_wait_is_logged` | Not run |
-| AC-75 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_begin_complete_is_not_fired_again` | Not run |
-| AC-76 | 2 | `tests/test_deletion_begin.py::TestSetting::test_begin_needs_the_setting` | Not run |
-| AC-77 | 2 | `tests/test_closed_account_auth.py::test_refused_with_the_setting_off` | Not run |
-| AC-78 | 2 | `tests/test_parked_creator.py::test_a_loaded_account_says_it_is_closed_without_a_read` | Not run |
-| AC-79 | 2 | `tests/test_property_lookup_closed_owner.py::test_the_wipe_keeps_the_new_owners_row` | Not run |
-| AC-80 | 2 | `tests/test_deletion_finish_by_id.py::test_progress_is_reported_between_attribute_rows` | Not run |
+| AC-70 | 2 | `tests/test_deletion_record.py::TestStates::test_a_gone_row_reads_gone_whatever_the_marker` and `tests/test_deletion_record.py::TestStates::test_an_expired_marker_and_a_gone_row_read_gone` | Passing |
+| AC-71 | 2 | `tests/test_deletion_record.py::TestStates::test_a_reasonless_marker_reads_live` and `tests/test_deletion_record.py::TestStates::test_a_finished_marker_of_an_earlier_account_reads_live` | Passing |
+| AC-72 | 2 | `tests/test_deletion_record.py::TestStates::test_the_fields_and_no_reason` | Passing |
+| AC-73 | 2 | `tests/test_deletion_record.py::TestStates::test_an_unreadable_marker_store_is_unknown` | Passing |
+| AC-74 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_one_info_line_gives_the_seconds` | Passing |
+| AC-75 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_the_begun_hook_runs_once` | Passing |
+| AC-76 | 2 | `tests/test_deletion_begin.py::TestApp::test_begin_with_the_setting_off_raises_and_changes_nothing` | Passing |
+| AC-77 | 2 | `tests/test_closed_account_auth.py::TestBasic::test_refused_with_the_setting_off` | Passing |
+| AC-78 | 2 | `tests/test_parked_creator.py::TestPark::test_closed_after_the_park_without_a_read` | Passing |
+| AC-79 | 2 | `tests/test_property_lookup_closed_owner.py::test_the_wipe_keeps_the_new_owners_row` | Passing |
+| AC-80 | 2 | `tests/test_deletion_finish_by_id.py::TestAttributeLoops::test_progress_between_attribute_rows` | Passing |
 | AC-81 | 1 | `tests/test_versions_cutoff.py::TestRemoval::test_a_cutoff_above_the_floor_is_refused` and `::test_a_cutoff_with_no_floor_is_refused` | Passing |
 | AC-82 | 1 | `tests/test_versions_cutoff.py::TestMint::test_an_unparseable_floor_stops_the_take` | Passing |
-| AC-83 | 2 | `tests/test_parked_creator.py::test_the_old_passphrase_no_longer_matches` | Not run |
-| AC-84 | 2 | `tests/test_deletions_command.py::TestWaiting::test_max_wait_exits_1` | Not run |
-| AC-85 | 2 | `tests/test_deletion_finish_by_id.py::test_expired_markers_are_removed_on_postgresql` (PostgreSQL) | Not run |
-| AC-86 | 2 | `tests/test_deletion_finish_by_id.py::TestBeforeWipe` (three tests) | Not run |
-| AC-87 | 2 | `tests/test_deletion_begin.py::TestBegunHook::test_a_raising_hook_leaves_begin_incomplete` | Not run |
-| AC-88 | 2 | `tests/test_deletion_finish_by_id.py::test_finish_never_fires_the_begun_hook` | Not run |
-| AC-89 | 2 | `tests/test_closed_account_lookups.py::test_no_lookup_returns_a_parked_account` | Not run |
-| AC-90 | 2 | `tests/test_deletions_command.py::TestWaiting::test_clear_refuses_a_deferred_deletion` | Not run |
-| AC-91 | 2 | `tests/test_deletion_record.py::test_a_parked_row_with_no_marker_is_pending` and `tests/test_deletion_finish_by_id.py::test_a_parked_row_with_no_marker_is_finished` | Not run |
-| AC-92 | 2 | `tests/test_deletion_finish_by_id.py::test_finish_and_record_with_the_setting_off` | Not run |
-| AC-93 | 2 | `tests/test_deletion_finish.py::TestDeferred` (replacement sign-in, unvouched sign-in, vouched sign-in) and `tests/test_deletions_command.py::TestWaiting::test_a_bulk_resume_skips_a_half_begun_deletion` | Not run |
-| AC-94 | 2 | `tests/test_closed_account_auth.py::test_a_provider_token_and_an_spa_token_are_refused_not_404` | Not run |
-| AC-95 | 2 | `tests/test_closed_account_auth.py::test_a_consent_for_a_parked_account_is_denied` | Not run |
-| AC-96 | 2 | `tests/test_parked_creator.py::test_a_parked_creator_is_not_renamed` | Not run |
-| AC-97 | 2 | `tests/test_deletion_begin.py::TestSetting::test_start_up_warns_without_a_begun_hook` | Not run |
-| AC-98 | 2 | `tests/test_deletion_finish_by_id.py::test_a_stop_reaches_the_caller_as_raised` (step boundary, paced batch, range read, attribute row) and `tests/test_versions_cutoff.py::TestPrefix::test_a_stop_from_the_progress_hook_is_raised_as_itself` | Not run |
-| AC-99 | 2 | `tests/integration/test_closed_account_refusals.py::test_an_open_method_is_refused` | Not run |
-| AC-100 | 2 | `tests/integration/test_deferred_deletion_http.py::test_a_refusing_hook_with_the_setting_off_answers_403_and_writes_nothing` | Not run |
-| AC-101 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_false_refuses` | Not run |
-| AC-102 | 2 | `tests/test_deletion_finish_by_id.py::TestNotBegun` (no marker, a reason-less marker, a finished marker over a re-created id) | Not run |
-| AC-103 | 2 | `tests/test_deletion_begin.py::TestRepeat::test_an_old_finished_marker_does_not_skip_steps` | Not run |
-| AC-104 | 2 | `tests/integration/test_closed_account_sign_in.py::test_sign_in_fails_closed_when_the_park_faults` | Not run |
-| AC-105 | 2 | `tests/test_closed_account_auth.py::test_no_answer_names_a_creator` and `tests/test_deletion_finish_by_id.py::test_a_finished_marker_holds_no_email` | Not run |
+| AC-83 | 2 | `tests/test_parked_creator.py::TestPark::test_the_old_passphrase_no_longer_matches` | Passing |
+| AC-84 | 2 | `tests/test_deletions_command.py::TestWaiting::test_max_wait_makes_an_old_one_an_error` | Passing |
+| AC-85 | 2 | `tests/test_deletion_finish_by_id.py::test_a_finish_removes_expired_markers_on_postgresql` | Passing |
+| AC-86 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_before_wipe_runs_once_begin_is_complete` | Passing |
+| AC-87 | 2 | `tests/test_deletion_begin.py::TestBegin::test_a_begun_hook_that_raises_leaves_it_stalled` | Passing |
+| AC-88 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_a_half_begun_deletion_is_completed_first` | Passing |
+| AC-89 | 2 | `tests/test_closed_account_lookups.py::test_no_lookup_returns_a_parked_account` | Passing |
+| AC-90 | 2 | `tests/test_deletions_command.py::TestWaiting::test_clear_refuses_a_deferred_marker` and `tests/test_deletions_command.py::TestWaiting::test_clear_refuses_a_parked_row` | Passing |
+| AC-91 | 2 | `tests/test_deletion_finish_by_id.py::TestById::test_a_parked_row_without_a_marker_is_finished` and `tests/test_deletion_record.py::TestStates::test_a_parked_row_without_a_marker_is_pending` | Passing |
+| AC-92 | 2 | `tests/test_deletion_finish_by_id.py::TestById::test_with_the_setting_off_finish_works` | Passing |
+| AC-93 | 2 | `tests/test_deletion_finish.py::TestDeferred` | Passing |
+| AC-94 | 2 | `tests/test_closed_account_auth.py::TestBearer::test_a_provider_token_and_an_spa_token_are_refused_not_404` | Passing |
+| AC-95 | 2 | `tests/test_closed_account_auth.py::test_a_consent_for_a_parked_account_is_denied` | Passing |
+| AC-96 | 2 | `tests/test_parked_creator.py::TestChangeRefused::test_modify_creator_refuses` | Passing |
+| AC-97 | 2 | `tests/test_deletion_begin.py::TestApp::test_no_begun_hook_logs_one_warning` | Passing |
+| AC-98 | 2 | `tests/test_deletion_finish_by_id.py::TestFinish::test_a_stop_from_progress_is_raised_and_a_later_finish_completes` and `tests/test_deletion_finish_by_id.py::TestAttributeLoops::test_a_stop_inside_an_attribute_loop_reaches_the_caller` | Passing |
+| AC-99 | 2 | `tests/test_closed_account_refusals.py::test_an_open_method_is_refused` | Passing |
+| AC-100 | 2 | `tests/test_root_delete_refusal.py::test_a_refusal_writes_nothing` | Passing |
+| AC-101 | 2 | `tests/test_deletion_begin.py::TestRefuse::test_false_refuses_as_a_refusal_does` and `tests/integration/test_deferred_deletion_http.py::test_false_answers_403_without_a_reason` | Passing |
+| AC-102 | 2 | `tests/test_deletion_finish_by_id.py::TestById::test_a_live_account_raises_and_nothing_is_removed` | Passing |
+| AC-103 | 2 | `tests/test_deletion_begin.py::TestBegin::test_a_marker_of_an_earlier_finished_deletion_runs_every_step` | Passing |
+| AC-104 | 2 | `tests/integration/test_closed_account_sign_in.py::test_a_park_that_faults_in_the_sign_in_creates_nothing` | Passing |
+| AC-105 | 2 | `tests/test_deletion_begin.py::TestBegin::test_the_marker_holds_no_email_after_the_park` and `tests/test_closed_account_auth.py::test_no_answer_names_a_creator` | Passing |
 | AC-106 | 3 | `tests/test_conditional_update_attr.py::test_the_wrapper_clears_a_ttl` | Not run |
 | AC-107 | 3 | `tests/test_ensure_table.py::test_creating_the_attributes_table_warns_about_ttl` (DynamoDB) | Not run |
 
@@ -1455,9 +1551,12 @@ backend says so in the Traceability table.
 
 ### Verification
 
-- [ ] Run the contract's `### Checks` fast tier verbatim
-- [ ] Full tier, both backends, and the docs build with `-W`
-- [ ] Browser QA of the demo in local QA mode with
+- [x] Run the contract's `### Checks` fast tier verbatim (7915 passed)
+- [x] Full tier, both backends, and the docs build with `-W` (DynamoDB
+  9964 passed; PostgreSQL green apart from the Phase 3 tests written
+  during the run, red as intended; `verify_groups` after documenting the
+  `deferred` group; docs build succeeded)
+- [ ] Browser QA (at the verification stage, before the PR) of the demo in local QA mode with
   `DEMO_DEFERRED_DELETION=true`: delete the account from `/<id>/www`, the
   page says so, the same creator signs up again, the old id's data is gone
   a moment later
@@ -1465,7 +1564,31 @@ backend says so in the Traceability table.
   before the PR: it can show no regression only; the consumer's own phases
   exercise the new calls on the candidate
 
-### Implementation Status: Not Started
+### Implementation Status: Complete
+
+Notes (2026-12-21):
+
+- Built in the slices of AD-2. Red evidence per AD-14: the test run
+  against the HEAD file where the code came after the test, a mutation run
+  where it came first. Every Traceability row of the phase names the test
+  as written (AD-15).
+- **Root cause of 83 unit failures after the refusal slices** (seen in the
+  first whole-suite run): the closed checks read `creator` and `closed`,
+  and test doubles lacked the one and answered a `Mock` (truthy) for the
+  other. The handlers now accept only `closed is True`, and the fakes carry
+  `creator` (AD-16). The per-slice runs had covered only the new files; the
+  whole fast tier runs after every slice from here on.
+- `fire_actor_deletion_begun`'s broad except needed the `# folds DbError:`
+  marker on its `except` line (`tests/test_db_fault_guard.py`).
+- The sign-in path (`actingweb/oauth2.py`): the vouched branch's one-call
+  finisher and the replacement each catch `DeletionDeferred`, re-read the
+  row through `_require_parked`, and go on as if no account was found only
+  when it is parked (or gone); otherwise `DbError`, so no successor is
+  created before the park (AC-57, AC-104). The email-verification link
+  cleans in place and never calls the finisher; it refuses a closed account
+  itself.
+- The operator command's row-gone branch now calls the shared
+  `finish_row_gone` instead of its own copy.
 
 ---
 

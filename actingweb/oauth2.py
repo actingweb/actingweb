@@ -24,7 +24,7 @@ from . import config as config_class
 from ._bounded_cache import BoundedDict
 from .constants import ESTABLISHED_VIA_OAUTH2_INTERACTIVE
 from .db.creator_rules import is_exempt, normalise_creator
-from .db.exceptions import CreatorTaken, DbError, DeletionInProgress
+from .db.exceptions import CreatorTaken, DbError, DeletionDeferred, DeletionInProgress
 from .interface.actor_interface import ActorInterface
 from .oauth2_id_token import JWKSIdTokenValidator
 
@@ -1180,8 +1180,12 @@ class OAuth2Authenticator:
                 existing_actor = existing
                 found = True
             else:
-                existing_actor = actor_module.Actor(config=self.config)
-                found = bool(existing_actor.get_from_creator(identifier))
+                existing_actor = actor_module.Actor(
+                    config=self.config
+                )  # closed: internal
+                found = bool(
+                    existing_actor.get_from_creator(identifier)
+                )  # closed: checked
             if found:
                 if create_only:
                     logger.warning(
@@ -1207,9 +1211,9 @@ class OAuth2Authenticator:
                     # A concurrent sign-in replaced the same squatter first:
                     # look up once more and take its successor. A squatter
                     # renamed away leaves nobody, and the conflict stands.
-                    winner = actor_module.Actor(config=self.config)
+                    winner = actor_module.Actor(config=self.config)  # closed: internal
                     if (
-                        not winner.get_from_creator(identifier)
+                        not winner.get_from_creator(identifier)  # closed: checked
                         or winner.id == existing_actor.id
                         or not _winner_is_marked(winner)
                     ):
@@ -1245,10 +1249,10 @@ class OAuth2Authenticator:
                 # A concurrent first sign-in (another tab, a retried callback)
                 # created the actor between the lookup and this create: load
                 # the winner, once, instead of answering a 409 to its owner.
-                winner = actor_module.Actor(config=self.config)
+                winner = actor_module.Actor(config=self.config)  # closed: internal
                 if not winner.get_from_creator(identifier) or not _winner_is_marked(
                     winner
-                ):
+                ):  # closed: checked
                     raise
                 logger.info(
                     f"Concurrent sign-in for {identifier} created actor "
@@ -2091,24 +2095,44 @@ def _remove_for_replacement(
         "reason": REASON_REPLACED,
         "replaced_by_identifier": creator,
     }
-    revoked = finish_deletion(
-        victim,
-        config=config,
-        hooks=hooks,
-        origin="replacement",
-        reason=REASON_REPLACED,
-        notify_peers=False,
-        hook_kwargs=reason,
-        spa_revoked=spa_revoked,
-        client_ids=client_ids,
-        pre_reads=pre_reads,
-    )
+    try:
+        revoked = finish_deletion(
+            victim,
+            config=config,
+            hooks=hooks,
+            origin="replacement",
+            reason=REASON_REPLACED,
+            notify_peers=False,
+            hook_kwargs=reason,
+            spa_revoked=spa_revoked,
+            client_ids=client_ids,
+            pre_reads=pre_reads,
+        )
+    except DeletionDeferred:
+        # A deletion the account's user began (4.2): its begin is complete
+        # now, so it holds no creator and no tokens, and the application's
+        # worker wipes it. The sign-in goes on as if it were removed.
+        _require_parked(actor_id, config)
+        return 0
     if revoked is None:
         logger.error(
             f"Adoption of actor {actor_id}: the backend did not confirm the "
             "row removed; the next sign-in finishes the replacement"
         )
     return revoked
+
+
+def _require_parked(actor_id: str, config: config_class.Config) -> None:
+    """After the one-call finisher raised ``DeletionDeferred`` (4.2): the
+    row read again must be parked, or gone, before a sign-in goes on as if
+    no account was found. Otherwise the sign-in is answered as a store
+    fault (``DbError``) and nothing more is created."""
+    from .db import get_actor
+    from .db.creator_rules import is_parked
+
+    row = get_actor(config).get(actor_id=actor_id)
+    if row is not None and not is_parked(row.get("creator")):
+        raise DbError("deferred deletion: the account is not closed", actor_id)
 
 
 def _creator_rows(config: config_class.Config, creator: str) -> list[dict[str, Any]]:
@@ -2244,7 +2268,9 @@ def _sweep_factory_actors(
             return None
         if marker != "replace":
             continue  # vouched since the pass above (the backfill)
-        sibling = actor_module.Actor(actor_id=sibling_id, config=config)
+        sibling = actor_module.Actor(
+            actor_id=sibling_id, config=config
+        )  # closed: checked
         if not sibling.id:
             from .deletion import DeletionStatus, get_deletion_status
 
@@ -2505,8 +2531,22 @@ def _finish_stalled_vouched(
             "provider to create a new actor; failing closed"
         )
         return None
-    if finish_deletion(existing, config=config, hooks=hooks, origin="sign_in") is None:
-        return None
+    try:
+        if (
+            finish_deletion(existing, config=config, hooks=hooks, origin="sign_in")
+            is None
+        ):
+            return None
+    except DeletionDeferred:
+        # A deferred deletion (4.2): its begin is complete now and nothing
+        # was wiped; the account is closed, so the sign-in goes on as if no
+        # account was found.
+        _require_parked(actor_id, config)
+        logger.info(
+            f"Sign-in to {actor_id}: completed the begin of its deferred "
+            "deletion; creating a new actor for the address"
+        )
+        return _create_actor_for_identifier(config, provider, creator, user_info, hooks)
     logger.info(
         f"Sign-in to {actor_id}: finished its stalled deletion; creating a new "
         f"actor for {creator!r}"
@@ -2997,12 +3037,14 @@ def _adopt_actor(
                 return None
             remaining[rid] = marker
         marker_class: str | None = None
-        successor = actor_module.Actor(config=config)
+        successor = actor_module.Actor(config=config)  # closed: internal
         for wanted in ("vouched", "unvouched"):
             picks = sorted(i for i, c in remaining.items() if c == wanted)
             if not picks:
                 continue
-            successor = actor_module.Actor(actor_id=picks[0], config=config)
+            successor = actor_module.Actor(
+                actor_id=picks[0], config=config
+            )  # closed: checked
             if not (
                 successor.id and successor.store is not None and successor.store.loaded
             ):

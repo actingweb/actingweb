@@ -21,6 +21,11 @@ from actingweb.interface import ActingWebApp
 logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
 
+# The actor ids the deferred app's ``actor_deletion_begun`` hook saw (the app
+# runs in this process).
+DELETION_BEGUN: list[str] = []
+
+
 def create_test_app(
     fqdn: str = "localhost:5555",
     proto: str = "http://",
@@ -39,6 +44,7 @@ def create_test_app(
     record: str | None = None,
     oauth_stub: str | None = None,
     versioning: bool = False,
+    deferred_deletion: bool = False,
 ) -> tuple[FastAPI, ActingWebApp]:
     """
     Create a minimal ActingWeb test harness.
@@ -66,6 +72,11 @@ def create_test_app(
             with one tool: the ``wire_oauth`` app
         versioning: ``with_versioning()``, and a property hook that takes a
             version of ``versioned_on_delete`` before an HTTP delete
+        deferred_deletion: ``with_deferred_deletion()`` (4.2), an
+            ``actor_delete_requested`` hook that refuses by the actor's
+            ``delete_policy`` property (``refuse``, ``false``, ``boom``), and
+            an ``actor_deletion_begun`` hook that appends the actor id to
+            ``DELETION_BEGUN``
 
     Returns:
         Tuple of (fastapi_app, actingweb_app)
@@ -121,6 +132,26 @@ def create_test_app(
     # takes a version before an HTTP delete of ``versioned_on_delete``: the
     # guide's "automatic versioning in a hook" pattern
     # (tests/integration/test_versions_http.py).
+    if deferred_deletion:
+        aw_app = aw_app.with_deferred_deletion()
+
+        @aw_app.lifecycle_hook("actor_delete_requested")
+        def delete_requested(actor: Any, **kwargs: Any) -> Any:
+            from actingweb.db.exceptions import DeletionRefused
+
+            policy = actor.properties.get("delete_policy")
+            if policy == "refuse":
+                raise DeletionRefused("open invoices")
+            if policy == "false":
+                return False
+            if policy == "boom":
+                raise RuntimeError("the billing service is down")
+            return None
+
+        @aw_app.lifecycle_hook("actor_deletion_begun")
+        def deletion_begun(actor: Any, **kwargs: Any) -> None:
+            DELETION_BEGUN.append(actor.id)
+
     if versioning:
         aw_app = aw_app.with_versioning()
 

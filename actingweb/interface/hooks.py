@@ -294,6 +294,15 @@ class LifecycleEvent(Enum):
     # may decline or lower the type. Its own fail-closed dispatcher,
     # HookRegistry.decide_oauth2_trust.
     OAUTH2_TRUST_REQUESTED = "oauth2_trust_requested"
+    # The user asks for the account's deletion (4.2): the application may
+    # refuse (False or DeletionRefused). Asked before an HTTP DELETE and by
+    # begin_deletion; its own fail-closed dispatcher,
+    # HookRegistry.decide_actor_delete_requested.
+    ACTOR_DELETE_REQUESTED = "actor_delete_requested"
+    # A deferred deletion's begin is complete (4.2): the account is closed
+    # and its tokens are gone; start the worker that calls finish_deletion.
+    # HookRegistry.fire_actor_deletion_begun reports a failure.
+    ACTOR_DELETION_BEGUN = "actor_deletion_begun"
     TRUST_APPROVED = "trust_approved"
     TRUST_DELETED = "trust_deleted"
     SUBSCRIPTION_DELETED = "subscription_deleted"
@@ -723,6 +732,65 @@ class HookRegistry:
             )
             return None
         return effective
+
+    def decide_actor_delete_requested(self, actor: Any) -> None:
+        """Ask the application's ``actor_delete_requested`` hooks whether the
+        account may be deleted (4.2); return when every hook accepts.
+
+        Each hook is called as ``hook(actor)`` and returns None or True
+        (accept) or False (refuse), or raises
+        :class:`~actingweb.db.exceptions.DeletionRefused` with a ``reason``.
+        The first refusal stops the others. Fail closed: any other exception
+        is not a refusal, it is logged and propagates, so the caller answers
+        an error and nothing has changed. A storage fault (``DbError``)
+        propagates.
+
+        Raises:
+            DeletionRefused: a hook refused (``False`` gives an empty reason).
+        """
+        from ..db.exceptions import DeletionRefused
+
+        for hook in self._lifecycle_hooks.get(
+            LifecycleEvent.ACTOR_DELETE_REQUESTED.value, []
+        ):
+            name = getattr(hook, "__name__", repr(hook))
+            try:
+                result = self._execute_hook_in_sync_context(hook, actor)
+            except (DbError, DeletionRefused):
+                raise
+            except Exception as e:
+                logger.error(
+                    f"actor_delete_requested hook {name} raised; the deletion "
+                    f"is not begun: {type(e).__name__}: {e}"
+                )
+                raise
+            if result is False:
+                raise DeletionRefused("")
+
+    def fire_actor_deletion_begun(self, actor: Any) -> bool:
+        """Run the ``actor_deletion_begun`` hooks (4.2); whether every one
+        returned. Unlike the other lifecycle hooks a failure is reported:
+        an exception (a ``DbError`` too) is logged and the next hook still
+        runs, and the begin is left incomplete so a repeated begin
+        (``begin_deletion``, ``complete_stalled_deletions``) calls the hooks
+        again."""
+        ok = True
+        for hook in self._lifecycle_hooks.get(
+            LifecycleEvent.ACTOR_DELETION_BEGUN.value, []
+        ):
+            name = getattr(hook, "__name__", repr(hook))
+            try:
+                self._execute_hook_in_sync_context(hook, actor)
+            except Exception as e:  # folds DbError: begin left incomplete
+                logger.error(
+                    f"actor_deletion_begun hook {name} failed: {type(e).__name__}: {e}"
+                )
+                ok = False
+        return ok
+
+    def has_lifecycle_hooks(self, event: str) -> bool:
+        """Whether a hook is registered for ``event``."""
+        return bool(self._lifecycle_hooks.get(event))
 
     def register_method_hook(self, method_name: str, func: Callable[..., Any]) -> None:
         """

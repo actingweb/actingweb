@@ -371,8 +371,9 @@ What one take costs
 ===================
 
 On DynamoDB a take of the current value, the first through a store object
-(``actor.versions`` keeps one per interface), costs three point reads (the
-partition check, the value, the marker), two writes (the marker's
+(``actor.versions`` keeps one per interface), costs four point reads (the
+partition check, the value, the marker, and the actor's cut-off floor, read
+by every take since 4.2), two writes (the marker's
 conditional create and the head), one query (the newest id, or under a
 limit the item's version ids) and one conditional update (the marker). A later take through the same store skips
 the partition check; a take of passed content skips the value read. A list
@@ -392,7 +393,7 @@ Versioning a bulk delete of N elements costs N takes.
 
 A worked example: a list element of 4,000,000 bytes taken with
 ``max_versions=20`` through a store already used, with one version to
-trim, is 12 body rows, so 14 writes, 3 point reads, 2 queries (each of the
+trim, is 12 body rows, so 14 writes, 4 point reads, 2 queries (each of the
 item's version ids), 1 conditional
 update and the trimmed version's deletes (its head and its own 12 body
 rows). The body rows are written one at a time to the actor's one version
@@ -420,6 +421,10 @@ for a throttled table the same way, each for up to the same budget, so
 a take of large content can take minutes on a table that is throttling. An
 actor delete that stops stays unfinished and is finished by a repeated
 delete or by ``actingweb-deletions resume`` (:doc:`database-maintenance`).
+With ``with_deferred_deletion()`` (4.2) a repeated ``DELETE`` does not
+finish it (the account is closed and refuses it): the application's worker
+does, through ``finish_deletion``, outside the request
+(:ref:`deferred-deletion`).
 Plan for the time where accounts hold tens of megabytes of versions: a
 request that removes them can outlast a gateway's limit and still finish, so
 answer before the delete has finished, or delete in a job.
@@ -446,6 +451,128 @@ actor of that id left, once its own row is written.
 that faulted after its bodies) only once their id is 15 minutes old: a take
 writes its bodies before its head, so a younger orphan can be a take still
 in flight. ``purge()`` removes everything, as an erasure must.
+
+Removing up to a cut-off
+------------------------
+
+A job that removes history after the request that asked for it (a user
+asking to clear their history, answered at once) must not remove what is
+taken after the request. Mint a **cut-off** in the request, store it with
+the job, and remove up to it in the job:
+
+.. code-block:: python
+
+   # in the request
+   cutoff = actor.versions.property("notes").mint_cutoff()
+   enqueue_history_removal(actor.id, "notes", cutoff)
+
+   # in the job (it can stop and be repeated)
+   VersionStore(actor_id, config).property("notes").remove_all(up_to=cutoff)
+
+``remove_all(up_to=cutoff)`` removes every version whose id is at or below
+the cut-off, pinned ones too, and every body row at or below it whatever
+its age (no 15-minute grace: the rows are selected by id). The versions
+above it stay and read back; the listing then names the newest of them, or
+no longer lists the item when none remains. It reads the names of the
+rows at or below the cut-off (not the rows above it) and then the newest
+remaining version for the listing, deletes the head rows before the content
+rows, and returns how many versions went. A repeat of a removal cut short,
+at any delay, finishes it; until then the listing can still name a removed
+version as the item's newest, and ``get()`` of it raises
+``VersionNotFound``.
+
+For many keys at once, mint and remove by prefix:
+
+.. code-block:: python
+
+   cutoff = actor.versions.mint_list_elements_cutoff("memory:")
+   actor.versions.remove_list_elements("memory:", up_to=cutoff)
+   # attribute lists: mint_attribute_list_elements_cutoff(bucket, prefix)
+   # and remove_attribute_list_elements(bucket, prefix, up_to=cutoff)
+
+**What a cut-off guarantees.** A mint returns a value at or above every
+version stored for the item (or under every key with the prefix) at that
+moment, also when the listing lags what is stored, and every take that
+starts after the mint returned gets an id above it, whatever its process
+clock. The second half rests on a stored **floor**: one row per actor
+(``v/f/floor``) that a mint raises and never lowers, and that every take
+reads once before it mints its id.
+
+Its limits:
+
+- **Every process runs 4.2.** A 4.1 take reads no floor, so a 4.1 process
+  whose clock is behind can take a version at or below a cut-off, and the
+  removal then removes it. The safe sequence is two deploys: 4.2 everywhere
+  first, mints after. A single deploy that also starts minting accepts that
+  window for as long as 4.1 processes still run.
+- **A take that started before the mint** and lands its head after the
+  removal ran can be listed without its content (its bodies were at or
+  below the cut-off). This race is accepted, as it is for a purge (``all()``
+  shows the version; ``get()`` raises ``VersionNotFound``). Its id is at or
+  below the cut-off, so repeating the removal removes the head too.
+- **A take in flight with nothing stored.** For an item with no version
+  and an actor with no floor, the cut-off comes from the minting process's
+  clock; a take already in flight on a process whose clock is behind can
+  land at or below it and is then removed.
+- **A key renamed between the mint and the removal** keeps its versions
+  under the new key: the removal under the old key no longer finds them. A
+  key renamed *into* a prefix after a prefix mint brings its versions with
+  their ids, and the removal by prefix removes those at or below the
+  cut-off.
+- **Pins do not protect** a version at or below a cut-off.
+- **A removal by prefix** reaches the keys the listing shows (those with a
+  marker); rows of a key with no marker are reached by that key's own
+  ``remove_all(up_to=)``.
+- **A cut-off is a value a mint returned.** ``up_to`` above the actor's
+  floor, or given when the actor has no floor (none was minted, or a purge
+  removed it), raises ``ValueError`` and removes nothing: mint again. An id
+  at or below the floor that no mint returned is the caller's error and
+  removes what it names.
+- **One cut-off per mint.** The highest of several mints is accepted for
+  each of their keys, but it also removes what a key took between its own
+  mint and the highest one. Use each key's own cut-off, or mint by prefix;
+  there is no mint over a set of keys.
+- **Only a wipe removes the floor.** ``purge(keep_floor=True)``, which a
+  sign-in's adoption of an actor and ``actingweb-versions purge --live``
+  use, keeps it, so a cut-off minted before stays valid and below every
+  later take. ``purge()`` without it (the account wipe, a gone actor's
+  purge) removes it; a cut-off minted before is then refused.
+
+A floor row that cannot be parsed makes every take of the actor raise
+``DbError`` and store nothing, until the row is repaired or removed
+(``actingweb-versions purge``; with ``--live`` it removes a floor that does
+not parse and keeps one that does).
+
+**What a mint costs.** For one item, the actor check, one read of the
+newest version id and the floor's read and conditional write (none when
+the floor is already high enough). By prefix, two listing reads (the keys,
+and the keys filed under a digest) and one read per key: about 300 keys
+take 3 to 13 seconds. The floor's write does not
+wait for a throttled table: inside a request while a job's delete
+saturates the actor's partition it raises ``DbError`` at once, and the
+request is repeated. The compare can lose to another mint five times and
+raise ``DbContention``; nothing is returned then, and the call is repeated.
+A mint refuses a stored id more than a day ahead of its clock, and an actor
+that is gone (``VersioningError``). With versioning off, a mint and a
+removal with ``up_to`` raise ``VersioningNotConfigured``.
+
+**Stopping a removal.** A job that must stop (a lease it renews, a time
+budget) wraps the removal in ``actingweb.pacing.progress_hook``: the hook is
+called while the removal reads and deletes, and after each key of a removal
+by prefix (the only call point on PostgreSQL, where a single item's removal
+never calls it), and what it raises leaves the block as raised:
+
+.. code-block:: python
+
+   from actingweb import pacing
+
+   with pacing.progress_hook(renew_or_raise):
+       actor.versions.remove_list_elements("memory:", up_to=cutoff)
+
+A removal by prefix goes through the keys in the order of their stored
+names (a key escaped or filed under a digest sorts apart): one stopped by the hook
+or by a pending rename (``VersionRenamePending``) leaves the keys before it
+done, and a repeat continues.
 
 ``delete_with_versions()`` sends the item's delete only when the store holds
 a value, so a repeat after a fault finishes and sends no second delete

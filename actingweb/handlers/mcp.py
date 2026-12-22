@@ -181,7 +181,7 @@ def _load_actor(actor_id: str, config: Any) -> Any:
     """
     from .. import actor as actor_module
 
-    core_actor = actor_module.Actor(config=config)
+    core_actor = actor_module.Actor(config=config)  # closed: internal
     core_actor.get(actor_id=actor_id)
     return core_actor
 
@@ -2599,23 +2599,40 @@ class MCPHandler(BaseHandler):
             client_info=self._resolve_live_client_info(actor_id),
         )
 
-    def _race_winner(self, actor_id: str) -> bool:
-        """Whether a concurrent request finished creating ``actor_id``: the
-        row exists, carries its marker, and is not being deleted. An unmarked
-        row is a create whose marker write failed and whose rollback did too;
-        a tombstoned one is mid-deletion."""
+    def _race_winner(self, actor_id: str) -> Any:
+        """The actor a concurrent request finished creating as ``actor_id``,
+        or None: the row exists, carries its marker, is not closed and is
+        not being deleted. An unmarked row is a create whose marker write
+        failed and whose rollback did too; a tombstoned one is mid-deletion.
+        The closed check is repeated on the row read after the tombstone, so
+        a park between the two is not handed out."""
+        from ..db.creator_rules import is_parked
         from ..deletion import DeletionStatus, read_tombstone
 
-        winner = _load_actor(actor_id, self.config)
+        winner = _load_actor(actor_id, self.config)  # closed: checked
         if not winner.id or winner.store is None or not winner.store.loaded:
-            return False
+            return None
+        if is_parked(winner.creator):
+            return None
         if not winner.store.auth_method:
-            return False
+            return None
         # Strict (the K rule): an unreadable tombstone store raises DbError,
         # answered 503, rather than counting a possibly mid-deletion row as
         # the winner.
         status, _ = read_tombstone(actor_id, self.config)
-        return status != DeletionStatus.DELETED
+        if status == DeletionStatus.DELETED:
+            return None
+        # Read again after the tombstone: a begin writes its marker and then
+        # parks, so a park after the tombstone read shows only here.
+        fresh = _load_actor(actor_id, self.config)  # closed: checked
+        if (
+            not fresh.id
+            or fresh.store is None
+            or not fresh.store.loaded
+            or is_parked(fresh.creator)
+        ):
+            return None
+        return fresh
 
     def _get_or_create_actor(
         self,
@@ -2627,9 +2644,17 @@ class MCPHandler(BaseHandler):
         row is missing (only after the token was validated against storage).
         """
         from .. import actor as actor_module
+        from ..db.creator_rules import is_parked
 
-        core_actor = _load_actor(actor_id, self.config)
+        core_actor = _load_actor(actor_id, self.config)  # closed: checked
 
+        if is_parked(core_actor.creator):
+            # Closed (4.2): answered as a token that is not valid, cached or
+            # not, and never the bridge create below.
+            logger.debug(
+                f"MCP token for actor {actor_id} refused (closed: deletion begun)"
+            )
+            return None
         # Check the row exists in storage, not just that a store was built
         if core_actor.actor and len(core_actor.actor) > 0:
             logger.debug(f"Successfully loaded core actor {actor_id} from storage")
@@ -2661,7 +2686,7 @@ class MCPHandler(BaseHandler):
                     "user_email", f"oauth2-user-{actor_id}@unknown.domain"
                 )
 
-                new_actor = actor_module.Actor(config=self.config)
+                new_actor = actor_module.Actor(config=self.config)  # closed: internal
                 actor_url = f"{self.config.proto}{self.config.fqdn}/{actor_id}"
                 try:
                     created_actor = new_actor.create(
@@ -2681,12 +2706,10 @@ class MCPHandler(BaseHandler):
                     logger.info(
                         f"Successfully created ActingWeb actor {actor_id} for OAuth2 user {user_email}"
                     )
-                    core_actor = _load_actor(actor_id, self.config)
-                elif self._race_winner(actor_id):
-                    # A concurrent request created it first.
-                    core_actor = _load_actor(actor_id, self.config)
+                    core_actor = _load_actor(actor_id, self.config)  # closed: internal
                 else:
-                    core_actor = None
+                    # A concurrent request created it first, or None.
+                    core_actor = self._race_winner(actor_id)
                 if core_actor is None or not core_actor.id:
                     logger.error(f"Failed to create ActingWeb actor {actor_id}")
                     return None

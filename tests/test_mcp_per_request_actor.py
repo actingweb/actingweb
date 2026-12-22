@@ -588,3 +588,24 @@ class TestPhase1ReviewFixes:
         ):
             assert _auth(cfg, token) is None
         assert token not in mcp_mod._token_cache
+
+
+def test_a_cached_token_is_refused_for_a_parked_account(
+    cfg: Config, actor: Actor
+) -> None:
+    """AC-45 (4.2): the cache seeded as another process would have it and
+    the token still in the store; the bridge create is not reached and the
+    cached entry is dropped."""
+    token = _token()
+    _seed_token(cfg, token, aid(actor))
+    _seed_trust(cfg, aid(actor))
+    assert _auth(cfg, token) is not None
+    actor._park_creator()
+    server = _Server((aid(actor), CLIENT, {"scope": "mcp"}))
+    with (
+        mock.patch(SERVER, return_value=server),
+        mock.patch.object(Actor, "create", side_effect=AssertionError("create")),
+    ):
+        assert _auth(cfg, token) is None
+        assert _auth(cfg, token) is None
+    assert token not in mcp_mod._token_cache

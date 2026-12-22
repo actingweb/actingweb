@@ -178,6 +178,42 @@ except Exception as e:
 # Register all shared hooks
 register_all_shared_hooks(aw_app)
 
+# Deferred deletion (ActingWeb 4.2), off unless DEMO_DEFERRED_DELETION=true:
+# DELETE /<id> closes the account and frees its email at once, and the wipe
+# runs here in a background thread. A real deployment hands the id to a
+# queue its worker reads; finish_deletion is idempotent, so the worker may
+# retry it. finish_deletion meets DeletionInProgress until the begin that
+# called the hook has recorded its completion, so it waits and retries.
+DEMO_DEFERRED_DELETION = os.getenv("DEMO_DEFERRED_DELETION", "").lower() == "true"
+if DEMO_DEFERRED_DELETION:
+    import threading
+    import time
+
+    from actingweb.db.exceptions import DeletionInProgress
+
+    aw_app.with_deferred_deletion()
+
+    def _finish_in_background(actor_id: str) -> None:
+        # The begin holds the claim until its last write, which follows this
+        # hook: the first tries meet it, so retry every second for a while.
+        for _ in range(120):
+            try:
+                aw_app.finish_deletion(actor_id)
+                LOG.info(f"Deferred deletion of {actor_id} finished")
+                return
+            except DeletionInProgress as e:
+                time.sleep(min(e.retry_after, 1))
+            except Exception as e:  # the demo's finisher: logged; report finds it
+                LOG.error(f"Deferred deletion of {actor_id} failed: {e}")
+                return
+        LOG.error(f"Deferred deletion of {actor_id} still in progress; gave up")
+
+    @aw_app.lifecycle_hook("actor_deletion_begun")
+    def _start_finisher(actor, **_kwargs):
+        threading.Thread(
+            target=_finish_in_background, args=(actor.id,), daemon=True
+        ).start()
+
 # Create Flask app
 app = Flask(__name__, static_url_path="/static")
 # The ingress guard for list_item_max_bytes, which is a storage bound only.

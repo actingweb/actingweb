@@ -72,7 +72,7 @@
                 </div>
             </div>
 
-            <div class="flex gap-sm mb-md">
+            <div class="flex gap-sm mb-md btn-row">
                 <a href="{{ url }}/properties" class="btn btn-secondary flex-1">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -91,7 +91,7 @@
                 </a>
             </div>
 
-            <div class="flex gap-sm mb-md">
+            <div class="flex gap-sm mb-md btn-row">
                 <a href="{{ url }}/trust" class="btn btn-secondary flex-1">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
@@ -248,13 +248,14 @@
 
                     try {
                         const encodedActorId = encodeURIComponent(actorId);
-                        const response = await fetch(`/${encodedActorId}`, {
+                        const response = await fetch(`/${encodedActorId}/www`, {
                             method: 'DELETE',
                             credentials: 'same-origin'
                         });
 
-                        if (response.ok) {
-                            window.location.href = '/';
+                        if (response.status === 204) {
+                            this.innerHTML = 'Account deleted';
+                            setTimeout(() => { window.location.href = '/'; }, 1000);
                         } else {
                             const text = await response.text();
                             let errorMessage = response.statusText;
@@ -262,6 +263,9 @@
                                 const json = JSON.parse(text);
                                 if (json.error) errorMessage = json.error;
                                 if (json.message) errorMessage = json.message;
+                                // A refusal by the application (403
+                                // deletion_refused, ActingWeb 4.2) may say why.
+                                if (json.reason) errorMessage += `: ${json.reason}`;
                             } catch (e) {
                                 if (text && text.length > 0) {
                                     // Truncate long error messages but always show something

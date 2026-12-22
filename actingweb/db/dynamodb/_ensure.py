@@ -23,6 +23,7 @@ role.
 import logging
 import os
 import threading
+from typing import Any
 
 from pynamodb.models import Model
 
@@ -96,6 +97,15 @@ def ensure_table(model: type[Model]) -> None:
             try:
                 model.create_table(wait=True)
                 logger.info("Created DynamoDB table %s", model.Meta.table_name)
+                if _is_attributes_table(model):
+                    # 4.2: nothing else says so at the moment it matters.
+                    logger.warning(
+                        "Created DynamoDB table %s without TTL: enable TTL on "
+                        "its ttl_timestamp attribute, or expired tokens and "
+                        "markers are never removed (docs/reference/"
+                        "database-backends.rst, 'Expired Token Cleanup (TTL)')",
+                        model.Meta.table_name,
+                    )
             except Exception as e:
                 # Another process may have created the table between the
                 # exists() check and create_table(). Anything else (including
@@ -105,6 +115,14 @@ def ensure_table(model: type[Model]) -> None:
                     raise
         # Only reached on success — never cache a negative.
         _ensured.add(model)
+
+
+def _is_attributes_table(model: Any) -> bool:
+    """Whether ``model`` is the attributes table (the one whose
+    ``ttl_timestamp`` the library's token and marker rows rely on)."""
+    from .attribute import Attribute
+
+    return model is Attribute
 
 
 def reset_ensure_cache() -> None:

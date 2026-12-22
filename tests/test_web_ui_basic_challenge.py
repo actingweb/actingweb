@@ -166,3 +166,24 @@ def test_a_403_that_is_not_a_wrong_passphrase_gets_no_retry_text(
         )
     assert refused.status_code == 403
     assert "close the browser" not in refused.text
+
+
+@pytest.mark.parametrize("integration", ["flask", "fastapi"])
+def test_a_web_ui_delete_without_a_session_is_401_not_a_redirect(
+    integration: str,
+) -> None:
+    """AC-118 (4.2): ``DELETE /<id>/www`` from a page whose session expired
+    is answered 401, never a sign-in redirect that a ``fetch`` would follow
+    to a page answering 200; with the creator's credentials it deletes."""
+    import base64
+
+    build = _flask if integration == "flask" else _fastapi
+    client, actor_id, _realm = build(oauth=True)
+    refused = client.delete(f"/{actor_id}/www")
+    assert refused.status_code == 401
+    email, passphrase = _CREATED[actor_id]
+    raw = base64.b64encode(f"{email}:{passphrase}".encode()).decode()
+    deleted = client.delete(
+        f"/{actor_id}/www", headers={"Authorization": f"Basic {raw}"}
+    )
+    assert deleted.status_code == 204

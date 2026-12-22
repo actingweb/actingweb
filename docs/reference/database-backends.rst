@@ -543,7 +543,9 @@ Versions live in a hidden partition of the properties table,
 ``{actor_id}$ver``, for attributes and list elements too: one marker row
 per item (``vn/<scope>``), one head row per version (``v/<scope>/h/<id>``,
 with the content when it is at most 4 KB) and, for larger content, body
-rows of 350,000 bytes (``v/<scope>/c/<id>/<nnnn>``). The store uses only
+rows of 350,000 bytes (``v/<scope>/c/<id>/<nnnn>``), and since 4.2 one
+cut-off floor row per actor that mints a cut-off (``v/f/floor``). The store
+uses only
 ``get``, ``set``, ``get_range``, ``get_last_in_range``, ``batch_delete`` and
 the three conditional property writes, so a custom backend needs no new
 method. ``get_range`` and ``get_last_in_range`` must compare names in byte
@@ -676,6 +678,15 @@ than ``trustee``, ``creator`` and the empty string (the rules are in
   is not in the Alembic metadata, and ``migrations/env.py`` filters it out
   of autogenerate. ``ix_actors_creator`` stays: a parameterised
   ``creator = %s`` cannot use the partial index.
+
+A closed account (4.2, a deferred deletion begun) has the creator
+``#closed-<32 hex>``: a new random value per park, so it never collides, and
+on DynamoDB no record is written for it (the park runs with uniqueness off,
+as a hand-back does, then releases the old creator's record). On PostgreSQL
+the parked value sits in ``ux_actors_creator`` like any other creator. The
+factory and the trustee route refuse a creator of that form, and
+``actingweb-unique-creators report`` lists closed accounts as ``closed``,
+not as collisions.
 
 Both implement ``replace_creator_holder`` (the sign-in's atomic swap from a
 ``factory`` actor to its successor), ``get_creator_holder`` (the

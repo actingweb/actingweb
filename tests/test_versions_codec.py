@@ -168,3 +168,70 @@ def test_an_element_take_writes_the_pinned_rows(config: Any, actor: Any) -> None
     rows = _rows(config, actor)
     assert rows[f"v/l/mem-1/h/{VID}"] == HEAD_ELEMENT
     assert parse_head(HEAD_ELEMENT).pos == 3
+
+
+# --- The floor row (4.2; thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md)
+
+FLOOR_NAME = "v/f/floor"
+FLOOR = '{"floor":"1796083200000-00000000000000aa"}'
+
+
+def test_the_floor_row_literal(config: Any, actor: Any) -> None:
+    """VHS-13: a mint writes the floor row byte for byte, and nothing else
+    of the 4.1 rows changes."""
+    versions = actor_versions(actor)
+    with patch("actingweb.versions.new_gen", return_value=VID):
+        versions.property("note").take(
+            {"b": "é", "a": 1}, metadata={"by": "import"}, timestamp=TS, pinned=True
+        )
+    assert versions.property("note").mint_cutoff() == VID
+    rows = _rows(config, actor)
+    assert rows == {
+        "vn/p/note": MARKER,
+        f"v/p/note/h/{VID}": HEAD_INLINE,
+        FLOOR_NAME: FLOOR,
+    }
+
+
+def test_the_floor_name_is_inside_the_range_a_whole_actor_purge_deletes(
+    config: Any, actor: Any
+) -> None:
+    """A checked fact the floor's name builds on: 4.1's whole-actor purge
+    reads ``v/``..``v0`` and deletes every name in it, also when the floor
+    is the only row (so a 4.1 wipe leaves none)."""
+    from actingweb.versions import VersionStore
+
+    db = get_property(config)
+    partition = aid(actor) + "$ver"
+    db.set(actor_id=partition, name=FLOOR_NAME, value=FLOOR)
+    VersionStore(aid(actor), config).purge()
+    assert _rows(config, actor) == {}
+    db.set(actor_id=partition, name=FLOOR_NAME, value=FLOOR)
+    actor_versions(actor).property("p").take("v")
+    VersionStore(aid(actor), config).purge()
+    assert _rows(config, actor) == {}
+
+
+def test_the_floor_name_is_returned_by_no_item_read(config: Any, actor: Any) -> None:
+    """A checked fact the floor's name builds on: no item listing, item
+    removal or bucket purge reads or removes ``v/f/floor``."""
+    from actingweb.versions import VersionStore
+
+    db = get_property(config)
+    partition = aid(actor) + "$ver"
+    db.set(actor_id=partition, name=FLOOR_NAME, value=FLOOR)
+    versions = actor_versions(actor)
+    versions.property("p").take("v")
+    versions.attribute("notes", "a").take("v")
+    versions.list_element("k").take("v")
+    versions.attribute_list_element("notes", "k").take("v")
+    assert [i.name for i in versions.properties()] == ["p"]
+    assert [i.name for i in versions.list_elements()] == ["k"]
+    assert versions.buckets() == ["notes"]
+    assert len(versions.property("p").all()) == 1
+    versions.property("p").remove_all()
+    versions.list_element("k").remove_all()
+    VersionStore(aid(actor), config).purge_bucket("notes")
+    VersionStore(aid(actor), config).purge_buckets()
+    assert db.get(actor_id=partition, name=FLOOR_NAME) == FLOOR
+    VersionStore(aid(actor), config).purge()

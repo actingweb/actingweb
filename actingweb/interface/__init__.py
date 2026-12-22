@@ -7,7 +7,19 @@ with improved developer experience.
 
 from ..attribute_list_store import AttributeListStore
 from ..callback_processor import CallbackProcessor, CallbackType, ProcessResult
-from ..deletion import DeletionStatus, get_deletion_status
+from ..db.exceptions import (
+    DeferredDeletionNotConfigured,
+    DeletionDeferred,
+    DeletionInProgress,
+    DeletionNotBegun,
+    DeletionRefused,
+)
+from ..deletion import (
+    DeletionRecord,
+    DeletionState,
+    DeletionStatus,
+    get_deletion_status,
+)
 from ..peer_capabilities import PeerCapabilities
 from ..remote_storage import RemotePeerStore, get_remote_bucket
 from ..subscription_config import SubscriptionProcessingConfig
@@ -65,6 +77,13 @@ __all__ = [
     "ActorInterface",
     "DeletionStatus",
     "get_deletion_status",
+    "DeletionRecord",
+    "DeletionState",
+    "DeletionInProgress",
+    "DeletionDeferred",
+    "DeletionRefused",
+    "DeferredDeletionNotConfigured",
+    "DeletionNotBegun",
     "PropertyStore",
     "TrustManager",
     "SubscriptionManager",

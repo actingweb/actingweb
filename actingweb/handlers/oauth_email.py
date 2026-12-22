@@ -371,7 +371,9 @@ class OAuth2EmailHandler(BaseHandler):
             # leaves it for a retry: the actor still exists, has no
             # tombstone, and still holds the address the code was sent to
             # (a rename in the code's ten minutes does not carry it along).
-            target = actor_module.Actor(actor_id=actor_id, config=self.config)
+            target = actor_module.Actor(
+                actor_id=actor_id, config=self.config
+            )  # closed: checked
             if not target.id or _deletion_blocks_sign_in(target.id, self.config):
                 return False
             if normalise_creator(target.creator) != normalise_creator(email):
@@ -533,10 +535,18 @@ class OAuth2EmailHandler(BaseHandler):
         actor_id = token_entry["data"]
 
         # Load actor
-        actor = actor_module.Actor(actor_id=actor_id, config=self.config)
+        from ..db.creator_rules import is_parked
+
+        actor = actor_module.Actor(
+            actor_id=actor_id, config=self.config
+        )  # closed: checked
         if not actor.id:
             logger.error(f"Email verification: actor {actor_id} not found")
             return self._verification_error(404, "Actor not found")
+        if is_parked(actor.creator):
+            # Closed (4.2): the link is answered as one that is not valid.
+            logger.info(f"Email verification: actor {actor_id} is closed")
+            return self._verification_error(403, "Invalid or expired verification link")
 
         # Check if already verified
         if actor.store and actor.store.email_verified == "true":
@@ -885,8 +895,8 @@ class OAuth2EmailHandler(BaseHandler):
             # actor, overwrite its provider tokens and mark it unverified.
             from .. import actor as actor_module
 
-            existing_check = actor_module.Actor(config=self.config)
-            if existing_check.get_from_creator(email):
+            existing_check = actor_module.Actor(config=self.config)  # closed: internal
+            if existing_check.get_from_creator(email):  # closed: checked
                 code_answer = self._offer_sign_in_code(existing_check, email)
                 if code_answer is not None:
                     return code_answer
@@ -936,8 +946,8 @@ class OAuth2EmailHandler(BaseHandler):
             # two apart; anything else falls through to the 500 below.
             from .. import actor as actor_module
 
-            recheck = actor_module.Actor(config=self.config)
-            if recheck.get_from_creator(email):
+            recheck = actor_module.Actor(config=self.config)  # closed: internal
+            if recheck.get_from_creator(email):  # closed: checked
                 logger.warning(
                     f"Free-text email {email} was created by a concurrent login "
                     f"between the probe and completion; refusing"

@@ -25,6 +25,7 @@ VERIFY = "v3rify-token"
 
 def _actor() -> Actor:
     actor = Actor.__new__(Actor)
+    actor.creator = None
     actor.id = "a1"
     actor.config = mock.Mock(
         root="https://me.example.com/",

@@ -15,14 +15,21 @@ the ``actingweb-unique-creators`` command; each of them imports them from here.
 - **System** creators (``system``, ``oauth2-system``) belong to the fixed-id
   system actors; the factory and ``PUT /<id>/trust/trustee`` refuse them, so
   nobody can take them before the system actor is bootstrapped.
+- **Parked** values (``#closed-`` and 32 lowercase hex digits, 4.2) are the
+  creator of an account whose deferred deletion began: reserved by their
+  ``#``, never recorded, and refused by every path that authenticates.
 """
 
 import hashlib
+import re
+import secrets
 
 from ..migration_guide import guide_section
 
 EXEMPT_CREATORS = frozenset({"trustee", "creator", ""})
 DUP_MARKER = "#dup-"
+PARKED_PREFIX = "#closed-"
+_PARKED_RE = re.compile(r"#closed-[0-9a-f]{32}")
 RESERVED_PREFIX = "#"
 BACKFILL_KEY = "#meta#backfill"
 SYSTEM_CREATORS = frozenset({"system", "oauth2-system"})
@@ -90,3 +97,18 @@ def dup_value(creator: str, actor_id: str) -> str:
     """The creator a renamed duplicate gets: unique per actor, stable."""
     digest = hashlib.sha256(actor_id.encode("utf-8")).hexdigest()[:8]
     return f"{creator}{DUP_MARKER}{digest}"
+
+
+def parked_value() -> str:
+    """A new parked creator (4.2): ``#closed-`` and 32 lowercase hex digits
+    from :func:`secrets.token_hex`. It holds no address and no actor id."""
+    return PARKED_PREFIX + secrets.token_hex(16)
+
+
+def is_parked(creator: object) -> bool:
+    """Whether ``creator`` is a parked creator: the whole value has the form
+    of :func:`parked_value`. False for anything that is not a ``str``.
+
+    Matched exactly, never through :func:`is_reserved`: a ``#dup-`` value
+    is a live account's."""
+    return isinstance(creator, str) and _PARKED_RE.fullmatch(creator) is not None

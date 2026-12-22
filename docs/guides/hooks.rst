@@ -217,13 +217,16 @@ Lifecycle Hooks
            revoke_permissions(actor, peer_id)
            notify_user(actor, f"{peer_id} unsubscribed from your data")
 
-Available events: ``actor_created``, ``actor_deleted``, ``actor_deleted_complete``, ``actor_adopted``, ``oauth_success``, ``email_verification_required``, ``email_sign_in_code_required``, ``email_verified``, ``trust_initiated``, ``trust_request_received``, ``trust_fully_approved_local``, ``trust_fully_approved_remote``, ``trust_deleted``, ``subscription_deleted``, ``oauth2_trust_requested``.
+Available events: ``actor_created``, ``actor_delete_requested``, ``actor_deleted``, ``actor_deletion_begun``, ``actor_deleted_complete``, ``actor_adopted``, ``oauth_success``, ``email_verification_required``, ``email_sign_in_code_required``, ``email_verified``, ``trust_initiated``, ``trust_request_received``, ``trust_fully_approved_local``, ``trust_fully_approved_remote``, ``trust_deleted``, ``subscription_deleted``, ``oauth2_trust_requested``.
 
 ``trust_fully_approved_local`` fires once, on every approving route (4.0);
 ``trust_approved`` is its deprecated name (registering it logs a warning)
 and runs only when no ``trust_fully_approved_local`` hook is registered.
 ``oauth2_trust_requested`` decides the level an OAuth2/MCP client is
-granted (see :doc:`../reference/hooks-reference`). ``trust_deleted`` fires
+granted (see :doc:`../reference/hooks-reference`).
+``actor_delete_requested`` (4.2) can refuse an account's deletion, and
+``actor_deletion_begun`` starts the worker of a deferred deletion (see
+:doc:`../reference/actor-deletion`). ``trust_deleted`` fires
 before the delete, with the row as ``trust_data`` and ``initiated_by_peer``.
 Every lifecycle hook must accept ``**kwargs``.
 

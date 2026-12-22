@@ -488,6 +488,10 @@ class TrustRelationshipHandler(base_handler.BaseHandler):
                 "Got trust creation request for unknown Actor(" + str(actor_id) + ")"
             )
             return
+        if getattr(auth_result.auth_obj, "closed", False) is True:
+            # Closed (4.2): nothing is stored for a peer's request.
+            self.response.set_status(403, "Forbidden")
+            return
         myself = auth_result.actor
         # Skip authentication and authorization checks for this public endpoint
         try:
@@ -1305,6 +1309,11 @@ class TrustPeerHandler(base_handler.BaseHandler):
             )
             if self.response:
                 self.response.set_status(404, "Not found")
+            return
+        if getattr(auth_result.auth_obj, "closed", False) is True:
+            # Closed (4.2): no probe of its relationships, and not 404.
+            if self.response:
+                self.response.set_status(403, "Forbidden")
             return
 
         # Special handling: if authentication failed but actor was loaded,

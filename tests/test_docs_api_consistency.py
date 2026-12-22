@@ -411,3 +411,38 @@ def test_the_removed_name_scan_sees_a_use_and_excuses_a_notice():
         "``with_legacy_property_index()`` was removed in 4.0."
     )
     assert not _teaches_removed_names("def on_trust_approved(actor): ...")
+
+
+def test_public_names_of_the_release_are_in_the_interface_reference():
+    """The other direction of ``test_release_notes_name_only_what_exists``
+    (4.2): a name ``actingweb.interface`` exports that the newest release
+    notes name is in ``docs/reference/interface-api.rst``, by name or as a
+    member of a module the page documents with all its members."""
+    import importlib
+
+    import actingweb.interface as interface
+
+    page = (REPO_ROOT / "docs" / "reference" / "interface-api.rst").read_text(
+        encoding="utf-8"
+    )
+    whole: set[str] = set()
+    for block in re.finditer(r"\.\. automodule:: (\S+)\n((?:   :.*\n)*)", page):
+        options = block.group(2)
+        if re.search(r"^   :members:\s*$", options, re.M):
+            whole.add(block.group(1))
+    named = set()
+    for text in _release_notes().values():
+        named |= {n.split(".")[-1] for n in _code_names(text)}
+    exported = set(getattr(interface, "__all__", []))
+    missing = []
+    for name in sorted(exported & named):
+        if re.search(rf"\b{re.escape(name)}\b", page):
+            continue
+        module = getattr(getattr(interface, name), "__module__", "")
+        if module in whole or importlib.import_module(module).__name__ in whole:
+            continue
+        missing.append(f"{name} ({module})")
+    assert not missing, (
+        "named by the release notes, exported by actingweb.interface, but not "
+        "in docs/reference/interface-api.rst:\n  " + "\n  ".join(missing)
+    )

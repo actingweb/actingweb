@@ -49,6 +49,7 @@ def actor() -> Any:
     from actingweb.actor import Actor
 
     a = object.__new__(Actor)
+    a.creator = None
     a.config = mock.Mock()
     a.id = "a1"
     with mock.patch(

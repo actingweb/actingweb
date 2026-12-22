@@ -22,6 +22,7 @@ from ..subscription_config import SubscriptionProcessingConfig
 from .hooks import HookMetadata, HookRegistry
 
 if TYPE_CHECKING:
+    from ..deletion import DeletionRecord
     from .integrations.fastapi_integration import FastAPIIntegration
     from .integrations.flask_integration import FlaskIntegration
 
@@ -194,6 +195,7 @@ class ActingWebApp:
         self._bot_config: dict[str, Any] | None = None
         self._www_auth = "basic"
         self._unique_creator = True
+        self._deferred_deletion = False
         self._force_email_prop_as_creator = False
         self._enable_mcp = True  # MCP enabled by default
         self._mcp_server_name = "actingweb"
@@ -305,6 +307,7 @@ class ActingWebApp:
         self._config.devtest = self._enable_devtest
         self._config.www_auth = self._www_auth
         self._config.unique_creator = self._unique_creator
+        self._config.deferred_deletion = self._deferred_deletion
         self._config.force_email_prop_as_creator = self._force_email_prop_as_creator
         # MCP configuration. Must be re-applied here because __init__ builds the
         # Config eagerly (via _initialize_permission_system) before with_mcp()
@@ -688,6 +691,149 @@ class ActingWebApp:
         self._unique_creator = enable
         self._apply_runtime_changes_to_config()
         return self
+
+    def with_deferred_deletion(self, enable: bool = True) -> "ActingWebApp":
+        """Split an account's deletion into a quick begin and a later
+        finish (4.2; off by default).
+
+        With it on, HTTP ``DELETE /<id>`` and :meth:`begin_deletion` ask the
+        ``actor_delete_requested`` hooks, mark the deletion, run
+        ``actor_deleted``, close the account (its creator is renamed to a
+        reserved value, its passphrase rotated and its email released, so
+        the same address can sign up again at once), revoke its tokens and
+        run ``actor_deletion_begun``. Nothing is wiped: the application's
+        worker calls :meth:`finish_deletion`, started from the
+        ``actor_deletion_begun`` hook. A closed account refuses every caller
+        on every 4.2 process, whether the setting is on there or not.
+
+        **Deploying it.** A 4.1 process ignores a deferred deletion and
+        wipes it when it meets one (a repeated ``DELETE``, a sign-in, the
+        operator command). The safe sequence is two deploys: 4.2 everywhere
+        with the setting off, then the setting on. Turning it on in the
+        same deploy that brings 4.2 accepts that, while 4.1 processes
+        remain, such a process can wipe a waiting deletion without the
+        application's ``before_wipe``. Nothing stored enforces either.
+        """
+        self._deferred_deletion = enable
+        self._apply_runtime_changes_to_config()
+        return self
+
+    def begin_deletion(self, actor_id: str) -> "DeletionRecord":
+        """Begin the deferred deletion of ``actor_id`` (4.2); the record as
+        it is afterwards.
+
+        On an account with no deletion in flight it begins one: the
+        ``actor_delete_requested`` hooks are asked first and can refuse.
+        On a marked account it completes the begin (no hook that can refuse
+        is asked); on a complete begin or a gone row it changes nothing. A
+        step after the marker that faults is logged and the record then
+        reads as not complete: call it again, or let the finish complete it.
+
+        Raises:
+            DeferredDeletionNotConfigured: the setting is off; nothing changed.
+            DeletionRefused: an ``actor_delete_requested`` hook refused.
+            DeletionInProgress: another begin or finish holds the claim.
+            DbError: a strict read or the marker's first write faulted.
+        """
+        from ..actor import Actor
+        from ..db.exceptions import DeferredDeletionNotConfigured
+        from ..deletion import read_record
+        from ..deletion_finish import begin
+
+        config = self.get_config()
+        if not config.deferred_deletion:
+            raise DeferredDeletionNotConfigured()
+        actor = Actor(actor_id, config=config)  # closed: internal
+        if actor.id:
+            begin(actor, config=config, hooks=self.hooks)
+        return read_record(actor_id, config)
+
+    def finish_deletion(
+        self,
+        actor_id: str,
+        *,
+        progress: Callable[[], None] | None = None,
+        before_wipe: Callable[[str], None] | None = None,
+    ) -> "DeletionRecord":
+        """Finish the deletion of ``actor_id`` (4.2); the record (``GONE``).
+
+        Completes what begin left (never a hook of begin's), revokes the
+        tokens once more, calls ``before_wipe(actor_id)`` under the claim,
+        wipes the account with its row last, records the finish and runs
+        ``actor_deleted_complete``. Works with the setting off, on a
+        deletion that is not deferred, with the row already gone and on a
+        closed account whose marker is gone. A finished deletion is left as
+        it is.
+
+        ``progress`` is called during the wipe, at most once a second: on
+        DynamoDB inside the paced deletes and between attribute rows, on
+        PostgreSQL between the wipe's steps. Use it to renew the worker's
+        own claim; raise from it to stop. What ``progress`` or
+        ``before_wipe`` raises stops the finish before or during the wipe
+        and reaches the caller as raised; a later call continues.
+
+        Unlike ``actingweb.deletion_finish.finish_deletion(actor, ...)`` (the
+        one-call finisher HTTP ``DELETE`` uses without the setting, which
+        never wipes a deferred deletion), this works by id and requires a
+        deletion to have begun.
+
+        Raises:
+            DeletionNotBegun: the account is live and not being deleted.
+            DeletionInProgress: another finisher holds the claim
+                (``retry_after``).
+            DbError: a fault, also when the backend did not confirm the row
+                removal; call it again.
+        """
+        from ..deletion import read_record
+        from ..deletion_finish import finish_by_id
+
+        config = self.get_config()
+        finish_by_id(
+            actor_id,
+            config=config,
+            hooks=self.hooks,
+            progress=progress,
+            before_wipe=before_wipe,
+        )
+        return read_record(actor_id, config)
+
+    def complete_stalled_deletions(self, *, min_age_seconds: float = 300) -> list[str]:
+        """Complete the deferred begins that stopped after their marker
+        (4.2); the account ids whose begin is complete afterwards.
+
+        A begin whose ``actor_deletion_begun`` hook raised, or whose park or
+        token sweep faulted, has closed the account (``DELETE`` answered
+        204, a repeat is refused) but may never have started the worker.
+        This finds each such deletion that began at least
+        ``min_age_seconds`` ago and holds no claim, and begins it again:
+        the steps left run and ``actor_deletion_begun`` runs once more, so
+        the worker is started. No ``actor_delete_requested`` hook is asked.
+        Run it on a schedule (every few minutes is enough). It lists the
+        deletion markers in one read and reads the account of each stalled
+        begin.
+
+        Raises:
+            DeferredDeletionNotConfigured: the setting is off; nothing changed.
+            DbError: the markers could not be listed.
+        """
+        from ..db.exceptions import DeferredDeletionNotConfigured
+        from ..deletion_finish import complete_stalled_begins
+
+        config = self.get_config()
+        if not config.deferred_deletion:
+            raise DeferredDeletionNotConfigured()
+        return complete_stalled_begins(
+            config, self.hooks, min_age_seconds=min_age_seconds
+        )
+
+    def get_deletion_record(self, actor_id: str) -> "DeletionRecord":
+        """Where the deletion of ``actor_id`` stands (4.2): live, pending, in
+        progress, gone or unknown, decided by the account row first. For
+        in-process use; never serve it to a caller not authenticated for
+        the account."""
+        from ..deletion import read_record
+
+        return read_record(actor_id, self.get_config())
 
     def with_email_as_creator(self, enable: bool = True) -> "ActingWebApp":
         """Force email property as creator."""
@@ -1854,6 +2000,7 @@ class ActingWebApp:
             # values here gives builder > env > default.
             if self._indexed_properties is not None:
                 self._config.indexed_properties = self._indexed_properties
+            self._config.deferred_deletion = self._deferred_deletion
             if self._refresh_token_grace_period is not None:
                 self._config.refresh_token_grace_period = (
                     self._refresh_token_grace_period
@@ -1988,6 +2135,7 @@ class ActingWebApp:
         # re-laid, the checks below would read (and some write) data this
         # release misreads.
         self._check_store_layout_ready()
+        self._warn_deferred_deletion_without_worker()
         refusals: list[StoreNotReady] = []
         for check in (
             self._check_property_store_ready,
@@ -2087,6 +2235,25 @@ class ActingWebApp:
                 "with_indexed_properties([]) instead."
             )
         self._property_lookup_checked = True
+
+    def _warn_deferred_deletion_without_worker(self) -> None:
+        """With deferred deletion on and no ``actor_deletion_begun`` hook,
+        nothing starts a finish: one WARNING per process (4.2)."""
+        if getattr(self, "_deferred_deletion_warned", False):
+            return
+        if not self._deferred_deletion:
+            return
+        self._deferred_deletion_warned = True
+        if self.hooks.has_lifecycle_hooks("actor_deletion_begun"):
+            return
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "with_deferred_deletion() is on but no actor_deletion_begun hook "
+            "is registered: begun deletions wait until something calls "
+            "finish_deletion() (actingweb-deletions report lists them as "
+            "waiting)"
+        )
 
     def _check_unique_creator_ready(self) -> None:
         if getattr(self, "_unique_creator_checked", False):

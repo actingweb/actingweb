@@ -820,3 +820,32 @@ def test_the_real_lease_keeper_stops_a_paced_delete_whose_lease_was_taken(
         assert _left(db, side) == NAMES[10:]
     finally:
         deletion.clear_actor_tombstone(owner, config)
+
+
+def test_a_callers_exception_leaves_the_block_as_raised(
+    partition: tuple[Any, str],
+) -> None:
+    """thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md
+    (finding 14, AC-98): an exception the caller's hook raises that is no
+    ``DbError`` stops a paced batch and a range read and leaves the block as
+    the exception raised, not folded into a ``DbError``."""
+
+    class Stop(Exception):
+        pass
+
+    db, side = partition
+
+    def stop() -> None:
+        raise Stop()
+
+    with pytest.raises(Stop), pacing.progress_hook(stop):
+        db.batch_delete(actor_id=side, names=NAMES)
+    with pytest.raises(Stop), pacing.progress_hook(stop):
+        db.get_range(actor_id=side, lower="pace/", upper="pace0")
+    # A fold that turns the stop into a DbError, or swallows it, still
+    # leaves the block as the stop.
+    with pytest.raises(Stop), pacing.progress_hook(stop):
+        try:
+            db.get_range(actor_id=side, lower="pace/", upper="pace0")
+        except DbError:
+            pass  # folds DbError: the test's own fold

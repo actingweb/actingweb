@@ -127,6 +127,7 @@ from actingweb.db.creator_rules import (
     UNIQUE_INDEX_PREDICATE,
     dup_value,
     is_exempt,
+    is_parked,
     is_reserved,
     is_system_actor,
     normalise_creator,
@@ -169,6 +170,10 @@ class Report:
     # ``#dup-`` rename): a legacy or restored row, never recorded
     # (informational, not part of ``clean``)
     reserved: list[tuple[str, str]] = field(default_factory=list)
+    # (actor_id, creator): a closed account, its creator parked by a
+    # deletion's begin (4.2); its finish removes it (informational, not
+    # part of ``clean``)
+    closed: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def groups(self) -> dict[str, list[str]]:
@@ -272,6 +277,16 @@ def _postgresql_collect(only: str | None, report: Report) -> None:
                 (DUP_MARKER,),
             )
             report.dup_actors = [str(r[0]) for r in cur.fetchall()]
+            # Closed accounts (4.2): listed, never grouped.
+            cur.execute(
+                "SELECT id, creator FROM actors WHERE creator LIKE %s ORDER BY id",
+                ("#closed-%",),
+            )
+            report.closed = [
+                (str(i), str(c))
+                for i, c in cur.fetchall()
+                if is_parked(c) and _wanted(str(c), only)
+            ]
             report.exact, report.case_only = exact, case_only
             ids = sorted(
                 {i for g in (*exact.values(), *case_only.values()) for i in g}
@@ -300,6 +315,11 @@ def _group_in_memory(rows: dict[str, str], only: str | None, report: Report) -> 
         if DUP_MARKER in creator:
             report.dup_actors.append(actor_id)
             continue
+        if is_parked(creator):
+            # A closed account: nothing to rename, its finish removes it.
+            if _wanted(creator, only):
+                report.closed.append((actor_id, creator))
+            continue
         if is_reserved(creator):
             # Never grouped: resolve would record it (#meta#backfill is the
             # backfill-complete item's key).
@@ -321,6 +341,7 @@ def _group_in_memory(rows: dict[str, str], only: str | None, report: Report) -> 
     }
     report.dup_actors.sort()
     report.reserved.sort()
+    report.closed.sort()
     grouped = {i for g in report.groups.values() for i in g}
     report.unnormalised = sorted(
         (i, c)
@@ -528,6 +549,11 @@ def print_report(report: Report) -> None:
             f"reserved creator id={actor_id} creator={creator!r} "
             "(never recorded; nothing can sign in with it; rename or delete it)"
         )
+    for actor_id, creator in report.closed:
+        logger.info(
+            f"closed account id={actor_id} creator={creator!r} "
+            "(closed, waiting for its finish)"
+        )
     for actor_id, email in report.default_creator:
         logger.info(
             f"default creator id={actor_id} email={email!r} "
@@ -539,7 +565,7 @@ def print_report(report: Report) -> None:
         f"orphans={len(report.orphans)} unrecorded={len(report.unrecorded)} "
         f"capitals={len(report.unnormalised)} "
         f"default_creator={len(report.default_creator)} "
-        f"reserved={len(report.reserved)}"
+        f"reserved={len(report.reserved)} closed={len(report.closed)}"
     )
 
 
@@ -613,7 +639,7 @@ def _rename(config: Any, actor_id: str, target: str) -> bool:
     if any(r.get("id") != actor_id and r.get("creator") == target for r in rows):
         logger.error(f"rename target {target!r} for {actor_id} is taken; skipped")
         return False
-    actor = Actor(config=config)
+    actor = Actor(config=config)  # closed: internal
     if not actor.get(actor_id=actor_id) or not actor.store:
         logger.error(f"actor {actor_id} is gone; skipped")
         return False
@@ -1171,7 +1197,7 @@ def move_default_creator(config: Any, actor_id: str, email: str) -> str:
         for row in held if isinstance(held, list) else []:
             if row.get("id") != actor_id:
                 return f"held by {row.get('id')}"
-    actor = Actor(config=rename_config)
+    actor = Actor(config=rename_config)  # closed: checked
     if not actor.get(actor_id=actor_id) or actor.creator != DEFAULT_CREATOR:
         return "skipped"  # gone, or moved since the listing
     stored = actor.store.email if actor.store is not None else None

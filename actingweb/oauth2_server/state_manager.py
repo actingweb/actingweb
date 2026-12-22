@@ -224,7 +224,9 @@ class OAuth2StateManager:
             ensure_oauth2_system_actor(self.config)
 
             # Load the system actor
-            sys_actor = actor_module.Actor(OAUTH2_SYSTEM_ACTOR, config=self.config)
+            sys_actor = actor_module.Actor(
+                OAUTH2_SYSTEM_ACTOR, config=self.config
+            )  # closed: internal
 
             # Try to get existing key from system actor properties
             try:

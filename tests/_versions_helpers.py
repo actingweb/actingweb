@@ -73,6 +73,22 @@ def stored(config: Any, actor_id: str, name: str) -> str | None:
 
 
 @contextlib.contextmanager
+def slow_clock(minutes: float) -> Iterator[None]:
+    """Takes inside the block mint ids from a clock ``minutes`` behind.
+
+    ``new_gen`` is a module global of ``actingweb.versions``, so it is
+    patched for the block (every store), not for one store: wrap one take."""
+    import secrets
+    import time
+
+    def behind() -> str:
+        return f"{int((time.time() - minutes * 60) * 1000):013d}-{secrets.token_hex(8)}"
+
+    with patch("actingweb.versions.new_gen", behind):
+        yield
+
+
+@contextlib.contextmanager
 def property_fault(
     config: Any, method: str, matches: Callable[..., bool] | None = None
 ) -> Iterator[list[int]]:

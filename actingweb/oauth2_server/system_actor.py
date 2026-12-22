@@ -48,7 +48,9 @@ def ensure_oauth2_system_actor(config: "config_class.Config") -> str:
 
     try:
         # Check if system actor already exists
-        sys_actor = actor_module.Actor(OAUTH2_SYSTEM_ACTOR, config=config)
+        sys_actor = actor_module.Actor(
+            OAUTH2_SYSTEM_ACTOR, config=config
+        )  # closed: internal
 
         if not sys_actor.actor:
             # Actor doesn't exist, create it
@@ -75,7 +77,9 @@ def ensure_oauth2_system_actor(config: "config_class.Config") -> str:
                     created = False
                 if created:
                     logger.info(f"Created OAuth2 system actor: {OAUTH2_SYSTEM_ACTOR}")
-                elif actor_module.Actor(OAUTH2_SYSTEM_ACTOR, config=config).actor:
+                elif actor_module.Actor(
+                    OAUTH2_SYSTEM_ACTOR, config=config
+                ).actor:  # closed: internal
                     # Another process created it between the check and here.
                     logger.debug("OAuth2 system actor was created by another process")
                 else:

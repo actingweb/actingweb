@@ -177,6 +177,11 @@ class CallbacksHandler(base_handler.BaseHandler):
             return None
         auth_obj = auth_result.auth_obj
         code = auth_obj.response["code"]
+        if getattr(auth_obj, "closed", False) is True:
+            # Closed (4.2): 403, with or without a credential.
+            if self.response:
+                self.response.set_status(403, "Forbidden")
+            return None
         if code == 200 and auth_obj.acl["authenticated"]:
             return auth_result
         headers = getattr(self.request, "headers", None) or {}
@@ -419,10 +424,17 @@ class CallbacksHandler(base_handler.BaseHandler):
             if self.response:
                 self.response.set_status(413, "Payload Too Large")
             return
-        myself = Actor(actor_id, config=self.config)
+        from ..db.creator_rules import is_parked
+
+        myself = Actor(actor_id, config=self.config)  # closed: checked
         if not myself.id:
             if self.response:
                 self.response.set_status(404, "Actor not found")
+            return
+        if is_parked(myself.creator):
+            # Closed (4.2): the hook is not called.
+            if self.response:
+                self.response.set_status(403, "Forbidden")
             return
         actor_interface = self._get_actor_interface(myself)
         if not actor_interface or self.hooks is None:

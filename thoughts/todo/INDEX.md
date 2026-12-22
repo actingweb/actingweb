@@ -52,6 +52,18 @@ before it is planned.
 after the tag that changes the library. Nothing here is scheduled for a
 patch; what follows is the minor after 4.1.
 
+**Owner's pick, 2026-12-20:** the minor after 4.1 is
+`features/2026-12-20-deferred-deletion-and-version-cutoff.md`: a
+consumer's inbound report (deferred account deletion, version removal up
+to a cut-off; triaged in
+`research/2026-12-20-deferred-deletion-and-version-cutoff.md`; planned in
+`plans/2026-12-21-deferred-deletion-and-version-cutoff.md`) together with
+[deletion-cleanup-across-processes](deletion-cleanup-across-processes.md).
+The attribute rows of step 2 and `take_many` were picked with it on
+2026-12-20 and taken out again on 2026-12-21: the consumer's worker runs
+for minutes and needs neither, so both stay candidates below. The other
+candidates of step 2 were not weighed.
+
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves
@@ -126,7 +138,7 @@ present.
 | [Outbound callbacks: back-off, a per-peer breaker, payload limits](outbound-callback-backpressure.md) | A publisher stops spending the timeouts on a subscriber that keeps failing, backs off on 429 and 503, and bounds sends per process | Filed 2026-11-15 by `spec-1-5` Phase 4 (concurrent delivery, `FanOutManager` removed); optional in specification 1.5 |
 | [Subscription subscriber: recover cleanly from a store fault](subscription-subscriber-fault-hardening.md) | A subscriber that faulted mid-callback re-applies only what it has not applied, records the callbacks that finished, and a quiet subscription recovers without waiting for its next change | Filed 2026-10-29 when 4.0 made the publisher side spec-conformant (plan entry 32). Beyond the spec's minimum; a re-applied `append` can use 4.0's `ListProperty.append_once()` once each diff carries a stable key |
 | [Promote `chain_id` to a top-level attribute with a GSI on DynamoDB](dynamodb-chain-id-gsi.md) | Makes SPA logout and revoke a query by chain instead of a scan of the two shared token buckets, so their cost stops growing with the number of live sessions | Raised by the PR #153 review; 3.15.1 accepted the scan (42 rows, about 3 RCU per call) with a WARNING at 1,000 rows per bucket. Trigger: that WARNING firing, or a partition projected past about 2,000 rows |
-| [Application cleanup when another process finishes a deletion](deletion-cleanup-across-processes.md) | `actor_deleted` can hand `actor_deleted_complete` what it read, and a cleanup job can tell a finished deletion from a pending one | A consumer's report on 4.0.0rc2; additive. Both halves need a design: the tombstone field, and a deletion record defined against the actor row (a first design was dropped from the rc3 plan) |
+| [Application cleanup when another process finishes a deletion](deletion-cleanup-across-processes.md) | `actor_deleted` can hand `actor_deleted_complete` what it read, and a cleanup job can tell a finished deletion from a pending one | A consumer's report on 4.0.0rc2; additive. The deletion record half is delivered by `plans/2026-12-21-deferred-deletion-and-version-cutoff.md` (`get_deletion_record`); the tombstone field half still needs a design (that plan decided no value passes between the two hooks) |
 | [An `async def` hook run from synchronous code loses the tasks started on its loop](async-hooks-in-sync-context-lose-loop-tasks.md) | An async hook on Flask delivers the callbacks of its writes, and keeps its subscription data hooks and a permission change's notification, as a synchronous one does | Found 2026-11-30 reviewing the rc6 plan, which documents the limit. A first fix was withdrawn: it froze the caller's loop on FastAPI's sync-called path. The file carries the constraints; read them before designing |
 | [Own-host callbacks can exhaust the handler pool under concurrent writes](subscriber-gap-timeout-logged-while-in-step.md) | Concurrent writes to one publisher with same-host subscribers do not hold every handler thread waiting for each other | Compared with 3.15.1 on 2026-11-30: not a regression. The two misleading log lines were corrected by the rc6 plan; the mechanism behind them needs a design |
 | [`output_schema` on `action_hook` never reaches MCP](action-hook-output-schema-not-visible-to-mcp.md) | Closes an ergonomic trap: an author who declares `output_schema=` or annotates a `TypedDict` return reasonably believes their MCP tool advertises `outputSchema`, and it does not | Merging the two metadata paths **by default** would newly advertise `outputSchema` for every TypedDict-annotated tool and break the ones that return no `structuredContent`, so it is not an independent decision. Decide it with the structuredContent research (`thoughts/research/2026-08-03-structuredcontent-promotion-drops-tool-text.md`, option C), not on its own |

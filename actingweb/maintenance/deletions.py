@@ -17,8 +17,17 @@ Subcommands (dry run unless ``--apply``):
     row is gone but whose wipe never recorded its end (``unfinished``: client
     index rows may remain). Exit 0 when nothing is stalled, legacy or
     unfinished, 1 otherwise, 2 when the tombstone store cannot be read.
+    A deferred deletion (4.2, ``with_deferred_deletion()``) whose begin is
+    complete is ``waiting`` for the application's worker, printed with its
+    ``begun_at``; it does not make the exit 1 unless ``--max-wait SECONDS``
+    is given and it has waited longer. One whose begin is not complete is
+    ``stalled``.
 ``resume [ACTOR_ID] [--apply]``
     Finish the stalled and unfinished ones (a legacy one only when named).
+    A deferred deletion, waiting or stalled, is skipped unless its id is
+    named: the application's worker finishes it (with its ``before_wipe``);
+    named, it is wiped here without hooks. Skipped ones do not make the
+    exit 1.
     Fires **no** application hooks: the finished actor ids are printed as
     their own list, so the application's ``actor_deleted_complete`` cleanup
     can be run for them. Peers are notified as each tombstone recorded
@@ -28,7 +37,8 @@ Subcommands (dry run unless ``--apply``):
     reaps them with its native TTL). Dry run: exit 1 when there is work.
 ``clear ACTOR_ID [--apply]``
     Remove the tombstone of a live actor the operator judges stray (confirmed
-    with a strict read).
+    with a strict read). Refused for a closed account (its creator parked)
+    and for a deferred deletion's marker.
 
 Run it with the same environment as the application (``DATABASE_BACKEND``,
 the database prefix, credentials, ``INDEXED_PROPERTIES``), and pass
@@ -62,6 +72,9 @@ logger = logging.getLogger(__name__)
 PROG = "actingweb-deletions"
 
 STALLED = "stalled"
+# A deferred deletion whose begin is complete (4.2): the application's worker
+# finishes it.
+WAITING = "waiting"
 IN_PROGRESS = "in progress"
 LEGACY = "legacy, review"
 UNFINISHED = "unfinished"
@@ -138,12 +151,19 @@ def scan(config: Any, only: str | None = None) -> list[Finding]:
             if not only:
                 # The bucket listing returns expired rows (both backends);
                 # the point read hides them as every other path does, so an
-                # expired legacy tombstone is not reported for ever.
-                _, fresh = deletion.read_tombstone(actor_id, config)
-                if fresh is None:
-                    continue
-                data = fresh
-                finished = bool(data.get("finished_at"))
+                # expired legacy tombstone is not reported for ever. An
+                # unfinished deferred marker carries no TTL (4.2): with many
+                # waiting deletions the second read is skipped.
+                if not (
+                    data.get("deferred")
+                    and deletion.is_resumable(data)
+                    and not finished
+                ):
+                    _, fresh = deletion.read_tombstone(actor_id, config)
+                    if fresh is None:
+                        continue
+                    data = fresh
+                    finished = bool(data.get("finished_at"))
             row = actors.get(actor_id=actor_id)
         except DbError as e:  # folds DbError: reported, exit 2
             raise StoreUnavailable(f"cannot read actor {actor_id}: {e}") from e
@@ -170,6 +190,8 @@ def scan(config: Any, only: str | None = None) -> list[Finding]:
             state = LEGACY
         elif deletion.lease_remaining(data) > 0:
             state = IN_PROGRESS
+        elif data.get("deferred") and data.get("begin_complete"):
+            state = WAITING
         else:
             state = STALLED
         findings.append(
@@ -183,16 +205,40 @@ def _print(findings: list[Finding]) -> None:
         print("No unfinished deletions.")
         return
     for f in findings:
+        begun = f.data.get("begun_at")
         print(
             f"{f.actor_id}\t{f.state}\treason={f.reason or '-'}\t"
             f"deleted_at={f.deleted_at or '-'}"
+            + (f"\tbegun_at={begun}" if f.data.get("deferred") else "")
         )
+
+
+def _waited(finding: Finding) -> float | None:
+    """Seconds since a deferred deletion began; None when unknown."""
+    from actingweb import deletion
+
+    begun = deletion._parse_time(finding.data.get("begun_at"))  # pyright: ignore[reportPrivateUsage]
+    if begun is None:
+        return None
+    return (deletion._now() - begun).total_seconds()  # pyright: ignore[reportPrivateUsage]
 
 
 def cmd_report(args: argparse.Namespace) -> int:
     findings = scan(make_config(args), args.actor_id)
     _print(findings)
-    return 1 if any(f.state != IN_PROGRESS for f in findings) else 0
+    max_wait = getattr(args, "max_wait", None)
+    overdue = [
+        f
+        for f in findings
+        if f.state == WAITING
+        and max_wait is not None
+        and (_waited(f) is None or (_waited(f) or 0) > max_wait)
+    ]
+    for f in overdue:
+        print(f"{f.actor_id}: waiting longer than {max_wait:g} s")
+    if overdue:
+        return 1
+    return 1 if any(f.state not in (IN_PROGRESS, WAITING) for f in findings) else 0
 
 
 def _finish_one(config: Any, finding: Finding, notify_peers: bool) -> None:
@@ -224,32 +270,38 @@ def _finish_one(config: Any, finding: Finding, notify_peers: bool) -> None:
         if now[0].state != UNFINISHED:
             raise ChangedSinceScan(finding.actor_id, now[0].state)
         finding = now[0]
-        from actingweb.oauth2 import _delete_actor_clients
-        from actingweb.subscription import (
-            delete_actor_diffs_and_suspensions,
-            delete_actor_subscription_rows,
-        )
+        # What can remain with the row gone, removed by actor id (the same
+        # core finish_deletion uses, 4.2): subscription rows and diffs a
+        # peer created after the last wipe, suspensions a faulted wipe left,
+        # the client index rows the tombstone recorded and the version
+        # history. A fault leaves the deletion unfinished for the next run.
+        from actingweb.deletion_finish import finish_row_gone
 
-        delete_actor_subscription_rows(finding.actor_id, config)
-        delete_actor_diffs_and_suspensions(finding.actor_id, config)
-
-        ids = finding.data.get("client_ids")
-        _delete_actor_clients(
-            config,
-            finding.actor_id,
-            [str(c) for c in ids] if isinstance(ids, list) else [],
-            actor_deleted=True,
-        )
-        # Version history (4.1): what a take that raced the delete, or a
-        # delete that faulted after its row went, left. A fault leaves the
-        # deletion unfinished for the next run.
-        from actingweb.versions import VersionStore
-
-        VersionStore(finding.actor_id, config).purge()
+        finish_row_gone(finding.actor_id, config, finding.data)
         deletion.mark_finished(finding.actor_id, config, None)
         _confirm_finished(config, finding.actor_id, own_lease=None)
         return
-    target = actor_module.Actor(actor_id=finding.actor_id, config=config)
+    if finding.data.get("deferred"):
+        # Named (4.2): wiped here, without the application's hooks or its
+        # before_wipe, through the same core as finish_deletion.
+        from actingweb.deletion_finish import finish_by_id
+
+        leases_d: list[str] = []
+        finish_by_id(
+            finding.actor_id,
+            config=config,
+            hooks=None,
+            origin="operator",
+            notify_peers=notify_peers,
+            on_lease=leases_d.append,
+        )
+        _confirm_finished(
+            config, finding.actor_id, own_lease=leases_d[-1] if leases_d else None
+        )
+        return
+    target = actor_module.Actor(
+        actor_id=finding.actor_id, config=config
+    )  # closed: internal
     if not target.id:
         raise DbError("actor read", finding.actor_id)
     leases: list[str] = []
@@ -293,16 +345,39 @@ def _confirm_finished(config: Any, actor_id: str, *, own_lease: str | None) -> N
 def cmd_resume(args: argparse.Namespace) -> int:
     config = make_config(args)
     findings = scan(config, args.actor_id)
+    # A deferred deletion is the application's worker's to finish (4.2),
+    # unless the operator names it.
+    deferred = [
+        f
+        for f in findings
+        if f.data.get("deferred")
+        and f.state in (STALLED, WAITING)
+        and not args.actor_id
+    ]
     todo = [
         f
         for f in findings
-        if f.state in (STALLED, UNFINISHED) or (f.state == LEGACY and args.actor_id)
+        if f not in deferred
+        and (
+            f.state in (STALLED, UNFINISHED, WAITING)
+            or (f.state == LEGACY and args.actor_id)
+        )
     ]
+    for f in deferred:
+        how = (
+            "the application completes its begin through `complete_stalled_deletions`"
+            if f.state == STALLED
+            else "the application's worker finishes it through `finish_deletion`"
+        )
+        print(
+            f"skipping {f.actor_id} ({f.state}; deferred: {how}; name the id "
+            "to wipe it without hooks)"
+        )
     if not args.apply:
         for f in todo:
             print(f"would finish {f.actor_id} ({f.state})")
         for f in findings:
-            if f not in todo:
+            if f not in todo and f not in deferred:
                 print(f"skipping {f.actor_id} ({f.state})")
         print(f"Dry run: would finish {len(todo)}. Re-run with --apply.")
         return 1 if todo else 0
@@ -348,7 +423,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
         )
         for actor_id in finished:
             print(actor_id)
-    remaining = [f for f in findings if f not in todo and f.state != IN_PROGRESS]
+    remaining = [
+        f
+        for f in findings
+        if f not in todo and f not in deferred and f.state != IN_PROGRESS
+    ]
     return 1 if failed or remaining else 0
 
 
@@ -373,6 +452,19 @@ def cmd_clear(args: argparse.Namespace) -> int:
 
     config = make_config(args)
     findings = scan(config, args.actor_id)
+    if findings and findings[0].data.get("deferred"):
+        print(
+            f"{args.actor_id}: a deferred deletion ({findings[0].state}); not "
+            "cleared: its account is closed or about to be, and the "
+            "application's worker finishes it"
+        )
+        return 1
+    if _is_parked_row(config, args.actor_id):
+        print(
+            f"{args.actor_id}: a closed account (its creator is parked); not "
+            "cleared: finish its deletion instead"
+        )
+        return 1
     if not findings:
         print(f"{args.actor_id}: no tombstone on a live actor; nothing to clear")
         return 0
@@ -386,6 +478,17 @@ def cmd_clear(args: argparse.Namespace) -> int:
         return 1
     print(f"{args.actor_id}: tombstone cleared")
     return 0
+
+
+def _is_parked_row(config: Any, actor_id: str) -> bool:
+    from actingweb.db import get_actor
+    from actingweb.db.creator_rules import is_parked
+
+    try:
+        row = get_actor(config).get(actor_id=actor_id)
+    except DbError as e:  # folds DbError: reported, exit 2
+        raise StoreUnavailable(f"cannot read actor {actor_id}: {e}") from e
+    return row is not None and is_parked(row.get("creator"))
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -404,6 +507,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rep = sub.add_parser("report", help="list unfinished deletions")
     rep.add_argument("actor_id", nargs="?", default=None)
+    rep.add_argument(
+        "--max-wait",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="exit 1 when a deferred deletion has waited longer than this",
+    )
     common(rep)
 
     res = sub.add_parser("resume", help="finish stalled deletions")

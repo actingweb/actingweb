@@ -1122,3 +1122,69 @@ class TestStrictOnABackendWithoutIt:
                 is False
             )
         assert calls == ["row"]
+
+
+class TestClearTtl:
+    """4.2: the wrapper's ``clear_ttl`` (AC-106)."""
+
+    def test_the_wrapper_clears_a_ttl(self) -> None:
+        """AC-106: a row with a TTL; the call; the row still reads after the
+        old deadline."""
+        from unittest.mock import patch
+
+        from actingweb import attribute
+        from actingweb.db import get_attribute
+        from tests._adoption_helpers import (
+            aid,
+            create_core_actor,
+            make_config,
+            uuid_email,
+        )
+
+        config = make_config()
+        actor_id = aid(create_core_actor(config, uuid_email()))
+        attrs = attribute.Attributes(
+            actor_id=actor_id, bucket="ttl_test", config=config
+        )
+        assert attrs.set_attr(name="row", data={"v": 1}, ttl_seconds=60)
+        assert attrs.conditional_update_attr(
+            name="row", old_data={"v": 1}, new_data={"v": 2}, clear_ttl=True
+        )
+        later = time.time() + 3 * 86400
+        with patch.object(time, "time", return_value=later):
+            row = get_attribute(config).get_attr_strict(
+                actor_id=actor_id, bucket="ttl_test", name="row"
+            )
+        assert row is not None and row["data"] == {"v": 2}
+
+    def test_a_backend_without_the_keyword_is_not_passed_it(self) -> None:
+        """A backend written before the keyword keeps working for a caller
+        that does not ask for it, and is told what to add when one does."""
+        from actingweb import attribute
+
+        calls: list[dict[str, Any]] = []
+
+        class OldBackend:
+            def conditional_update_attr(
+                self,
+                actor_id: Any = None,
+                bucket: Any = None,
+                name: Any = None,
+                old_data: Any = None,
+                new_data: Any = None,
+                timestamp: Any = None,
+            ) -> bool:
+                calls.append({"name": name})
+                return True
+
+        attrs = attribute.Attributes.__new__(attribute.Attributes)
+        attrs.actor_id = "a1"
+        attrs.bucket = "b"
+        attrs.dbprop = OldBackend()  # type: ignore[assignment]
+        attrs.data = {}
+        assert attrs.conditional_update_attr(name="n", old_data=1, new_data=2)
+        assert calls == [{"name": "n"}]
+        with pytest.raises(TypeError, match="clear_ttl"):
+            attrs.conditional_update_attr(
+                name="n", old_data=1, new_data=2, clear_ttl=True
+            )

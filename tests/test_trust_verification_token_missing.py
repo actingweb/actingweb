@@ -28,6 +28,7 @@ def _streamed(response: MagicMock) -> MagicMock:
 
 def _actor_for_verify() -> Actor:
     actor = Actor.__new__(Actor)
+    actor.creator = None
     actor.id = "actor-1"
     actor.config = MagicMock()
     return actor

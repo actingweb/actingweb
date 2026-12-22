@@ -1520,10 +1520,13 @@ class OAuth2EndpointsHandler(BaseHandler):
         """
         try:
             from .. import actor as actor_module
+            from ..db.creator_rules import is_parked
 
-            actor = actor_module.Actor(actor_id=actor_id, config=self.config)
-            if not actor.id or not actor.store:
-                return
+            actor = actor_module.Actor(
+                actor_id=actor_id, config=self.config
+            )  # closed: checked
+            if not actor.id or not actor.store or is_parked(actor.creator):
+                return  # a closed account's tokens go with its finish (4.2)
 
             if actor.store.oauth_token:
                 # Clear all credential fields written on login (oauth_session.py).

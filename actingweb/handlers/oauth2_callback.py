@@ -565,12 +565,23 @@ class OAuth2CallbackHandler(BaseHandler):
         if actor_id:
             # Try to use the existing actor from the state parameter
             from .. import actor as actor_module
+            from ..db.creator_rules import is_parked
 
             try:
-                actor_instance = actor_module.Actor(config=self.config)
+                actor_instance = actor_module.Actor(
+                    config=self.config
+                )  # closed: checked
                 if not actor_instance.get(actor_id):
                     logger.warning(
                         f"Actor {actor_id} from state not found, will lookup/create by identifier"
+                    )
+                    actor_instance = None
+                elif is_parked(actor_instance.creator):
+                    # Closed (4.2): its address is free, so the sign-in
+                    # resolves by identifier and never reaches this actor.
+                    logger.info(
+                        f"Actor {actor_id} from state is closed (deletion begun); "
+                        "will lookup/create by identifier"
                     )
                     actor_instance = None
                 else:
@@ -593,15 +604,15 @@ class OAuth2CallbackHandler(BaseHandler):
                             # MCP authorization - clear error message
                             return self.error_response(
                                 403,
-                                f"You cannot authorize MCP access to an actor that doesn't belong to you. "
-                                f"You authenticated as '{identifier}' but this actor belongs to '{actor_instance.creator}'.",
+                                "You cannot authorize MCP access to an actor that doesn't belong to you. "
+                                f"You authenticated as '{identifier}', and this actor belongs to another account.",
                             )
                         else:
                             # Web login - potential session fixation attack
                             return self.error_response(
                                 403,
                                 f"Authentication failed: You authenticated as '{identifier}' but attempted to "
-                                f"access an actor belonging to '{actor_instance.creator}'. Please log in with the correct account.",
+                                "access an actor belonging to another account. Please log in with the correct account.",
                             )
 
                     # A state-selected actor skips

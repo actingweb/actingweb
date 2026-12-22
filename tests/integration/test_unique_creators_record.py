@@ -297,3 +297,27 @@ def test_previous_is_released_for_an_exempt_creator(
         assert _record_of(previous) is None
     else:
         assert "previous outcome=not-this-actor" in logs.text
+
+
+def test_report_labels_a_closed_account(fresh_store: Any, logs: Any) -> None:
+    """4.2 (deferred deletion): a parked creator is a closed account
+    waiting for its finish, not a reserved value to rename or delete, and
+    it keeps neither ``report`` nor ``enable`` from finishing."""
+    from actingweb.db.creator_rules import parked_value
+
+    creator = parked_value()
+    actor_id = raw_actor(creator)
+    raw_actor(_email())
+    assert unique_creators.main(["report"]) == 0
+    assert (
+        f"closed account id={actor_id} creator={creator!r} "
+        "(closed, waiting for its finish)"
+    ) in logs.text
+    assert "rename or delete it" not in logs.text
+    assert "closed=1" in logs.text
+    assert unique_creators.main(["enable", "--apply"]) == 0
+    logs.clear()
+    assert unique_creators.main(["report"]) == 0
+    assert "unrecorded actor" not in logs.text
+    if DYNAMODB:
+        assert _record_of(creator) is None

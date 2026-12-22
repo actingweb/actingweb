@@ -569,6 +569,20 @@ class TestSpaCorsOrigins:
 
         assert app._unique_creator is True
 
+    def test_with_deferred_deletion(self):
+        """4.2: off by default; reaches the config built before and after."""
+        with patch.object(ActingWebApp, "_initialize_permission_system"):
+            app = ActingWebApp(aw_type="urn:actingweb:test:deferred")
+        assert app.get_config().deferred_deletion is False
+        app.with_deferred_deletion()
+        assert app.get_config().deferred_deletion is True
+        with patch.object(ActingWebApp, "_initialize_permission_system"):
+            fresh = ActingWebApp(aw_type="urn:actingweb:test:deferred2")
+        fresh.with_deferred_deletion()
+        assert fresh.get_config().deferred_deletion is True
+        fresh.with_deferred_deletion(False)
+        assert fresh.get_config().deferred_deletion is False
+
     def test_with_email_as_creator(self):
         """Test with_email_as_creator enables email as creator."""
         with patch.object(ActingWebApp, "_initialize_permission_system"):

@@ -15,6 +15,7 @@ from pynamodb.constants import PAY_PER_REQUEST_BILLING_MODE
 from pynamodb.exceptions import DeleteError, DoesNotExist, PutError, UpdateError
 from pynamodb.models import Model
 
+from actingweb import pacing
 from actingweb.db.dynamodb._ensure import ensure_table
 from actingweb.db.exceptions import AttributeKeyCollision, DbError, require_json
 from actingweb.db.utils import mask_row_name
@@ -962,6 +963,10 @@ class DbAttribute:
                 if t.bucket != bucket:
                     continue
                 t.delete()
+                # An account wipe's finisher renews its claim here (4.2).
+                pacing.report_progress()
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress, a stop)
         except Exception as e:
             raise DbError("attribute delete_bucket") from e
         return True
@@ -1123,6 +1128,10 @@ class DbAttributeBucketList:
         try:
             for t in Attribute.query(actor_id, attributes_to_get=_KEY_FIELDS):
                 t.delete()
+                # An account wipe's finisher renews its claim here (4.2).
+                pacing.report_progress()
+        except DbError:
+            raise  # a progress hook's own (DeletionInProgress, a stop)
         except Exception as e:
             raise DbError("attribute bucket list delete") from e
         return True

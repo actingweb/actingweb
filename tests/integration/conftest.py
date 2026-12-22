@@ -1551,6 +1551,48 @@ def remote_store_verifier():
     return RemoteStoreVerifier()
 
 
+# Outside the 10-port block each worker takes from 5555 (port_offset).
+BASE_DEFERRED_PORT = 5755
+
+
+@pytest.fixture(scope="session")
+def deferred_app(docker_services, setup_database, worker_info):  # pylint: disable=unused-argument
+    """A test harness with ``with_deferred_deletion()`` on its own worker
+    port (4.2); returns ``(url, aw_app)``."""
+    from threading import Thread
+
+    import uvicorn
+
+    from .test_harness import create_test_app
+
+    port = BASE_DEFERRED_PORT + worker_info["port_offset"]
+    url = f"http://{TEST_APP_HOST}:{port}"
+    fastapi_app, aw_app = create_test_app(
+        fqdn=f"{TEST_APP_HOST}:{port}",
+        proto="http://",
+        enable_oauth=False,
+        enable_mcp=False,
+        enable_devtest=True,
+        deferred_deletion=True,
+    )
+    Thread(
+        target=lambda: uvicorn.run(
+            fastapi_app, host="0.0.0.0", port=port, log_level="error"
+        ),
+        daemon=True,
+    ).start()
+    for _ in range(30):
+        try:
+            if requests.get(f"{url}/", timeout=2).status_code in [200, 404]:
+                break
+        except requests.exceptions.ConnectionError:
+            pass
+        time.sleep(0.5)
+    else:
+        raise RuntimeError(f"Deferred-deletion app failed to start on port {port}")
+    return url, aw_app
+
+
 @pytest.fixture(scope="session")
 def closed_factory_app(docker_services, setup_database, worker_info):  # pylint: disable=unused-argument
     """A test harness with ``with_open_factory(False)`` on its own worker port."""

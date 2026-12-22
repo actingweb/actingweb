@@ -24,7 +24,10 @@ The WWW Handler is automatically enabled when you configure your ActingWeb appli
 
 This creates several web endpoints:
 
-- ``/<actor_id>/www`` - Actor dashboard
+- ``/<actor_id>/www`` - Actor dashboard; ``DELETE`` on it (4.2) deletes
+  the account as ``DELETE /<actor_id>`` does, so a page's delete button
+  stays where a browser signed in with basic auth sends its credentials.
+  A cross-site request is refused.
 - ``/<actor_id>/www/properties`` - Property management
 - ``/<actor_id>/www/properties/<name>`` - Individual property editing
 - ``/<actor_id>/www/trust`` - Trust relationship management

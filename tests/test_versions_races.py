@@ -267,7 +267,7 @@ class TestCreateRace:
         other: list[Actor] = []
         started: list[bool] = []
 
-        def raced(self: VersionStore) -> int:
+        def raced(self: VersionStore, **kwargs: Any) -> int:
             if self.actor_id == actor_id and not started:
                 started.append(True)
                 if Actor(actor_id=actor_id, config=config).id is None:
@@ -280,7 +280,7 @@ class TestCreateRace:
                     )
                     VersionStore(actor_id, config).property("p").take("live")
                     other.append(winner)
-            return real(self)
+            return real(self, **kwargs)
 
         with patch.object(VersionStore, "purge", raced):
             mine = Actor(config=config)

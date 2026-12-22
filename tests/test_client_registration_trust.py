@@ -41,6 +41,7 @@ class _Actor:
         self.id = actor_id
         self.config = config
         self.actor = {"id": actor_id}
+        self.creator: str | None = None
         self.store: dict[str, Any] = {}
 
 

@@ -57,12 +57,14 @@ import datetime
 import logging
 import math
 import secrets
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from .constants import (
     DELETED_ACTORS_BUCKET,
     DELETED_ACTORS_STORE,
+    DELETION_BEGIN_TAIL_RETRY,
     DELETION_LEASE,
     DELETION_TOMBSTONE_TTL,
 )
@@ -82,6 +84,9 @@ __all__ = [
     "read_tombstone",
     "is_resumable",
     "lease_remaining",
+    "DeletionState",
+    "DeletionRecord",
+    "read_record",
 ]
 
 
@@ -315,6 +320,25 @@ def lease_remaining(
     return max(0, math.ceil(left))
 
 
+def retry_hint(
+    data: dict[str, Any] | None, now: datetime.datetime | None = None
+) -> int:
+    """The seconds a caller refused by the claim on ``data`` should wait:
+    the lease's remainder, or at most ``DELETION_BEGIN_TAIL_RETRY`` while a
+    deferred begin past its token sweep holds it (only
+    ``actor_deletion_begun`` and the completion write are left)."""
+    remaining = lease_remaining(data, now)
+    if (
+        remaining > 0
+        and data
+        and data.get("deferred")
+        and data.get("swept")
+        and not data.get("begin_complete")
+    ):
+        return min(remaining, DELETION_BEGIN_TAIL_RETRY)
+    return remaining
+
+
 def update_tombstone(
     actor_id: str,
     config: Config,
@@ -371,7 +395,7 @@ def claim_lease(
         DbError: on a fault.
     """
     moment = now or _now()
-    remaining = lease_remaining(data, moment)
+    remaining = retry_hint(data, moment)
     if remaining > 0:
         raise DeletionInProgress(actor_id, remaining)
     claimed = update_tombstone(
@@ -387,9 +411,7 @@ def claim_lease(
     )
     if claimed is None:
         _, latest = read_tombstone(actor_id, config)
-        raise DeletionInProgress(
-            actor_id, lease_remaining(latest, moment) or DELETION_LEASE
-        )
+        raise DeletionInProgress(actor_id, retry_hint(latest, moment) or DELETION_LEASE)
     return claimed
 
 
@@ -402,12 +424,17 @@ def create_leased_tombstone(
     hook_kwargs: dict[str, Any],
     client_ids: list[str],
     now: datetime.datetime | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a resumable tombstone holding this finisher's lease, only if none
     exists; return its data.
 
     One conditional create, so two first finishers at once (two ``DELETE``
-    requests) cannot both run: the loser meets the winner's lease.
+    requests) cannot both run: the loser meets the winner's lease. ``extra``
+    adds fields to the first write (4.2: a deferred deletion's ``deferred``
+    and ``begun_at``); a field of its own wins over the defaults. When
+    another finisher wrote first, its tombstone is claimed as it is and
+    ``extra`` is not applied.
 
     Raises:
         DeletionInProgress: another finisher wrote the tombstone first and
@@ -427,6 +454,7 @@ def create_leased_tombstone(
             moment + datetime.timedelta(seconds=DELETION_LEASE)
         ).isoformat(),
         "lease_id": secrets.token_hex(8),
+        **(extra or {}),
     }
     db = get_attribute(config)
     if db.create_attr_if_absent(
@@ -478,8 +506,8 @@ def restamp(actor_id: str | None, config: Config | None, notify_peers: bool) -> 
     wipe so late-write suppression runs from the wipe, not from before a
     possibly long ``actor_deleted`` hook. It changes ``deleted_at`` only and
     never what the first write recorded (``reason``, ``notify_peers``, the
-    hook kwargs, the client ids, ``hook_fired``), so a stalled replacement
-    stays a replacement. With no tombstone (a programmatic ``Actor.delete()``,
+    hook kwargs, the client ids, ``hook_fired``, and a deferred deletion's
+    ``begun_at``, 4.2), so a stalled replacement stays a replacement. With no tombstone (a programmatic ``Actor.delete()``,
     which fires no hooks) it writes a resumable one with ``hook_fired=True``.
 
     Returns:
@@ -552,7 +580,9 @@ def renew_lease(actor_id: str, config: Config, lease_id: str | None) -> None:
 
 def mark_finished(actor_id: str, config: Config, data: dict[str, Any] | None) -> bool:
     """Record a confirmed wipe and start the retention TTL; return whether
-    this finisher announces it (``actor_deleted_complete``).
+    this finisher announces it (``actor_deleted_complete``). The write also
+    drops a deferred deletion's ``releasing`` (4.2): a finished marker
+    keeps no email.
 
     Until this runs a resumable tombstone has no TTL. The row is read
     afresh (``Actor.delete``'s re-stamp changed it). When it no longer holds
@@ -586,6 +616,7 @@ def mark_finished(actor_id: str, config: Config, data: dict[str, Any] | None) ->
                         "finished_at": _now().isoformat(),
                         "claimed_until": None,
                         "lease_id": None,
+                        "releasing": None,
                     },
                     ttl_seconds=DELETION_TOMBSTONE_TTL,
                 )
@@ -619,6 +650,114 @@ def finish_unleased(actor_id: str, config: Config) -> None:
     if current is None or current.get("finished_at") or lease_remaining(current):
         return
     mark_finished(actor_id, config, None)
+
+
+class DeletionState(StrEnum):
+    """Where an account's deletion stands (4.2), defined by its row."""
+
+    LIVE = "live"
+    """The row is live and no deletion of it is under way."""
+
+    PENDING = "pending"
+    """Its data is still to be removed: begun (its creator parked) or a wipe
+    that stopped part-way, with no finisher at work."""
+
+    IN_PROGRESS = "in_progress"
+    """As ``PENDING``, with a finisher (a begin or a finish) holding the
+    claim now; ``lease_seconds`` says for how much longer."""
+
+    GONE = "gone"
+    """The row is gone. ``finished_at`` is None while a finish is owed."""
+
+    UNKNOWN = "unknown"
+    """The marker or the row could not be read."""
+
+
+@dataclass(frozen=True)
+class DeletionRecord:
+    """What a deletion's marker and the account row say, for in-process
+    use (4.2): it carries no reason and no hook kwargs, and must not be
+    served to a caller that is not authenticated for the account."""
+
+    state: DeletionState
+    row_exists: bool | None
+    """None when unknown."""
+    deferred: bool
+    begin_complete: bool
+    begun_at: datetime.datetime | None
+    finished_at: datetime.datetime | None
+    """None with ``GONE``: a finish is still owed, or no marker is left
+    (expired 30 days after the finish, or the id never had one; then
+    ``deferred`` is false too)."""
+    lease_seconds: int
+    """A live claim's remainder in whole seconds; 0 when none."""
+
+
+def read_record(actor_id: str | None, config: Config | None) -> DeletionRecord:
+    """The :class:`DeletionRecord` of ``actor_id``: one strict read of the
+    marker and one of the actor row. A fault answers ``UNKNOWN``.
+
+    Row gone: ``GONE``, whatever the marker. Row parked, or live with an
+    unfinished resumable marker: ``PENDING``, or ``IN_PROGRESS`` under a
+    live claim. Row live otherwise (no marker, a reason-less one, or a
+    finished one an earlier account of the same id left): ``LIVE``.
+    """
+    from .db import get_actor
+    from .db.creator_rules import is_parked
+
+    if not actor_id or not config:
+        return _unknown()
+    try:
+        _, data = read_tombstone(actor_id, config)
+        row = get_actor(config).get(actor_id=actor_id)
+    except Exception as e:  # folds DbError: UNKNOWN by design
+        logger.error(f"Could not read the deletion record of actor {actor_id}: {e}")
+        return _unknown()
+    data = data or {}
+    unfinished = is_resumable(data) and not data.get("finished_at")
+    finished_at = _parse_time(data.get("finished_at"))
+    if row is None:
+        return DeletionRecord(
+            state=DeletionState.GONE,
+            row_exists=False,
+            deferred=bool(data.get("deferred")),
+            begin_complete=bool(data.get("begin_complete")),
+            begun_at=_parse_time(data.get("begun_at")),
+            finished_at=None if unfinished else finished_at,
+            lease_seconds=lease_remaining(data) if unfinished else 0,
+        )
+    if not (is_parked(row.get("creator")) or unfinished):
+        return DeletionRecord(
+            state=DeletionState.LIVE,
+            row_exists=True,
+            deferred=False,
+            begin_complete=False,
+            begun_at=None,
+            finished_at=None,
+            lease_seconds=0,
+        )
+    lease = lease_remaining(data) if unfinished else 0
+    return DeletionRecord(
+        state=DeletionState.IN_PROGRESS if lease > 0 else DeletionState.PENDING,
+        row_exists=True,
+        deferred=bool(data.get("deferred")) or not unfinished,
+        begin_complete=bool(data.get("begin_complete")),
+        begun_at=_parse_time(data.get("begun_at")) if unfinished else None,
+        finished_at=None,
+        lease_seconds=lease,
+    )
+
+
+def _unknown() -> DeletionRecord:
+    return DeletionRecord(
+        state=DeletionState.UNKNOWN,
+        row_exists=None,
+        deferred=False,
+        begin_complete=False,
+        begun_at=None,
+        finished_at=None,
+        lease_seconds=0,
+    )
 
 
 def _now() -> datetime.datetime:

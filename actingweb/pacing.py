@@ -21,6 +21,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from .db.exceptions import DbError
+
 #: Seconds of pauses a paced write may spend getting nothing through before
 #: it raises, unless ``with_throttle_pacing`` says otherwise.
 THROTTLE_BUDGET_DEFAULT = 20.0
@@ -57,17 +59,61 @@ def throttle_budget() -> float:
     return _budget_seconds
 
 
+class _HookStopped(DbError):
+    """The caller's progress hook raised: carries the stop through a
+    backend's ``DbError`` folds; ``progress_hook`` re-raises the caller's
+    own exception when its block ends."""
+
+
 @contextmanager
 def progress_hook(hook: Callable[[], None]) -> Iterator[None]:
     """Call ``hook`` after every request and every pause of a paced bulk
     delete made inside the block, and for every row a range read in it
-    returns. What it raises stops the call, as itself when it is a
-    ``DbError`` (``DeletionInProgress``: the lease is another's)."""
-    token = _progress.set(hook)
+    returns. What it raises stops the call: a ``DbError``
+    (``DeletionInProgress``: the lease is another's) as itself; any other
+    exception is carried through the backend as a private ``DbError`` and
+    leaves the block as the exception the hook raised, also when code in
+    the block folded the ``DbError`` (4.2). A stop is sticky: once the hook
+    has raised, every later report in the block raises again without
+    calling it. An exception the block raises that does not come from the
+    stop (another fault, ``KeyboardInterrupt``) leaves the block as itself."""
+    kept: list[BaseException] = []
+
+    def guarded() -> None:
+        if kept:
+            raise _HookStopped("progress hook stopped the call") from kept[0]
+        try:
+            hook()
+        except DbError:
+            raise
+        except Exception as e:
+            kept.append(e)
+            raise _HookStopped("progress hook stopped the call") from e
+
+    token = _progress.set(guarded)
     try:
         yield
+    except Exception as e:
+        if kept and _carries_stop(e):
+            raise kept[0] from None
+        raise
     finally:
         _progress.reset(token)
+    if kept:
+        raise kept[0]
+
+
+def _carries_stop(exc: BaseException) -> bool:
+    """Whether ``exc`` is the stop or was raised from it (a backend that
+    wraps the ``DbError`` it caught)."""
+    current: BaseException | None = exc
+    for _ in range(8):
+        if current is None:
+            return False
+        if isinstance(current, _HookStopped):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 @contextmanager

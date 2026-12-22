@@ -32,6 +32,13 @@ The short version
      - The ``actor_deleted_complete`` hook, not ``actor_deleted``.
    * - Do attribute/property writes check the actor exists?
      - **No.** See :ref:`no-referential-integrity`.
+   * - Can the account be closed at once and wiped later?
+     - **Yes, from 4.2**, with ``with_deferred_deletion()``. See
+       :ref:`deferred-deletion`.
+   * - Can the application refuse a deletion?
+     - **Yes, from 4.2**: the ``actor_delete_requested`` hook, asked before
+       every HTTP ``DELETE`` (setting on or off) and every
+       :meth:`~actingweb.interface.ActingWebApp.begin_deletion`.
 
 Do not write a guard of the form ``if ActorInterface.get_by_id(actor_id,
 config) is None: return``. The two rows above explain why: it fails open during
@@ -252,13 +259,229 @@ Splitting the work this way removes the race at its source: the callback arrives
 after the wipe rather than during it, and the tombstone is there to suppress it.
 
 Both hooks are fire-and-forget — an exception is logged and ``DELETE`` still
-returns 204. Neither fires for
+returns 204. (``actor_delete_requested``, 4.2, is the one deletion hook that
+can stop a ``DELETE``; see :ref:`deferred-deletion`.) Neither fires for
 :meth:`actingweb.interface.ActorInterface.delete`; only the HTTP path and the
 replacement of an unvouched actor at sign-in (``reason="replaced_at_adoption"``,
 ``replaced_by_identifier``) run lifecycle hooks, so an application deleting an
 actor programmatically owns its own cleanup. A replacement that stops part-way
 is re-run by the next sign-in, so the hooks can fire more than once for one old
 actor. A tombstone is written on every path.
+
+.. _deferred-deletion:
+
+Deferred deletion (4.2)
+=======================
+
+A wipe of a large account can take longer than a gateway lets a request
+run. ``with_deferred_deletion()`` splits it: the request **begins** the
+deletion, which is quick and closes the account, and the application's own
+worker **finishes** it later.
+
+.. code-block:: python
+
+    app = ActingWebApp(...).with_deferred_deletion()
+
+    @app.lifecycle_hook("actor_deletion_begun")
+    def queue_the_wipe(actor, **kwargs):
+        my_queue.put(actor.id)          # the worker below reads it
+
+    def worker():
+        for actor_id in my_queue:
+            app.finish_deletion(actor_id)   # idempotent: retry it freely
+
+Begin
+-----
+
+HTTP ``DELETE /<actor_id>`` with the setting on, and
+:meth:`~actingweb.interface.ActingWebApp.begin_deletion`, run in order:
+
+1. The strict reads of the account's trusts, subscriptions and clients.
+2. The ``actor_delete_requested`` hooks. A refusal raises
+   ``DeletionRefused``; nothing is written.
+3. The deletion marker, with ``deferred`` and ``begun_at``, under a claim.
+4. ``actor_deleted``, with the account fully readable.
+5. **The park**: the creator is renamed to a reserved value of the form
+   ``#closed-<32 hex>`` (it holds no email and no id), the passphrase is
+   rotated, and the old creator is released: **the same address can sign up
+   again at once** and gets a new account.
+6. The token sweep: OAuth2, SPA and MCP tokens of the account are revoked.
+7. ``actor_deletion_begun``.
+8. One write records the begin complete and releases the claim.
+
+Nothing is wiped. From step 5 on the account is **closed**: every
+credential is refused (Basic auth, OAuth2 and SPA tokens, MCP tokens, peer
+trust secrets, the open methods and anonymous webhooks answer 403), lookups
+by creator and by indexed property no longer find it, and no subscription
+callback is sent from it. Every 4.2 process refuses a closed account,
+whether the setting is on there or not. A closed account's row is still
+there until the wipe: code that took "``get_by_id`` returns ``None``" to
+mean "gone" must also check ``ActorInterface.closed`` (or the deletion
+record).
+
+A begin cut off after step 3 leaves the deletion **stalled**. A repeated
+begin (:meth:`~actingweb.interface.ActingWebApp.begin_deletion`) or a
+finish completes it, without asking ``actor_delete_requested`` again and
+without running a hook a write recorded as run; before the park (step 5) a
+sign-in with the address completes it too. ``actor_deletion_begun`` that
+raises leaves the begin incomplete the same way, and a repeated begin calls
+it again: start the worker idempotently.
+
+Once the account is closed, nothing a caller sends reaches it: a repeated
+``DELETE`` is refused and a sign-in creates a new account. So a begin that
+stopped after the park, for example because the hook that queues the
+worker raised, waits until the application completes it. Call
+:meth:`~actingweb.interface.ActingWebApp.complete_stalled_deletions` on a
+schedule (every few minutes): it begins again each deferred deletion whose
+begin is not complete, that holds no claim and that began at least
+``min_age_seconds`` (default 300) ago, so ``actor_deletion_begun`` runs
+once more, and returns the ids whose begin is complete afterwards.
+``actingweb-deletions report`` lists such deletions as ``stalled``.
+
+Accepted by ``actor_delete_requested`` is not yet
+begun: a hook that records the request should not treat it as done.
+
+Finish
+------
+
+:meth:`~actingweb.interface.ActingWebApp.finish_deletion` completes what
+begin left (never one of begin's hooks), sweeps the tokens once more, calls
+``before_wipe(actor_id)`` under the claim, wipes the account with its row
+last, records the finish and runs ``actor_deleted_complete``. It works with
+the setting off, with the row already gone, and on a closed account whose
+marker is gone; a finished deletion is left as it is. It raises
+``DeletionNotBegun`` for a live account no deletion began, and
+``DeletionInProgress`` (``retry_after``) while another begin or finish holds
+the claim. The begin holds it through ``actor_deletion_begun`` until its
+last write, so a worker the hook starts inline is refused; while only that
+tail is left, ``retry_after`` is at most 2 seconds, not the whole claim.
+
+``actor_deleted_complete`` runs once per finish. When the store faults on
+recording the finish, the row is already gone and the hook has run; a later
+finish records it and runs the hook again, so on that fault it runs at
+least once. ``before_wipe`` should return within the claim (120 s): when it
+takes longer and another finisher takes the claim meanwhile, this finish
+stops before the wipe with ``DeletionInProgress``. Make calls to outside
+providers, whose timeouts and retries can exceed that, before
+``finish_deletion`` rather than in ``before_wipe``.
+
+``progress`` is called during the wipe at most once a second: on DynamoDB
+inside the paced deletes and between attribute rows, on PostgreSQL between
+the wipe's steps. Use it to renew your worker's own claim (a queue
+message's visibility, a job lease). **Raise from it, or from**
+``before_wipe``, **to stop**: the exception reaches the caller as raised,
+the claim is released and a later call continues.
+
+The smallest finisher, retrying while a claim is held:
+
+.. code-block:: python
+
+    from actingweb.interface import DeletionInProgress
+
+    def finish(actor_id):
+        while True:
+            try:
+                return app.finish_deletion(actor_id)
+            except DeletionInProgress as e:
+                time.sleep(e.retry_after)
+
+Where a deletion stands
+-----------------------
+
+:meth:`~actingweb.interface.ActingWebApp.get_deletion_record` (and
+``ActorInterface.get_deletion_record(actor_id, config)``) returns a
+``DeletionRecord``: ``state``, ``row_exists``, ``deferred``,
+``begin_complete``, ``begun_at``, ``finished_at`` and ``lease_seconds``. It
+is decided by the account row first, and is for in-process use: never serve
+it to a caller not authenticated for the account.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 22 22 26
+
+   * - The account
+     - ``DeletionState``
+     - ``get_deletion_status()``
+     - ``actingweb-deletions``
+   * - Live, no deletion
+     - ``LIVE``
+     - ``NOT_DELETED``
+     - not listed
+   * - Closed (begun), waiting for the worker; ``closed`` is true
+     - ``PENDING``
+     - ``DELETED``
+     - ``waiting``
+   * - Marked, begin not complete
+     - ``PENDING``
+     - ``DELETED``
+     - ``stalled``
+   * - A begin or finish holds the claim
+     - ``IN_PROGRESS``
+     - ``DELETED``
+     - ``in progress``
+   * - Row gone. ``finished_at`` is ``None`` while a finish is owed, and
+       also when no marker is left (30 days after the finish) or the id
+       never had one; ``deferred`` is then false, and a finish returns
+       without a write
+     - ``GONE``
+     - ``DELETED``
+     - ``unfinished`` until recorded
+   * - The store could not be read
+     - ``UNKNOWN``
+     - ``UNKNOWN``
+     - exit 2
+
+What a client sees
+------------------
+
+``DELETE`` answers 204 once the begin returns. A repeat with the same
+credentials is refused (401 or 403): the account is closed, so **a 401 or
+403 on a repeated** ``DELETE`` **means the deletion began**. A refusal by
+``actor_delete_requested`` answers 403 with the ``X-ActingWeb-Error``
+header and a JSON body whose ``error`` and ``code`` are
+``deletion_refused``, with ``reason`` only when a ``DeletionRefused`` gave
+one (an admin peer can read it). A hook that raises anything else answers
+500 with a fixed text, and nothing has changed. Two begins that race: the
+second answers 503 with ``Retry-After``.
+
+Hooks and the parked creator
+----------------------------
+
+``actor_delete_requested(actor) -> bool | None`` sees the live account:
+return ``False`` or raise ``DeletionRefused(reason)`` to refuse; a
+``DbError`` propagates, and any other exception propagates too (it is no
+refusal) and nothing changes. With the setting off the HTTP ``DELETE`` asks
+it as well before wiping. ``actor_deleted`` runs before the park and sees
+the real creator. ``actor_deletion_begun(actor)``, ``before_wipe`` and
+``actor_deleted_complete`` run after it: the actor they see has the parked
+creator. Only the creator is parked: the account's properties (an email
+property among them) stay readable until the wipe, in
+``actor_deletion_begun`` and ``before_wipe``. Read the creator itself in
+``actor_deleted``.
+
+Calls that do not wait
+----------------------
+
+The one-call finisher behind a sign-in's replacement, a programmatic
+``actingweb.deletion_finish.finish_deletion(actor, ...)`` and the operator
+command's resume never wipe a deferred deletion silently: the one-call
+finisher completes its begin and raises ``DeletionDeferred``; a sign-in with
+the address then creates the new account. ``actingweb-deletions resume``
+skips deferred deletions unless their id is named. A direct
+:meth:`~actingweb.interface.ActorInterface.delete` of a waiting account
+still wipes it, without hooks.
+
+Deploying it
+------------
+
+A 4.1 process ignores a deferred deletion and wipes it when it meets one (a
+repeated ``DELETE``, a sign-in, the operator command), without the
+application's ``before_wipe``. **The safe sequence is two deploys**: 4.2
+everywhere with the setting off, then the setting on. One deploy that does
+both accepts that window for as long as 4.1 processes remain. Nothing
+stored enforces either order. With the setting on and no
+``actor_deletion_begun`` hook registered, start-up logs one WARNING: no
+worker would ever finish a deletion.
 
 .. _no-referential-integrity:
 

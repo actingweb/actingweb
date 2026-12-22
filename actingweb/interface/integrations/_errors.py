@@ -37,7 +37,14 @@ from actingweb.faults import (
 )
 
 # Re-exported: the integrations, ``actor.py`` and tests import them from here.
-__all__ = ["db_error_answer", "find_db_error", "is_permanent", "map_db_error"]
+__all__ = [
+    "db_error_answer",
+    "deletion_hook_failed_answer",
+    "deletion_refused_answer",
+    "find_db_error",
+    "is_permanent",
+    "map_db_error",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +69,39 @@ NEWER_FORMAT_BODY: dict[str, str] = {
     "error": "list_item_newer_format",
     "message": "This list holds data a later library version stored",
 }
+
+
+DELETION_REFUSED_BODY: dict[str, str] = {
+    "error": "deletion_refused",
+    "message": "The account cannot be deleted now",
+}
+
+HOOK_FAILED_BODY: dict[str, str] = {
+    "error": "internal_error",
+    "message": "The deletion could not be started",
+}
+
+
+def deletion_refused_answer(
+    reason: str = "",
+) -> tuple[int, dict[str, str], dict[str, str]]:
+    """The 403 for an ``actor_delete_requested`` refusal (4.2): the code
+    ``deletion_refused`` in the body and the error-code header, and the
+    ``reason`` only when the application gave one."""
+    body = {**DELETION_REFUSED_BODY, "code": DELETION_REFUSED_BODY["error"]}
+    if reason:
+        body["reason"] = reason
+    return 403, {ERROR_CODE_HEADER: DELETION_REFUSED_BODY["error"]}, body
+
+
+def deletion_hook_failed_answer() -> tuple[int, dict[str, str], dict[str, str]]:
+    """The fixed 500 for an ``actor_delete_requested`` hook that raised
+    something other than a refusal (4.2): nothing was written."""
+    return (
+        500,
+        {ERROR_CODE_HEADER: HOOK_FAILED_BODY["error"]},
+        {**HOOK_FAILED_BODY, "code": HOOK_FAILED_BODY["error"]},
+    )
 
 
 def newer_format_answer() -> tuple[int, dict[str, str], dict[str, str]]:

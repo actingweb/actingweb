@@ -349,6 +349,7 @@ class TestActorSuspensionMethods:
 
         # Create real Actor instance with mocked config
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
 
@@ -381,6 +382,7 @@ class TestActorSuspensionMethods:
         mock_db.is_suspended.side_effect = TableDoesNotExist("demo_suspensions")
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
 
@@ -441,6 +443,7 @@ class TestActorSuspensionMethods:
         actor, _ = mock_actor
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
         real_actor.get_subscriptions = MagicMock(return_value=[])
@@ -459,6 +462,7 @@ class TestActorSuspensionMethods:
         actor, _ = mock_actor
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
         real_actor.get_subscriptions = MagicMock(
@@ -495,6 +499,7 @@ class TestActorSuspensionMethods:
         actor, _ = mock_actor
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
         # Pre-populate the cache the way a prior read would have.
@@ -526,6 +531,7 @@ class TestActorSuspensionMethods:
         mock_db.suspend.return_value = True
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
 
@@ -542,6 +548,7 @@ class TestActorSuspensionMethods:
         mock_db.resume.return_value = True
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
 
@@ -561,6 +568,7 @@ class TestActorSuspensionMethods:
         mock_db.resume.return_value = False  # Not suspended
 
         real_actor = Actor.__new__(Actor)
+        real_actor.creator = None
         real_actor.id = "actor123"
         real_actor.config = actor.config
 

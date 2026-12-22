@@ -443,7 +443,7 @@ page (``confirmed=False``, ``client_id`` and ``client_name`` are ``None``),
 so a type other than the requested one declines, as at Approve; a decline
 means no trust is created, and the user is still signed in.
 
-- Common events: ``actor_created``, ``actor_deleted``, ``actor_deleted_complete``, ``actor_adopted``, ``oauth_success``, ``trust_initiated``, ``trust_request_received``, ``trust_fully_approved_local``, ``trust_fully_approved_remote``, ``trust_deleted``, ``subscription_deleted``, ``email_verification_required``, ``email_sign_in_code_required``, ``email_verified``
+- Common events: ``actor_created``, ``actor_delete_requested``, ``actor_deleted``, ``actor_deletion_begun``, ``actor_deleted_complete``, ``actor_adopted``, ``oauth_success``, ``trust_initiated``, ``trust_request_received``, ``trust_fully_approved_local``, ``trust_fully_approved_remote``, ``trust_deleted``, ``subscription_deleted``, ``email_verification_required``, ``email_sign_in_code_required``, ``email_verified``
 
 Event Details
 ~~~~~~~~~~~~~
@@ -482,6 +482,33 @@ Event Details
        call is the earlier (pre-metadata) one; a hook that read those
        fields (other than ``auth_method``, which has been written since
        4.0) on the second call now sees them absent.
+
+``actor_delete_requested``
+    Asked (4.2) before every HTTP ``DELETE /<actor_id>``, with
+    ``with_deferred_deletion()`` on or off, and before every
+    ``ActingWebApp.begin_deletion``, on the live account, before anything
+    is written. Like ``oauth2_trust_requested`` it fails closed: return
+    ``False`` or raise ``DeletionRefused(reason)`` to refuse (403
+    ``deletion_refused`` over HTTP, the ``reason`` in the body only when
+    given). A ``DbError`` propagates (503); any other exception is no
+    refusal: it propagates (500 with a fixed text over HTTP), is logged, and
+    nothing has changed. It is not asked when a stalled deletion is
+    completed, by a sign-in's replacement of an unvouched actor, or by the
+    operator command.
+
+    **Signature**: ``func(actor: ActorInterface, **kwargs) -> bool | None``
+
+``actor_deletion_begun``
+    Called (4.2) once a deferred deletion's begin has closed the account and
+    swept its tokens, still under the begin's claim: the place to queue the
+    worker that calls ``ActingWebApp.finish_deletion``. The actor has its
+    parked creator (``#closed-…``); read the real one in ``actor_deleted``.
+    Unlike the other lifecycle hooks a failure is reported: an exception (a
+    ``DbError`` too) is logged, the begin stays incomplete, and a repeated
+    begin calls the hook again, so queue idempotently. With the setting on
+    and no such hook registered, start-up logs one WARNING.
+
+    **Signature**: ``func(actor: ActorInterface, **kwargs) -> None``
 
 ``actor_deleted``
     Triggered when an actor is deleted, **before any data is removed**. The
@@ -596,7 +623,8 @@ Event Details
 
     Fires on the HTTP ``DELETE /<actor_id>`` path and (4.0) when a sign-in
     replaces an unvouched actor, with the same ``reason`` and
-    ``replaced_by_identifier`` keyword arguments as ``actor_deleted``. See
+    ``replaced_by_identifier`` keyword arguments as ``actor_deleted``, and
+    (4.2) from ``ActingWebApp.finish_deletion``. See
     :doc:`actor-deletion` for the full contract.
 
 Faults and hooks
@@ -634,6 +662,18 @@ runs on which path:
    * - ``actingweb-deletions resume``
      - no
      - no (the command prints the ids it finished)
+   * - A deferred begin (4.2: ``DELETE`` with the setting on,
+       ``begin_deletion``)
+     - once, before the park; ``actor_delete_requested`` before it and
+       ``actor_deletion_begun`` after the sweep
+     - no
+   * - ``finish_deletion`` (4.2)
+     - no (begin ran it)
+     - once, after the wipe
+   * - A sign-in, replacement or one-call finisher meeting a deferred
+       deletion (4.2)
+     - only if begin had not run it; ``actor_deletion_begun`` likewise
+     - no: nothing is wiped (``DeletionDeferred``)
 
 A resumed ``actor_deleted`` gets the kwargs the first attempt recorded. When
 one of several registered hooks raises ``DbError``, the retry runs all of

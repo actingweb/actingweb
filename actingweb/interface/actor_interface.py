@@ -8,7 +8,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..actor import Actor as CoreActor
-from ..deletion import DeletionStatus, get_deletion_status
+from ..deletion import DeletionRecord, DeletionStatus, get_deletion_status, read_record
 from .property_store import PropertyStore
 from .subscription_manager import SubscriptionManager
 from .trust_manager import TrustManager
@@ -148,7 +148,7 @@ class ActorInterface:
             ValueError: ``actor_id`` contains ``$`` or is over 251
                 characters; nothing was written
         """
-        core_actor = CoreActor(config=config)
+        core_actor = CoreActor(config=config)  # closed: internal
 
         if service_registry is None:
             service_registry = getattr(config, "service_registry", None)
@@ -193,7 +193,7 @@ class ActorInterface:
                 as ``None``: ``None`` means the actor does not exist (or its
                 row is already gone at the end of a delete).
         """
-        core_actor = CoreActor(actor_id=actor_id, config=config)
+        core_actor = CoreActor(actor_id=actor_id, config=config)  # closed: internal
         if service_registry is None:
             service_registry = getattr(config, "service_registry", None)
         if core_actor.id:
@@ -250,6 +250,21 @@ class ActorInterface:
         return get_deletion_status(actor_id, config)
 
     @classmethod
+    def get_deletion_record(cls, actor_id: str, config: "Config") -> DeletionRecord:
+        """Where the deletion of ``actor_id`` stands (4.2), decided by the
+        account row first: :class:`~actingweb.deletion.DeletionState`
+        ``LIVE``, ``PENDING`` (its data is still to be removed),
+        ``IN_PROGRESS`` (a finisher holds the claim), ``GONE`` or
+        ``UNKNOWN`` (a read faulted; never raised). One strict read of the
+        marker and one of the row. For in-process use: it must not be served
+        to a caller not authenticated for the account. Unlike
+        :meth:`get_deletion_status`, which answers "suppress late writes",
+        this tells an account whose data is still to be removed from one
+        whose data is gone.
+        """
+        return read_record(actor_id, config)
+
+    @classmethod
     def get_by_creator(
         cls, creator: str, config: "Config", service_registry=None
     ) -> Optional["ActorInterface"]:
@@ -268,10 +283,10 @@ class ActorInterface:
             DbError: the store could not be read; a fault is never reported
                 as ``None``.
         """
-        core_actor = CoreActor(config=config)
+        core_actor = CoreActor(config=config)  # closed: internal
         if service_registry is None:
             service_registry = getattr(config, "service_registry", None)
-        if core_actor.get_from_creator(creator=creator):
+        if core_actor.get_from_creator(creator=creator):  # closed: checked
             return cls(core_actor, service_registry)
         return None
 
@@ -295,7 +310,7 @@ class ActorInterface:
         Returns:
             ActorInterface instance or None if not found
         """
-        core_actor = CoreActor(config=config)
+        core_actor = CoreActor(config=config)  # closed: checked
         if service_registry is None:
             service_registry = getattr(config, "service_registry", None)
         core_actor.get_from_property(name=property_name, value=property_value)
@@ -317,6 +332,13 @@ class ActorInterface:
     def passphrase(self) -> str | None:
         """Actor passphrase."""
         return self._core_actor.passphrase
+
+    @property
+    def closed(self) -> bool:
+        """Whether the account is closed (4.2): its deletion began and it
+        refuses every caller. Read from the loaded row, without a store
+        read."""
+        return self._core_actor.closed
 
     @property
     def url(self) -> str:
@@ -486,7 +508,7 @@ class ActorInterface:
         Returns:
             True if successful, False otherwise, including for a reserved
             value (``#…``, ``#dup-``; with ``unvouch=True`` also ``system``
-            and ``oauth2-system``)
+            and ``oauth2-system``) and for a closed account (4.2)
 
         Raises:
             CreatorTaken: with ``with_unique_creator()``, another actor holds
@@ -494,6 +516,9 @@ class ActorInterface:
         """
         from ..db.creator_rules import is_reserved
 
+        if self._core_actor.closed:
+            # Its deletion began: the parked creator stays (4.2).
+            return False
         if unvouch:
             return self._core_actor.modify_creator_unvouched(new_creator)
         if is_reserved(new_creator):

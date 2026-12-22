@@ -1710,6 +1710,27 @@ class WwwHandler(base_handler.BaseHandler):
             self._list_action_error(500, "Error processing list item")
             return
 
+    def delete(self, actor_id: str, path: str) -> None:
+        """``DELETE /<actor_id>/www`` (4.2): delete the account from the web
+        UI, as ``DELETE /<actor_id>`` does (the same authentication, hooks
+        and answers; with deferred deletion, a begin). A browser signed in
+        with basic auth sends its credentials only below the page's path,
+        so the web UI's own delete goes here. A cross-site request is
+        refused as for every web UI mutation."""
+        if path:
+            self.response.set_status(404, "Not found")
+            return
+        if not self.config.ui:
+            self.response.set_status(404, "Web interface is not enabled")
+            return
+        if self._refuse_cross_site():
+            return
+        from .root import RootHandler
+
+        root = RootHandler(config=self.config, hooks=self.hooks)
+        root.request, root.response = self.request, self.response
+        root.delete(actor_id)
+
     def post(self, actor_id: str, path: str) -> None:
         """Handle POST requests for web UI property operations."""
         myself = self.require_authenticated_actor(actor_id, "www", "POST", path)

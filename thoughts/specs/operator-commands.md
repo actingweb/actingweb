@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour changed since 2026-11-19)
 **Reviewed:** 2026-11-19 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-02 by thoughts/plans/2026-11-26-version-history-and-restore.iterations.md (entry 17)
+**Last changed:** 2026-12-21 by thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md
 **ID prefix:** OPC
 
 ## Summary
@@ -32,6 +32,8 @@ This partial spec covers what the 2026-11-19 plan changed.
 - **OPC-5** — When a backfill collision leaves a name unmarked, the output
   names each colliding actor, the holder of the lookup row, and the two
   ways out. [plan+test] `tests/test_property_lookup_command.py::TestBackfill::test_a_collision_names_the_actors_and_the_ways_out` (plans/2026-11-19-emm-4-0-adoption-findings.md, AC-54)
+- **OPC-17** — `actingweb-property-lookup backfill` and `report` skip an
+  account whose creator is parked. [plan] (plans/2026-12-21-deferred-deletion-and-version-cutoff.md)
 
 ## Vouching
 
@@ -97,6 +99,9 @@ This partial spec covers what the 2026-11-19 plan changed.
   records, `resolve` groups them like any other value. [plan+test]
   `tests/integration/test_unique_creators_record.py::test_enable_never_records_a_reserved_creator`,
   `::test_resolve_never_records_a_reserved_creator` (plans/2026-11-21-trust-request-answer-secret.md, iterations entries 4 and 5)
+- **OPC-16** — `actingweb-unique-creators report` labels a parked creator
+  as closed and waiting for its finish. [plan+test]
+  `tests/integration/test_unique_creators_record.py::test_report_labels_a_closed_account` (plans/2026-12-21-deferred-deletion-and-version-cutoff.md; no AC)
 
 ## Versions
 
@@ -105,11 +110,20 @@ This partial spec covers what the 2026-11-19 plan changed.
   is printed as live or gone; a live actor is purged only with `--live`; an
   id as the orphan report prints it (`{id}$ver`) names its actor.
   `actingweb-deletions resume` purges the versions of an unfinished deletion
-  before marking it finished. [plan+test] `tests/test_versions_command.py`,
-  `tests/test_versions_removal.py` (plans/2026-11-26-version-history-and-restore.md, AC-65, AC-38; iteration 10)
+  before marking it finished. `report` prints the floor row apart from the
+  version rows; `purge` of an actor removes it. [plan+test] `tests/test_versions_command.py`,
+  `tests/test_versions_removal.py` (plans/2026-11-26-version-history-and-restore.md, AC-65, AC-38; iteration 10), `tests/test_versions_command.py::test_the_floor_row_is_not_counted_and_is_purged` (plans/2026-12-21-deferred-deletion-and-version-cutoff.md, AC-68)
 - **OPC-14** — `actingweb-verify-orphans` treats `{id}$ver` as its actor's
   partition; the reverse lookup's empty-store test ignores `$ver`
   partitions. [plan+test] `tests/test_verify_orphans.py`, `tests/test_versions_config.py` (plans/2026-11-26-version-history-and-restore.md, AC-58, AC-1)
+
+## Deletions
+
+- **OPC-15** — `actingweb-deletions report` lists a begun deferred
+  deletion as `waiting` with `begun_at` and exits 0 for it, or 1 when it is
+  older than `--max-wait`; `resume --apply` wipes a deferred deletion only
+  when its id is named, and says no hooks ran; `clear` refuses a parked
+  account or a deferred marker. [plan+test] `tests/test_deletions_command.py::TestWaiting` (plans/2026-12-21-deferred-deletion-and-version-cutoff.md, AC-54, AC-55, AC-84, AC-90)
 
 ## Decisions in force
 
@@ -130,3 +144,5 @@ This partial spec covers what the 2026-11-19 plan changed.
 
 - OPC-9's "writes nothing" rests on a test that patches every probe and on
   the manual run of 2026-11-19.
+- OPC-17 — no test asserts that `backfill` and `report` skip a parked
+  account (plans/2026-12-21-deferred-deletion-and-version-cutoff.md).

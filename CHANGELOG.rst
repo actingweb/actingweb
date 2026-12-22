@@ -5,6 +5,171 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.2.0rc1: December 22, 2026
+----------------------------
+
+.. note::
+
+   **4.2 is a minor release with a migration guide:**
+   ``docs/migration/v4.2.rst`` **("Start here").** An application that
+   mints no cut-off and does not turn on deferred deletion upgrades with no
+   step. This is a release candidate, published to TestPyPI.
+
+CHANGED
+~~~~~~~
+
+- **Every version take makes one more point read, and can fail on it.** A
+  take now reads the actor's cut-off floor once before it mints its id
+  (ADDED below), so that a take that starts after a cut-off was minted is
+  above it whatever the process clock. **Behavior change:** a take costs
+  one more point read on both backends (on DynamoDB a later take is 3
+  ``GetItem``, 2 ``PutItem``, 1 ``Query`` and 1 ``UpdateItem``), and a fault
+  on that read, or a floor row that cannot be parsed, makes the take raise
+  ``DbError`` and store nothing. An actor that never minted a cut-off has
+  no floor row. Check: code that budgets a take's reads, or counts store
+  calls in a test.
+- **A progress hook's own exception now leaves its block as raised.**
+  ``actingweb.pacing.progress_hook``: an exception the hook raises that is
+  no ``DbError`` stopped the call and reached the caller folded into a
+  ``DbError``. **Behavior change:** it leaves the ``with`` block as the
+  exception the hook raised, also when code inside the block caught the
+  ``DbError``; a ``DbError`` the hook raises (``DeletionInProgress``)
+  passes as before. Another exception the block raises that does not come
+  from the stop (a store fault, ``KeyboardInterrupt``) leaves it as itself,
+  and once the hook has raised, later reports in the block raise again
+  without calling it. Check: a hook that raises its own exception and a
+  caller that caught ``DbError`` to see it.
+- **actingweb-versions report prints a floor column, and**
+  **VersionStore.report() returns a floor key.** One more column and one
+  more key, ``floor``, is 1 when the actor has a cut-off floor row (0
+  otherwise, also after the actor is deleted), which is not counted as a
+  version or an orphan body. **Behavior change:** code that compares the
+  whole ``report()`` dict with an expected one sees the extra key. A partition
+  of a gone actor that holds only the floor row makes ``purge`` without
+  ``--apply`` exit 1; ``--apply`` removes it. ``purge --live`` keeps a live
+  actor's floor. Check: scripts that parse the report's columns.
+- **An HTTP DELETE of an account asks a new hook first, which can refuse
+  it.** An application could not stop a ``DELETE /<id>`` it had reasons to
+  keep (open invoices, a legal hold): the deletion hooks were
+  fire-and-forget. ``actor_delete_requested`` (ADDED below) is asked before
+  every HTTP ``DELETE``, with ``with_deferred_deletion()`` on or off.
+  **Behavior change:** none for an application that registers no such
+  hook. One that does gets 403 with the code ``deletion_refused`` (and the
+  hook's reason, when it gave one) for a refusal, and 500 with a fixed text
+  and nothing changed for a hook that raises anything else. Check: a hook
+  registered under that name for another purpose.
+- **A DynamoDB account wipe reports progress between attribute rows, and
+  passes a lost lease as raised.** The two per-row delete loops an account
+  wipe reaches folded a ``DbError`` raised inside them into a new
+  ``DbError``, and reported no progress, so a long wipe of attribute
+  buckets could not renew its claim. **Behavior change:** they call the
+  progress hook after each row, and a ``DbError`` raised inside them
+  (``DeletionInProgress``, a throttle) leaves as raised. Check: code that
+  matched the message of the folded error.
+- **The operator commands label closed accounts.** ``actingweb-deletions``
+  prints ``begun_at=`` for a deferred deletion and lists one whose begin is
+  complete as ``waiting``; ``actingweb-unique-creators report`` lists
+  closed accounts as ``closed`` and adds ``closed=N`` to its summary line.
+  **Behavior change:** none without deferred deletions. Check: scripts that
+  parse either output.
+
+ADDED
+~~~~~
+
+- **Version history can be removed up to a cut-off, so a job removes only
+  what was there when the request came.** ``mint_cutoff()`` on an item's
+  versions returns a value at or above every version stored now, also when
+  the listing lags what is stored; ``remove_all(up_to=cutoff)`` then removes
+  every version at or below it, pinned ones and young orphan body rows
+  included, keeps and lists the ones above, and can be stopped and
+  repeated at any delay. ``mint_list_elements_cutoff(prefix)`` and
+  ``mint_attribute_list_elements_cutoff(bucket, prefix)`` mint one cut-off
+  for every key with a prefix, and ``remove_list_elements`` and
+  ``remove_attribute_list_elements`` take the same ``up_to``. A take that
+  starts after the mint returned gets an id above the cut-off whatever its
+  process clock, through a floor row per actor that a mint raises and every
+  take reads, on a deployment where every process runs 4.2. A cut-off above
+  the floor, or given when no floor exists, raises ``ValueError`` and
+  removes nothing; a mint refuses a gone actor and a stored id more than a
+  day ahead of its clock (``VersioningError``), and can raise
+  ``DbContention``. Without ``up_to`` the removals behave as in 4.1. See
+  ``docs/guides/version-history.rst``, "Removing up to a cut-off", for the
+  limits (a take that started before the mint, a key renamed in between,
+  only a wipe removes the floor) and the costs. ``VersionStore.purge()``
+  takes the keyword-only ``keep_floor``, which a sign-in's adoption of an
+  actor passes, so a cut-off minted before stays valid; ``purge()`` called
+  as in 4.1 removes every row.
+- **An account's deletion can be begun in the request and finished by the
+  application's worker** (``with_deferred_deletion()``, off by default). A
+  wipe of a large account could outlast a gateway's response limit, and the
+  user's address stayed taken until it finished. With the setting on, HTTP
+  ``DELETE /<id>`` and ``ActingWebApp.begin_deletion(actor_id)`` ask
+  ``actor_delete_requested``, mark the deletion, run ``actor_deleted``,
+  **close** the account (its creator renamed to a reserved
+  ``#closed-<32 hex>`` value, its passphrase rotated, its email free for a
+  new sign-up at once, its OAuth2, SPA and MCP tokens revoked), run the new
+  ``actor_deletion_begun`` hook and answer 204; nothing is wiped.
+  ``ActingWebApp.finish_deletion(actor_id, progress=, before_wipe=)`` wipes
+  it later, idempotently, and runs ``actor_deleted_complete``; it raises
+  ``DeletionNotBegun`` for a live account and ``DeletionInProgress`` while
+  another begin or finish holds the claim (``retry_after`` at most 2 s
+  while only the begin's ``actor_deletion_begun`` is left), and what ``progress`` or
+  ``before_wipe`` raises stops it as raised; ``actor_deleted_complete``
+  runs once per finish, and again on a later finish when the store faulted
+  on recording the first. ``get_deletion_record`` (and
+  ``ActorInterface.get_deletion_record``) returns a ``DeletionRecord``
+  (``LIVE``, ``PENDING``, ``IN_PROGRESS``, ``GONE`` or ``UNKNOWN``), for
+  in-process use only. A closed account is refused on every path, with 403
+  and nothing stored, by every 4.2 process whatever its setting: Basic
+  auth, OAuth2 and SPA tokens, MCP tokens (cached ones included), peer
+  trust secrets, trust requests, open methods, ``/meta`` and anonymous
+  webhooks; lookups by creator and by indexed property do not find it, and
+  it sends no subscription callbacks. A begin cut off part-way is completed
+  by a repeated begin or a finish, and before the account is closed by a
+  sign-in with the address too. Once it is closed, a begin that stopped
+  (``actor_deletion_begun`` raised, the token sweep faulted) is completed
+  only by the application: ``complete_stalled_deletions(min_age_seconds=300)``,
+  run on a schedule, begins each such deletion again so the hook runs once
+  more, and returns the ids it completed. An unexpected exception after
+  the deletion was marked answers the framework's 500, not "the deletion
+  could not be started". The one-call
+  finisher behind sign-ins and replacements completes it and raises
+  ``DeletionDeferred`` instead of wiping. ``actingweb-deletions report``
+  lists such deletions as ``waiting`` (``--max-wait SECONDS`` flags old
+  ones), and ``resume`` skips them unless the id is named. Deploy 4.2
+  everywhere before turning the setting on: a 4.1 process wipes a waiting
+  deletion without the application's worker. With the setting on and no
+  ``actor_deletion_begun`` hook, start-up logs one WARNING. See
+  ``docs/reference/actor-deletion.rst``, "Deferred deletion (4.2)", and
+  ``docs/migration/v4.2.rst``, "Deferred deletion".
+- **An attribute's TTL can be removed through the bucket wrapper.** Both
+  backends could clear a row's TTL in a conditional update, but
+  ``Attributes.conditional_update_attr`` did not take the keyword, so an
+  application had to call the backend. It now takes the keyword-only
+  ``clear_ttl`` and passes it on only when set, so a custom backend written
+  before it keeps working for every other call (one that lacks it raises
+  ``TypeError`` naming it when it is asked for). ``ttl_seconds``, given too,
+  wins.
+- **Creating the DynamoDB attributes table now warns that TTL is off.** The
+  library creates the table when it is missing but cannot enable TTL on it,
+  and nothing said so: expired tokens and markers then stayed for ever.
+  **Behavior change:** the start-up that creates the attributes table logs
+  one WARNING naming the table and ``ttl_timestamp``; a table that existed,
+  or a deployment with table creation off, logs nothing new. Check: a log
+  alert on WARNING lines at a first start.
+- **The web UI can delete its account below its own path.** A browser
+  signed in to ``/<actor_id>/www`` with basic auth sends its credentials
+  only below that path, and ``DELETE /<actor_id>`` answered 401 with a
+  Bearer challenge, so a page's delete button failed. ``DELETE
+  /<actor_id>/www`` now deletes the account as ``DELETE /<actor_id>`` does
+  (the same authentication, hooks and answers; with deferred deletion, a
+  begin), and refuses a cross-site request like every web UI mutation.
+  Check: a custom ``www`` page that deletes the account can call it.
+- **The demo can defer its deletions.** ``DEMO_DEFERRED_DELETION=true`` in
+  ``examples/demo`` turns the setting on and finishes each deletion in a
+  background thread; its web UI deletes through ``DELETE /<id>/www`` and
+  shows the reason of a refused deletion.
+
 v4.1.0: December 9, 2026
 ------------------------
 

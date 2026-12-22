@@ -13,6 +13,7 @@ _DOCS = "https://actingweb.readthedocs.io/en/latest/docs/migration"
 GUIDES: dict[str, tuple[str, str]] = {
     "4.0": ("docs/migration/v4.0.rst", f"{_DOCS}/v4.0.html"),
     "4.1": ("docs/migration/v4.1.rst", f"{_DOCS}/v4.1.html"),
+    "4.2": ("docs/migration/v4.2.rst", f"{_DOCS}/v4.2.html"),
 }
 
 GUIDE_PATH, GUIDE_URL = GUIDES["4.0"]

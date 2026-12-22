@@ -138,6 +138,20 @@ runs without ``with_unique_creator()``, so a finished actor's creator record
 is handled as the application would. Exit codes: 0 nothing left, 1 work left
 (or a dry run with work), 2 the tombstone store cannot be read.
 
+**Deferred deletions (4.2).** With ``with_deferred_deletion()`` a deletion
+whose begin is complete waits for the application's worker. ``report``
+lists it as ``waiting``, with its ``begun_at``, and it does not make the exit
+code 1; ``report --max-wait SECONDS`` does, for each one that has waited
+longer (a worker that stopped). A deferred deletion whose begin is not
+complete is ``stalled``. ``resume`` skips every deferred deletion, waiting
+or stalled, and its exit code ignores them, unless the id is named:
+``resume ACTOR_ID --apply`` then wipes it here, without the application's
+hooks and without its ``before_wipe``. ``clear`` refuses a deferred
+deletion's marker and a closed account (its creator parked). The scan
+makes one point read less per unfinished deferred deletion (it has no TTL to
+check), so its cost with many waiting deletions is one actor-row read each.
+
+
 Cost: one read of the tombstone bucket (every tombstone in the retention
 window, and on PostgreSQL expired ones until purged) and, per unfinished
 tombstone, one point read of the tombstone (an expired one is skipped) and

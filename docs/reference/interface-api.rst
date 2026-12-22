@@ -27,6 +27,38 @@ Version History
    :members: VersionStore, ItemVersions, ElementVersions, VersionInfo, Version, VersionedItem, NewestVersion, content_digest, CURRENT, VersioningError, VersioningNotConfigured, NothingToVersion, NotVersionable, VersionNotFound, VersionHeadsUnreadable, VersionTooLarge, VersionKeyExists, VersionRenamePending
    :show-inheritance:
 
+Deferred deletion (4.2)
+-----------------------
+
+``ActingWebApp.with_deferred_deletion``, ``begin_deletion``,
+``finish_deletion``, ``complete_stalled_deletions`` and
+``get_deletion_record`` are above; see
+:ref:`deferred-deletion` for the contract.
+
+.. autoclass:: actingweb.deletion.DeletionRecord
+   :members:
+   :no-index:
+
+.. autoclass:: actingweb.deletion.DeletionState
+   :members:
+   :undoc-members:
+   :no-index:
+
+.. autoexception:: actingweb.db.exceptions.DeletionRefused
+   :no-index:
+
+.. autoexception:: actingweb.db.exceptions.DeletionDeferred
+   :no-index:
+
+.. autoexception:: actingweb.db.exceptions.DeletionNotBegun
+   :no-index:
+
+.. autoexception:: actingweb.db.exceptions.DeferredDeletionNotConfigured
+   :no-index:
+
+.. autoexception:: actingweb.db.exceptions.DeletionInProgress
+   :no-index:
+
 Property Lists
 --------------
 

@@ -5,12 +5,15 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.2.0rc1: December 22, 2026
+----------------------------
+
 .. note::
 
    **4.2 is a minor release with a migration guide:**
    ``docs/migration/v4.2.rst`` **("Start here").** An application that
    mints no cut-off and does not turn on deferred deletion upgrades with no
-   step.
+   step. This is a release candidate, published to TestPyPI.
 
 CHANGED
 ~~~~~~~

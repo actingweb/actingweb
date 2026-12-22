@@ -78,8 +78,10 @@ Preconditions and warnings (the commands follow these as instructions):
   are excluded from CI; run them alone when a change touches list storage.
 - A PostgreSQL failure that DynamoDB does not show is a real backend
   difference, not a flake; CI requires both backends green.
-- Docs: `-W` turns warnings into errors. Read the Docs builds the same tree
-  with `fail_on_warning: false`, so CI is the stricter gate.
+- Docs: the build needs Python 3.13+ (Sphinx 9.2); on an older Python the
+  `docs` group installs nothing. `-W` turns warnings into errors. Read the
+  Docs builds the same tree with `fail_on_warning: false`, so CI is the
+  stricter gate.
 
 ### App
 

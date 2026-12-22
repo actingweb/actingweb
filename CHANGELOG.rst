@@ -5,6 +5,35 @@ CHANGELOG
 Unreleased
 ----------
 
+SECURITY
+~~~~~~~~
+
+- **The documentation toolchain moves to docutils 0.23.2 and Sphinx 9.2.**
+  ``docutils`` before 0.23.1 lets an image URI inject TeX through the LaTeX
+  writer (GHSA-c3cf-rq9c-2hg9) and an image's alt text inject HTML
+  (GHSA-v94f-35v7-v735); the development tools' ``filelock`` moves to 4.7.0
+  for its advisories fixed in 4.3.0. None of the three is a dependency of
+  the published package, so an application gets nothing new from this
+  entry. Building the documentation now needs Python 3.13 or newer; the
+  library still supports Python 3.11 and newer.
+
+CHANGED
+~~~~~~~
+
+- **The library is tested against newer dependencies; no constraint an**
+  **application sees has changed.** The lock file moves to the newest
+  releases within the existing constraints, notably ``cryptography`` 50.0.1
+  → 51.0.1, ``fastapi`` 0.141.1 → 0.168.4, ``starlette`` 1.6.0 → 1.11.2,
+  ``uvicorn`` 0.53.0 → 0.58.0, ``pydantic`` 2.13.5 → 2.14.4, ``sqlalchemy``
+  2.0.52 → 2.1.10, ``alembic`` 1.20.0 → 1.20.1, ``psycopg`` 3.3.5 → 3.3.10
+  and ``boto3`` 1.43.93 → 1.45.6. An application keeps its own versions
+  until it resolves again. Check, when it does: ``sqlalchemy`` 2.1 no longer
+  installs ``greenlet`` by default, which an application that uses
+  SQLAlchemy's asyncio API needs; ``fastapi`` now installs
+  ``opentelemetry-api``, and changed how an application's own routes bind
+  empty form fields, omitted defaults and a JSON ``null`` body (the
+  library's routes read the request themselves).
+
 v4.2.0rc1: December 22, 2026
 ----------------------------
 

@@ -20,7 +20,8 @@ Local Setup
   - Lint: ``poetry run ruff check .``
   - Format: ``poetry run black .``
   - Types: ``poetry run mypy actingweb``
-  - Docs: ``make html`` (output in ``_build/html``)
+  - Docs: ``make html`` (output in ``_build/html``); needs Python 3.13+, on an
+    older Python ``poetry install`` leaves Sphinx out
 
 Development Workflow
 ====================

@@ -793,7 +793,8 @@ class OAuth2SessionManager:
             token: The refresh token to mark as used
 
         Returns:
-            Tuple of (success, token_data):
+            A ``(success, token_data)`` tuple:
+
             - (True, token_data) if token was unused and successfully marked
             - (False, token_data) if token was already used (includes used_at timestamp)
             - (False, None) if token doesn't exist or is expired

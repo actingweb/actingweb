@@ -29,6 +29,10 @@ Getting Started
        poetry install --with dev,docs
        poetry shell
 
+   The library supports Python 3.11 and newer; building the documentation
+   needs Python 3.13 or newer, and on an older Python the ``docs`` group
+   installs nothing.
+
 4. **Run tests** to verify setup:
 
    .. code-block:: bash

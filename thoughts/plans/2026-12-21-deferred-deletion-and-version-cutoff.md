@@ -332,6 +332,15 @@ decisions it made.
   Turning the setting off with stalls is documented, not changed (finding
   7). Where: `handlers/mcp.py`, `deletion_finish.complete_stalled_begins`,
   `docs/migration/v4.2.rst`.
+- **AD-23** (2026-12-22, iteration 2, consumer feedback) — Kept the begin's
+  order (claim held through `actor_deletion_begun`, completion and release
+  in one write; the owner's decision on review finding 6, AC-87, AC-88)
+  against the consumer's option (a), release before the hook, and took its
+  option (b): while a deferred begin past its token sweep holds the claim,
+  a refused caller's `retry_after` is at most 2 s instead of the lease's
+  remainder. Trade: a hook that runs long is polled every 2 s rather than
+  waited out. Where: `deletion.retry_hint`, `DELETION_BEGIN_TAIL_RETRY`,
+  `docs/reference/actor-deletion.rst` ("Finish").
 
 ## What We're NOT Doing
 
@@ -708,6 +717,9 @@ Changed criteria say so; the feature document has the original wording.
   claim free.
 - **AC-121** (added in iteration 1) — One account that raises does not stop
   the sweep for the accounts after it.
+- **AC-122** (added in iteration 2) — A finish refused by the begin's claim
+  while only `actor_deletion_begun` and its completion are left is told to
+  retry within 2 seconds.
 
 ## Traceability
 
@@ -827,6 +839,7 @@ Changed criteria say so; the feature document has the original wording.
 | AC-119 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_the_sweeps_begin_leaves_a_deletion_finished_meanwhile` and `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_a_complete_begin_with_a_stale_copy_takes_no_claim` | Passing |
 | AC-120 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_an_unconfirmed_write_in_begin_leaves_no_claim` and `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_a_fault_loading_the_account_in_a_finish_leaves_no_claim` | Passing |
 | AC-121 | it. 1 | `tests/test_deletion_claims.py::TestSnapshotsAndFaults::test_one_account_that_raises_does_not_stop_the_sweep` | Passing |
+| AC-122 | it. 2 | `tests/test_deletion_begin.py::TestBegin::test_a_finish_from_the_begun_hook_is_told_to_retry_soon` | Passing |
 
 ## Spec Delta
 

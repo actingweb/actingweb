@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any
 from .constants import (
     DELETED_ACTORS_BUCKET,
     DELETED_ACTORS_STORE,
+    DELETION_BEGIN_TAIL_RETRY,
     DELETION_LEASE,
     DELETION_TOMBSTONE_TTL,
 )
@@ -319,6 +320,25 @@ def lease_remaining(
     return max(0, math.ceil(left))
 
 
+def retry_hint(
+    data: dict[str, Any] | None, now: datetime.datetime | None = None
+) -> int:
+    """The seconds a caller refused by the claim on ``data`` should wait:
+    the lease's remainder, or at most ``DELETION_BEGIN_TAIL_RETRY`` while a
+    deferred begin past its token sweep holds it (only
+    ``actor_deletion_begun`` and the completion write are left)."""
+    remaining = lease_remaining(data, now)
+    if (
+        remaining > 0
+        and data
+        and data.get("deferred")
+        and data.get("swept")
+        and not data.get("begin_complete")
+    ):
+        return min(remaining, DELETION_BEGIN_TAIL_RETRY)
+    return remaining
+
+
 def update_tombstone(
     actor_id: str,
     config: Config,
@@ -375,7 +395,7 @@ def claim_lease(
         DbError: on a fault.
     """
     moment = now or _now()
-    remaining = lease_remaining(data, moment)
+    remaining = retry_hint(data, moment)
     if remaining > 0:
         raise DeletionInProgress(actor_id, remaining)
     claimed = update_tombstone(
@@ -391,9 +411,7 @@ def claim_lease(
     )
     if claimed is None:
         _, latest = read_tombstone(actor_id, config)
-        raise DeletionInProgress(
-            actor_id, lease_remaining(latest, moment) or DELETION_LEASE
-        )
+        raise DeletionInProgress(actor_id, retry_hint(latest, moment) or DELETION_LEASE)
     return claimed
 
 

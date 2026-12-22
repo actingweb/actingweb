@@ -314,7 +314,10 @@ credential is refused (Basic auth, OAuth2 and SPA tokens, MCP tokens, peer
 trust secrets, the open methods and anonymous webhooks answer 403), lookups
 by creator and by indexed property no longer find it, and no subscription
 callback is sent from it. Every 4.2 process refuses a closed account,
-whether the setting is on there or not.
+whether the setting is on there or not. A closed account's row is still
+there until the wipe: code that took "``get_by_id`` returns ``None``" to
+mean "gone" must also check ``ActorInterface.closed`` (or the deletion
+record).
 
 A begin cut off after step 3 leaves the deletion **stalled**. A repeated
 begin (:meth:`~actingweb.interface.ActingWebApp.begin_deletion`) or a
@@ -349,15 +352,18 @@ the setting off, with the row already gone, and on a closed account whose
 marker is gone; a finished deletion is left as it is. It raises
 ``DeletionNotBegun`` for a live account no deletion began, and
 ``DeletionInProgress`` (``retry_after``) while another begin or finish holds
-the claim; the begin that calls ``actor_deletion_begun`` holds it until its
-last write, so a worker that starts at once retries.
+the claim. The begin holds it through ``actor_deletion_begun`` until its
+last write, so a worker the hook starts inline is refused; while only that
+tail is left, ``retry_after`` is at most 2 seconds, not the whole claim.
 
 ``actor_deleted_complete`` runs once per finish. When the store faults on
 recording the finish, the row is already gone and the hook has run; a later
 finish records it and runs the hook again, so on that fault it runs at
 least once. ``before_wipe`` should return within the claim (120 s): when it
 takes longer and another finisher takes the claim meanwhile, this finish
-stops before the wipe with ``DeletionInProgress``.
+stops before the wipe with ``DeletionInProgress``. Make calls to outside
+providers, whose timeouts and retries can exceed that, before
+``finish_deletion`` rather than in ``before_wipe``.
 
 ``progress`` is called during the wipe at most once a second: on DynamoDB
 inside the paced deletes and between attribute rows, on PostgreSQL between
@@ -448,7 +454,10 @@ refusal) and nothing changes. With the setting off the HTTP ``DELETE`` asks
 it as well before wiping. ``actor_deleted`` runs before the park and sees
 the real creator. ``actor_deletion_begun(actor)``, ``before_wipe`` and
 ``actor_deleted_complete`` run after it: the actor they see has the parked
-creator, so read what you need (the email) in ``actor_deleted``.
+creator. Only the creator is parked: the account's properties (an email
+property among them) stay readable until the wipe, in
+``actor_deletion_begun`` and ``before_wipe``. Read the creator itself in
+``actor_deleted``.
 
 Calls that do not wait
 ----------------------

@@ -109,7 +109,8 @@ ADDED
   ``ActingWebApp.finish_deletion(actor_id, progress=, before_wipe=)`` wipes
   it later, idempotently, and runs ``actor_deleted_complete``; it raises
   ``DeletionNotBegun`` for a live account and ``DeletionInProgress`` while
-  another begin or finish holds the claim, and what ``progress`` or
+  another begin or finish holds the claim (``retry_after`` at most 2 s
+  while only the begin's ``actor_deletion_begun`` is left), and what ``progress`` or
   ``before_wipe`` raises stops it as raised; ``actor_deleted_complete``
   runs once per finish, and again on a later finish when the store faulted
   on recording the first. ``get_deletion_record`` (and

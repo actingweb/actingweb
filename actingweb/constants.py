@@ -299,6 +299,10 @@ DELETION_TOMBSTONE_TTL = 86400 * 30  # 30 days
 # no TTL until the wipe is confirmed finished, so a stalled wipe stays visible
 # to ``actingweb-deletions report``. Deliberately not configurable.
 DELETION_LEASE = 120  # seconds
+# The retry hint while a deferred begin holds the claim after its token sweep:
+# only actor_deletion_begun and one write are left, so a worker the hook
+# started inline is told to retry within seconds, not after the whole lease.
+DELETION_BEGIN_TAIL_RETRY = 2  # seconds
 
 # Clock skew buffer for TTL calculations
 # DynamoDB TTL can be delayed up to 48 hours, but items may appear

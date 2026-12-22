@@ -2,7 +2,7 @@
 
 **Status:** partial (covers: behaviour added by plans/2026-12-21-deferred-deletion-and-version-cutoff.md)
 **Reviewed:** 2026-12-21 by Greger Wedel (with the plan)
-**Last changed:** 2026-12-21 by thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md
+**Last changed:** 2026-12-22 by thoughts/plans/2026-12-21-deferred-deletion-and-version-cutoff.md
 **ID prefix:** ADL
 
 ## Summary
@@ -100,6 +100,12 @@ deletion runs in one call, as in 4.1. This partial spec covers what the
   write under begin's claim that is not confirmed, and a fault reading the
   account in a finish, leave it free. [plan+test]
   `tests/test_deletion_claims.py` (`TestClaimReleased`, `TestClaimRenewed`, `TestSnapshotsAndFaults`) (plans/2026-12-21-deferred-deletion-and-version-cutoff.md, AC-108 to AC-110, AC-120; iteration 1)
+- **ADL-14** — A caller refused by the claim of a deferred begin past its
+  token sweep (only `actor_deletion_begun` and the completion write left)
+  gets a `retry_after` of at most 2 s; otherwise the lease's remainder.
+  [plan+test] `tests/test_deletion_begin.py::TestBegin::test_a_finish_from_the_begun_hook_is_told_to_retry_soon`
+  (plans/2026-12-21-deferred-deletion-and-version-cutoff.md, AC-122;
+  iterations log entry 28, AD-23)
 
 ## Stalled begins
 

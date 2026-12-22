@@ -228,6 +228,25 @@ class TestBegin:
         assert calls == [1, 1]
         assert (_marker(env, actor.id) or {}).get("begin_complete")
 
+    def test_a_finish_from_the_begun_hook_is_told_to_retry_soon(self, env: Env) -> None:
+        """AC-122 (added in iteration 28): the begin holds its claim through
+        actor_deletion_begun, so a worker started inline is refused; it is
+        told to retry within seconds, not after the whole claim."""
+        actor = env.actor()
+        actor_id = aid(actor)
+        hints: list[int] = []
+
+        def worker(actor: Any, **kwargs: Any) -> None:
+            with pytest.raises(DeletionInProgress) as caught:
+                finish_by_id(actor_id, config=env.config, hooks=env.hooks)
+            hints.append(caught.value.retry_after)
+
+        env.hooks.register_lifecycle_hook("actor_deletion_begun", worker)
+        begin(actor, config=env.config, hooks=env.hooks)
+        assert len(hints) == 1 and 1 <= hints[0] <= 2
+        finish_by_id(actor_id, config=env.config, hooks=env.hooks)
+        assert _row(env, actor_id) is None
+
     def test_a_marker_of_an_earlier_finished_deletion_runs_every_step(
         self, env: Env
     ) -> None:

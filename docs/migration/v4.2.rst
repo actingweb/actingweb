@@ -135,15 +135,23 @@ account and runs ``actor_deleted_complete``. New names:
   than once for one account (a repeated begin after a failure): queue
   idempotently. ``finish_deletion`` is idempotent too, and raises
   ``DeletionInProgress`` (``retry_after``) while a begin or another finish
-  holds the claim.
+  holds the claim. A worker the hook runs inline meets the begin's own
+  claim and is told to retry within 2 seconds.
 - **Run** ``complete_stalled_deletions()`` **on a schedule.** When the
   hook raises (the queue is down) or a step after the park faults, the
   account is closed and the ``DELETE`` was answered, but no worker was
   started, and nothing a caller sends reaches a closed account again. The
   call begins each such deletion again once it is ``min_age_seconds``
   (default 300) old, so the hook runs once more.
-- **Read the email in** ``actor_deleted``. ``actor_deletion_begun``,
-  ``before_wipe`` and ``actor_deleted_complete`` see the parked creator.
+- **Read the creator in** ``actor_deleted``. ``actor_deletion_begun``,
+  ``before_wipe`` and ``actor_deleted_complete`` see the parked creator;
+  the account's properties stay readable until the wipe.
+- **A closed account still has its row.** Code that took "``get_by_id``
+  returns ``None``" to mean "gone" must also check
+  ``ActorInterface.closed``.
+- **Keep provider calls out of** ``before_wipe``: it should return within
+  the claim (120 s), so make calls whose timeouts can exceed that before
+  ``finish_deletion``.
 - **The one-call finisher does not wipe a deferred deletion.**
   ``actingweb.deletion_finish.finish_deletion(actor, ...)``, and the
   sign-in and replacement paths that use it, complete its begin and raise

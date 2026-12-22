@@ -5,6 +5,16 @@ CHANGELOG
 Unreleased
 ----------
 
+v4.2.0rc2: December 22, 2026
+----------------------------
+
+.. note::
+
+   **4.2 is a minor release with a migration guide:**
+   ``docs/migration/v4.2.rst`` **("Start here").** From 4.2.0rc1 there is
+   no upgrade step: this release candidate refreshes dependencies only. It
+   is published to TestPyPI.
+
 SECURITY
 ~~~~~~~~
 

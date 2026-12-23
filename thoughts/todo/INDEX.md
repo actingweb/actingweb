@@ -40,36 +40,29 @@ moderate problem outranks an expensive fix to a slightly worse one.
 
 ## Plan of record
 
-**As of 2026-12-09, after the `v4.1.0` tag.** The current hypothesis
+**As of 2026-12-23, at the `v4.2.0` release.** The current hypothesis
 of what happens in what order, not a commitment: rewrite it when a step
 lands, a trigger fires or the owner changes the order. Forward-looking only: what shipped is in `CHANGELOG.rst`.
 It names rows by file; the detail stays in the files. The order in step 2
 is kept for now (owner, 2026-12-07): each candidate gets its own triage
 before it is planned.
 
-**Where things stand:** `v4.1.0` is on PyPI (tagged 2026-12-09 from PR
-#203): `v4.1.0rc2` renamed, no library change. `master` carries nothing
-after the tag that changes the library. Nothing here is scheduled for a
-patch; what follows is the minor after 4.1.
-
-**Owner's pick, 2026-12-20:** the minor after 4.1 is
-`features/2026-12-20-deferred-deletion-and-version-cutoff.md`: a
-consumer's inbound report (deferred account deletion, version removal up
-to a cut-off; triaged in
-`research/2026-12-20-deferred-deletion-and-version-cutoff.md`; planned in
-`plans/2026-12-21-deferred-deletion-and-version-cutoff.md`) together with
-[deletion-cleanup-across-processes](deletion-cleanup-across-processes.md).
-The attribute rows of step 2 and `take_many` were picked with it on
-2026-12-20 and taken out again on 2026-12-21: the consumer's worker runs
-for minutes and needs neither, so both stay candidates below. The other
-candidates of step 2 were not weighed.
+**Where things stand:** `v4.2.0` is the two release candidates merged, no
+library change after `v4.2.0rc2`. It delivered the owner's pick of
+2026-12-20
+(`plans/2026-12-21-deferred-deletion-and-version-cutoff.md`). Of
+[deletion-cleanup-across-processes](deletion-cleanup-across-processes.md)
+the tombstone field stays open; the attribute rows of step 2 and
+`take_many` were taken out of that plan on 2026-12-21 and stay candidates
+below. Nothing here is scheduled for a patch, and nothing is picked for the
+minor after 4.2.
 
 1. **Context7:** a manual refresh asked of Context7 (the library is too
    large for the self-service one; the owner asked for it on 2026-12-07),
    then a look at what the index serves
    ([ai-agent-discoverability-followups](ai-agent-discoverability-followups.md)).
    Independent of any release.
-2. **Candidates for the minor after 4.1,** in an order kept for now, each
+2. **Candidates for the minor after 4.2,** in an order kept for now, each
    needing its own triage and design first:
    - `take_many` ([versions-batch-take](versions-batch-take.md)), decided
      with the consumer's numbers in hand: sharing reads leaves the writes;

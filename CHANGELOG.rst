@@ -5,15 +5,17 @@ CHANGELOG
 Unreleased
 ----------
 
-v4.2.0rc2: December 22, 2026
-----------------------------
+v4.2.0: December 23, 2026
+-------------------------
 
 .. note::
 
    **4.2 is a minor release with a migration guide:**
-   ``docs/migration/v4.2.rst`` **("Start here").** From 4.2.0rc1 there is
-   no upgrade step: this release candidate refreshes dependencies only. It
-   is published to TestPyPI.
+   ``docs/migration/v4.2.rst`` **("Start here").** An application that
+   mints no cut-off and does not turn on deferred deletion upgrades with no
+   step. This is the consolidated release: it supersedes ``v4.2.0rc1`` and
+   ``v4.2.0rc2``, whose separate sections have been merged here. The library
+   code is that of ``v4.2.0rc1``; ``v4.2.0rc2`` refreshed dependencies only.
 
 SECURITY
 ~~~~~~~~
@@ -26,33 +28,6 @@ SECURITY
   the published package, so an application gets nothing new from this
   entry. Building the documentation now needs Python 3.13 or newer; the
   library still supports Python 3.11 and newer.
-
-CHANGED
-~~~~~~~
-
-- **The library is tested against newer dependencies; no constraint an**
-  **application sees has changed.** The lock file moves to the newest
-  releases within the existing constraints, notably ``cryptography`` 50.0.1
-  → 51.0.1, ``fastapi`` 0.141.1 → 0.168.4, ``starlette`` 1.6.0 → 1.11.2,
-  ``uvicorn`` 0.53.0 → 0.58.0, ``pydantic`` 2.13.5 → 2.14.4, ``sqlalchemy``
-  2.0.52 → 2.1.10, ``alembic`` 1.20.0 → 1.20.1, ``psycopg`` 3.3.5 → 3.3.10
-  and ``boto3`` 1.43.93 → 1.45.6. An application keeps its own versions
-  until it resolves again. Check, when it does: ``sqlalchemy`` 2.1 no longer
-  installs ``greenlet`` by default, which an application that uses
-  SQLAlchemy's asyncio API needs; ``fastapi`` now installs
-  ``opentelemetry-api``, and changed how an application's own routes bind
-  empty form fields, omitted defaults and a JSON ``null`` body (the
-  library's routes read the request themselves).
-
-v4.2.0rc1: December 22, 2026
-----------------------------
-
-.. note::
-
-   **4.2 is a minor release with a migration guide:**
-   ``docs/migration/v4.2.rst`` **("Start here").** An application that
-   mints no cut-off and does not turn on deferred deletion upgrades with no
-   step. This is a release candidate, published to TestPyPI.
 
 CHANGED
 ~~~~~~~
@@ -111,6 +86,19 @@ CHANGED
   closed accounts as ``closed`` and adds ``closed=N`` to its summary line.
   **Behavior change:** none without deferred deletions. Check: scripts that
   parse either output.
+- **The library is tested against newer dependencies; no constraint an**
+  **application sees has changed.** The lock file moves to the newest
+  releases within the existing constraints, notably ``cryptography`` 50.0.1
+  → 51.0.1, ``fastapi`` 0.141.1 → 0.168.4, ``starlette`` 1.6.0 → 1.11.2,
+  ``uvicorn`` 0.53.0 → 0.58.0, ``pydantic`` 2.13.5 → 2.14.4, ``sqlalchemy``
+  2.0.52 → 2.1.10, ``alembic`` 1.20.0 → 1.20.1, ``psycopg`` 3.3.5 → 3.3.10
+  and ``boto3`` 1.43.93 → 1.45.6. An application keeps its own versions
+  until it resolves again. Check, when it does: ``sqlalchemy`` 2.1 no longer
+  installs ``greenlet`` by default, which an application that uses
+  SQLAlchemy's asyncio API needs; ``fastapi`` now installs
+  ``opentelemetry-api``, and changed how an application's own routes bind
+  empty form fields, omitted defaults and a JSON ``null`` body (the
+  library's routes read the request themselves).
 
 ADDED
 ~~~~~
